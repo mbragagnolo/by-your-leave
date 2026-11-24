@@ -33,14 +33,15 @@ These three are cheap now and very hard to add later. They apply from the milest
 **Exit criteria**
 - Submitting a goal wakes one doer role, which calls a model and produces a logged work product.
 - An idle system makes no model calls and invokes no hooks.
-- The agent process cannot open the log for writing.
+- The agent process cannot open the log for writing, and has no other route to files, credentials, the environment's secrets, the network or localhost.
+- If the sandbox leaks, the kernel refuses to start and says which route is open.
 - A malformed model output leads to a bounded retry and then a logged failure.
 - Killing the kernel mid-task and restarting loses nothing and doubles nothing.
 - Deleting the projections and replaying the log restores the same state.
 
 **Not yet:** tools, policy, checking.
 
-**Requirements:** FR-LOG-2, FR-LOG-5, FR-LOG-7, FR-DSP-1, FR-DSP-2, FR-ROLE-1 to FR-ROLE-4, FR-MOD-1, FR-MOD-3, FR-MOD-4, NFR-SEC-1, NFR-REL-1, NFR-COST-1
+**Requirements:** FR-LOG-2, FR-LOG-5, FR-LOG-7, FR-DSP-1, FR-DSP-2, FR-ROLE-1 to FR-ROLE-4, FR-MOD-1, FR-MOD-3, FR-MOD-4, NFR-SEC-1, NFR-SEC-4, NFR-PORT-2, NFR-REL-1, NFR-COST-1
 
 ## M3. Action gateway, one tool, command-line approval
 

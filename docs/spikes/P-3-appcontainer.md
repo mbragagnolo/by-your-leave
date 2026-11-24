@@ -1,4 +1,6 @@
-# Prototype findings: AppContainer isolation for agent processes (P-3)
+# Spike findings: AppContainer isolation for agent processes (P-3)
+
+Evidence for D-25. The spike code was removed after these findings were folded into the docs. It is in git history at commit `a543fd1`, under `prototype/appcontainer-spike/`.
 
 ## Question
 
@@ -6,13 +8,13 @@ From Rust on Windows, can the kernel start an agent process in an AppContainer w
 
 ## What was tried
 
-`prototype/appcontainer-spike/`, its own Cargo workspace, using the `windows` crate 0.62.
+`prototype/appcontainer-spike/` (see commit `a543fd1`), its own Cargo workspace, using the `windows` crate 0.62.
 
 - `kernel` creates a fake log file, a secret file and a credential in its own environment, and starts a localhost listener that sends `hello`. It then creates an AppContainer profile (no admin needed), grants that profile read and execute on the agent's folder only, and starts the agent with `CreateProcessW`. Three settings are attached at launch: the AppContainer with no capabilities, a list limiting inherited handles to the two pipe ends, and an explicit minimal environment.
 - `agent` reads a JSON request on stdin, tries each route, and reports the result on stdout.
 - Every probe also runs as a plain child process under the same user, as a control, to prove each probe really works.
 
-Run: `cargo build --release && target/release/kernel.exe` in `prototype/appcontainer-spike/`.
+Run (from that commit): `cargo build --release && target/release/kernel.exe` in `prototype/appcontainer-spike/`.
 
 ## Result
 

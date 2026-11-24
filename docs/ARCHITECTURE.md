@@ -244,6 +244,14 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 
 An agent with a route to the log's storage breaks auditability whatever its instructions say. This boundary must exist from the first day a role runs.
 
+**How the agent sandbox is enforced (D-25).** On Windows, each role invocation is a process in a Prospero AppContainer with no capabilities. The OS denies it every file, the registry and the network, except:
+
+- read and execute on the folder holding the agent binary;
+- the two pipe ends it uses to talk to the kernel;
+- a minimal environment of four variables.
+
+AppContainer alone does not reliably block localhost; that depends on which firewall owns the machine. So Prospero installs its own Windows Filtering Platform block on the container, once, with admin rights. The kernel checks the whole boundary at startup and refuses to run if any route is open (NFR-SEC-4). No Prospero component listens on a TCP port, so even a failed block exposes no Prospero service. The Linux backend arrives with Linux support (D-26).
+
 ## 11. Replay
 
 Because roles are stateless and every input is logged, any past invocation can be rebuilt exactly. Replay serves two purposes: explaining a decision, and running the same recorded history against another model to compare them. Replay never executes real actions, and its results are stored apart from the original history.
