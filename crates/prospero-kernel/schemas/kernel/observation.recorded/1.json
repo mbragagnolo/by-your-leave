@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/observation.recorded/1",
+  "title": "observation.recorded",
+  "description": "A result from the environment. Untrusted data.",
+  "type": "object",
+  "properties": {
+    "content": {}
+  },
+  "required": [
+    "content"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/goal.completed/1",
+  "title": "goal.completed",
+  "description": "A goal is done.",
+  "type": "object",
+  "properties": {
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "summary"
+  ],
+  "additionalProperties": false
+}

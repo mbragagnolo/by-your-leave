@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/task.timed_out/1",
+  "title": "task.timed_out",
+  "description": "A task stalled past its timeout.",
+  "type": "object",
+  "properties": {
+    "timer_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  },
+  "required": [
+    "timer_id"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/task.resumed/1",
+  "title": "task.resumed",
+  "description": "A blocked task continues.",
+  "type": "object",
+  "properties": {
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "additionalProperties": false
+}

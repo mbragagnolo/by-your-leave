@@ -1,0 +1,137 @@
+//! The kernel event catalogue (`ARCHITECTURE.md` section 5.2) and its payload
+//! schemas (P-4: JSON Schema, draft 2020-12).
+//!
+//! Each schema lives in `schemas/kernel/<type>/<version>.json` and is compiled
+//! into the kernel, so validation never reads a file or the network.
+
+use jsonschema::{Draft, Validator};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+use super::error::LogError;
+
+macro_rules! kernel_schemas {
+    ($( ($ty:literal, $v:literal) ),* $(,)?) => {
+        &[ $( ($ty, $v, include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/schemas/kernel/", $ty, "/", $v, ".json"
+        ))) ),* ]
+    };
+}
+
+/// Every kernel event type and schema version, with its schema text.
+pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
+    // Goals
+    ("goal.submitted", 1),
+    ("goal.completed", 1),
+    ("goal.failed", 1),
+    ("goal.cancelled", 1),
+    // Planning
+    ("plan.created", 1),
+    ("task.assigned", 1),
+    ("task.blocked", 1),
+    ("task.resumed", 1),
+    ("task.timed_out", 1),
+    // Roles
+    ("role.invoked", 1),
+    ("role.output_rejected", 1),
+    ("skill.loaded", 1),
+    ("model.called", 1),
+    // Work
+    ("work.produced", 1),
+    ("check.passed", 1),
+    ("check.failed", 1),
+    // Actions
+    ("action.proposed", 1),
+    ("action.classified", 1),
+    ("action.approved", 1),
+    ("action.rejected", 1),
+    ("action.escalated", 1),
+    ("action.executed", 1),
+    ("action.failed", 1),
+    ("action.undone", 1),
+    ("observation.recorded", 1),
+    // Human
+    ("escalation.raised", 1),
+    ("escalation.answered", 1),
+    ("policy.changed", 1),
+    ("killswitch.engaged", 1),
+    ("killswitch.released", 1),
+    // Learning
+    ("knowledge.proposed", 1),
+    ("knowledge.accepted", 1),
+    ("knowledge.rejected", 1),
+    // Time
+    ("timer.set", 1),
+    ("timer.fired", 1),
+    // Setup
+    ("pack.loaded", 1),
+    ("pack.removed", 1),
+    ("tool.registered", 1),
+    ("skill.registered", 1),
+];
+
+/// The known event types and a compiled validator for each schema version.
+pub struct Catalogue {
+    validators: BTreeMap<(String, u32), Validator>,
+}
+
+impl Catalogue {
+    /// The kernel catalogue. Fails only if a bundled schema is broken.
+    pub fn kernel() -> Result<Self, LogError> {
+        let mut validators = BTreeMap::new();
+        for &(event_type, version, text) in KERNEL_SCHEMAS {
+            let bad = |reason: String| LogError::BadSchema {
+                event_type: event_type.to_owned(),
+                version,
+                reason,
+            };
+            let schema: Value = serde_json::from_str(text).map_err(|e| bad(e.to_string()))?;
+            let validator = jsonschema::options()
+                .with_draft(Draft::Draft202012)
+                .should_validate_formats(true)
+                .build(&schema)
+                .map_err(|e| bad(e.to_string()))?;
+            validators.insert((event_type.to_owned(), version), validator);
+        }
+        Ok(Self { validators })
+    }
+
+    /// Every (type, schema version) pair in the catalogue.
+    pub fn types(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.validators.keys().map(|(t, v)| (t.as_str(), *v))
+    }
+
+    pub fn contains(&self, event_type: &str, version: u32) -> bool {
+        self.validators
+            .contains_key(&(event_type.to_owned(), version))
+    }
+
+    /// Check a payload against the schema for its type and version.
+    pub fn validate(
+        &self,
+        event_type: &str,
+        version: u32,
+        payload: &Value,
+    ) -> Result<(), LogError> {
+        let validator = self
+            .validators
+            .get(&(event_type.to_owned(), version))
+            .ok_or_else(|| LogError::UnknownType {
+                event_type: event_type.to_owned(),
+                version,
+            })?;
+        let errors: Vec<String> = validator
+            .iter_errors(payload)
+            .map(|e| format!("{}: {}", e.instance_path(), e))
+            .collect();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(LogError::InvalidPayload {
+                event_type: event_type.to_owned(),
+                version,
+                errors,
+            })
+        }
+    }
+}

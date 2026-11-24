@@ -153,7 +153,7 @@ Every event has these fields.
 | Caused by | The event that led to this one |
 | Pack | The pack under which it occurred, or kernel |
 | Actor | Who produced it: human, orchestrator, kernel, role, or tool. For a role: role name, model identifier and version, skill versions in context |
-| Trust | Authoritative (goal-setter, human, kernel), proposal (accepted role output), or observation (from the environment, untrusted) |
+| Trust | Authoritative (goal-setter, human, kernel), proposal (accepted role output), or observation (from the environment, untrusted). Derived by the kernel from the actor, never supplied by whoever produced the event |
 | Payload | The content, or references to stored payloads by content hash |
 | Previous hash | Hash of the previous event. Reserved from the start, enforced later |
 
