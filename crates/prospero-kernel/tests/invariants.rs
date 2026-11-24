@@ -44,3 +44,57 @@ fn invariant_1_no_code_path_rewrites_the_log() {
         }
     }
 }
+
+/// Kernel sources, excluding the helper binaries in `src/bin/`, which run as
+/// separate processes.
+fn kernel_sources() -> Vec<(std::path::PathBuf, String)> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_sources(&src, &mut files);
+    files
+        .into_iter()
+        .filter(|f| !f.components().any(|c| c.as_os_str() == "bin"))
+        .map(|f| {
+            let text = std::fs::read_to_string(&f).unwrap();
+            (f, text)
+        })
+        .collect()
+}
+
+/// Invariant 13, FR-TOOL-3, D-27: no kernel code reads, names or sends a model
+/// credential. Only the adapter process does.
+#[test]
+fn invariant_13_kernel_code_never_touches_a_model_credential() {
+    let sources = kernel_sources();
+    assert!(!sources.is_empty());
+    for (file, text) in sources {
+        for needle in [
+            "x-api-key",
+            "ANTHROPIC_API_KEY",
+            "prospero/anthropic",
+            "CredReadW",
+            "Bearer ",
+        ] {
+            assert!(
+                !text.contains(needle),
+                "{} contains `{needle}`",
+                file.display()
+            );
+        }
+    }
+}
+
+/// Invariant 5, FR-MOD-1: no kernel code calls a model or the network
+/// directly. Model calls go through an adapter process via the gateway.
+#[test]
+fn invariant_5_kernel_code_makes_no_direct_model_or_http_call() {
+    for (file, text) in kernel_sources() {
+        for needle in ["ureq", "reqwest", "api.anthropic.com", "https://"] {
+            assert!(
+                !text.contains(needle),
+                "{} contains `{needle}`",
+                file.display()
+            );
+        }
+    }
+}

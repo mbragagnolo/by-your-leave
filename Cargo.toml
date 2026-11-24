@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/prospero-kernel"]
+members = [
+    "crates/prospero-kernel",
+    "crates/prospero-protocol",
+    "crates/prospero-agent",
+    "crates/prospero-model-scripted",
+    "crates/prospero-model-anthropic",
+]
 
 [workspace.package]
 edition = "2024"

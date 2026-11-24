@@ -1,6 +1,9 @@
-//! The Prospero kernel.
-//!
-//! M1 provides the event envelope, the kernel event catalogue with its payload
-//! schemas, and the append-only event log. See `docs/ROADMAP.md`.
+//! The Prospero kernel. See `docs/ARCHITECTURE.md` and `docs/ROADMAP.md`.
 
+pub mod config;
+pub mod gateway;
+pub mod kernel;
 pub mod log;
+pub use prospero_protocol as protocol;
+pub mod sandbox;
+pub mod state;

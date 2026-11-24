@@ -28,7 +28,7 @@ These three are cheap now and very hard to add later. They apply from the milest
 
 ## M2. Dispatcher, one role, one model adapter
 
-**Build:** hook registry and dispatcher, role runtime in an isolated process, model gateway with one adapter, proposal validation, payload storage by content hash, projections rebuilt from the log.
+**Build:** hook registry and dispatcher, role runtime in an isolated process, model gateway with one adapter (a separate process holding its own key, D-27), proposal validation, payload storage by content hash, projections rebuilt from the log.
 
 **Exit criteria**
 - Submitting a goal wakes one doer role, which calls a model and produces a logged work product.

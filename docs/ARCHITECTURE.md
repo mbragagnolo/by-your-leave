@@ -79,7 +79,7 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 ### 4.5 Model gateway  [FR-MOD]
 
 - **Does:** presents one request and response shape to the kernel and translates it for each provider through an adapter. Logs every call in full. Meters cost.
-- **Adapters:** at least one hosted API and one local runtime.
+- **Adapters:** at least one hosted API and one local runtime. Each adapter is a separate process holding its own credential. The gateway starts it for a call and exchanges one JSON line each way (D-27).
 - **Validates:** that the model's output parses against the role's schema, and retries a bounded number of times.
 
 ### 4.6 Action gateway  [FR-ACT]
@@ -238,6 +238,7 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 |---|---|---|---|---|
 | Kernel | Dispatcher, log, policy, gateways, clock, projections | Yes | No | Only via tool adapters |
 | Tool adapters | One per tool | No | Yes, its own only | Yes, its own tool only |
+| Model adapters | One per model provider | No | Yes, its own only | Yes, its provider only |
 | Agent sandbox | Role runtime | No | No | No |
 | Orchestrator | Orchestrator LLM | No | No | No |
 | Console | Human interface | Only as human events through the kernel | Human's own login | No |

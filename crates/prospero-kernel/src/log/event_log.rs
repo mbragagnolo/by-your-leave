@@ -83,6 +83,35 @@ impl EventLog {
         self.store.get(id)
     }
 
+    /// Store a payload by its content hash and return the hash (lowercase hex
+    /// SHA-256). The same bytes are stored once (FR-LOG-5).
+    pub fn put_blob(&mut self, bytes: &[u8]) -> Result<String, LogError> {
+        use sha2::{Digest, Sha256};
+        let hash: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        self.store.put_blob(&hash, bytes)?;
+        Ok(hash)
+    }
+
+    /// Store a JSON value. Object keys serialize in sorted order, so equal
+    /// values always give the same bytes and the same hash.
+    pub fn put_json(&mut self, value: &serde_json::Value) -> Result<String, LogError> {
+        let bytes = serde_json::to_vec(value).map_err(|e| LogError::Store(e.into()))?;
+        self.put_blob(&bytes)
+    }
+
+    pub fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, LogError> {
+        self.store.get_blob(hash)
+    }
+
+    pub fn get_json(&self, hash: &str) -> Result<Option<serde_json::Value>, LogError> {
+        self.get_blob(hash)?
+            .map(|b| serde_json::from_slice(&b).map_err(|e| LogError::Store(e.into())))
+            .transpose()
+    }
+
     /// Up to `limit` events with sequence greater than `after_seq`, in order.
     pub fn read_after(&self, after_seq: u64, limit: usize) -> Result<Vec<Event>, LogError> {
         self.store.read_after(after_seq, limit)

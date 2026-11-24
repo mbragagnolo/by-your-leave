@@ -13,7 +13,7 @@ use super::error::LogError;
 
 /// Version of the on-disk layout, kept in `PRAGMA user_version`. Changes to
 /// the layout may only add; they never rewrite stored events.
-const STORE_FORMAT: i64 = 1;
+const STORE_FORMAT: i64 = 2;
 
 const CREATE: &str = "
 CREATE TABLE IF NOT EXISTS events (
@@ -42,6 +42,17 @@ BEGIN SELECT RAISE(ABORT, 'event log is append-only'); END;
 
 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
 BEGIN SELECT RAISE(ABORT, 'event log is append-only'); END;
+
+CREATE TABLE IF NOT EXISTS blobs (
+    hash  TEXT PRIMARY KEY,
+    bytes BLOB NOT NULL
+) STRICT;
+
+CREATE TRIGGER IF NOT EXISTS blobs_no_update BEFORE UPDATE ON blobs
+BEGIN SELECT RAISE(ABORT, 'payload store is append-only'); END;
+
+CREATE TRIGGER IF NOT EXISTS blobs_no_delete BEFORE DELETE ON blobs
+BEGIN SELECT RAISE(ABORT, 'payload store is append-only'); END;
 ";
 
 const COLUMNS: &str = "seq, id, time_ms, type, schema_version, root_goal_id, goal_id, task_id, \
@@ -134,6 +145,25 @@ impl SqliteStore {
             ],
         )?;
         Ok(self.conn.last_insert_rowid() as u64)
+    }
+
+    /// Store `bytes` under `hash` once. Storing the same content again is a
+    /// no-op, so one blob exists however often it is stored (FR-LOG-5).
+    pub fn put_blob(&mut self, hash: &str, bytes: &[u8]) -> Result<(), LogError> {
+        self.conn.execute(
+            "INSERT INTO blobs (hash, bytes) VALUES (?1, ?2) ON CONFLICT(hash) DO NOTHING",
+            params![hash, bytes],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_blob(&self, hash: &str) -> Result<Option<Vec<u8>>, LogError> {
+        Ok(self
+            .conn
+            .query_row("SELECT bytes FROM blobs WHERE hash = ?1", [hash], |r| {
+                r.get(0)
+            })
+            .optional()?)
     }
 
     pub fn get(&self, id: EventId) -> Result<Option<Event>, LogError> {

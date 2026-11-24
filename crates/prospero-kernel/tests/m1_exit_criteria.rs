@@ -236,10 +236,7 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             json!({ "model": "m", "model_version": "1", "request": hash, "response": hash,
             "input_tokens": 1, "output_tokens": 2, "cost_micros": 0, "latency_ms": 3 }),
         ),
-        (
-            "work.produced",
-            json!({ "summary": "s", "artifacts": [hash] }),
-        ),
+        ("work.produced", json!({ "summary": "s", "output": hash })),
         ("check.passed", json!({ "criterion": "c" })),
         ("check.failed", json!({ "criterion": "c", "reason": "r" })),
         ("action.proposed", json!({ "tool": "t", "arguments": {} })),
@@ -442,7 +439,7 @@ fn tree_rebuilds_from_cause_links() {
                 "work.produced",
                 pack(),
                 role("doer"),
-                json!({ "summary": "w", "artifacts": [] }),
+                json!({ "output": "b".repeat(64) }),
             )
             .in_task(g1, g1, task)
             .caused_by(assigned),
