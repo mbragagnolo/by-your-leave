@@ -1,0 +1,75 @@
+# Instructions for the coding agent
+
+You are building **Prospero**: a domain-independent runtime in which groups of LLM agents complete tasks under an auditable, human-governed control loop.
+
+## Read first, in this order
+
+1. `REQUIREMENTS.md`: what the system must do. Every requirement has an ID.
+2. `ARCHITECTURE.md`: how it is put together. Start with sections 1, 2 and 4. The glossary is at the end.
+3. `ROADMAP.md`: the eight milestones and their exit criteria.
+4. `DECISIONS.md`: what is settled, what is only proposed, and what is open.
+5. `KILN_INVENTORY.md`: only from milestone 5. A preliminary sorting of the existing kiln repository into Prospero's shapes. It also explains where kiln and Prospero use the words "skill" and "role" differently.
+
+## How to work
+
+- **One milestone at a time, in order.** Find the current milestone in `ROADMAP.md`. Build only what it lists. Do not start the next until every exit criterion passes.
+- **Turn the exit criteria into tests first.** Each criterion becomes at least one automated test. Then build until they pass.
+- **Trace everything to a requirement.** Each change should name the requirement IDs it implements. If you are writing something no requirement asks for, stop and ask.
+- **Build the smallest thing that meets the criteria.** No features for later milestones, no speculative generality. The second pack (M6) is where generality gets tested.
+- **Keep the documents true.** If the build shows that a document is wrong, say so and propose the change. Do not let code and documents drift apart silently.
+- **Record decisions.** Any choice not already in `DECISIONS.md` (a library, a storage detail, a naming convention) goes in its build log with the reason.
+
+## Invariants
+
+These hold in every milestone from the one in which they first apply. A change that breaks one is wrong, however convenient. Each has a test, and the test must stay.
+
+1. **The log is append-only.** No update, no delete, no rewrite, including in migrations and tests of the real store.
+2. **Only the kernel writes the log.** Agent processes have no route to it.
+3. **Roles return proposals.** Nothing a role outputs has any effect until the kernel has validated and logged it.
+4. **Roles are stateless.** No memory between invocations except what the kernel assembles from the log and the skill library.
+5. **Every model call goes through the model gateway and is logged in full.**
+6. **Every effect on the outside world, and every read from it, goes through the action gateway.**
+7. **The irreversibility class comes from the tool declaration and the arguments.** Never from the agent. Undeclared means class 3.
+8. **Policy decisions are deterministic code.** No model call inside the policy engine.
+9. **Only a human changes policy,** and every change is logged.
+10. **Observations are untrusted.** Content from the environment is data and never gains the authority of an instruction.
+11. **Nothing polls.** Components run on events. Time arrives as timer events from the clock.
+12. **The kernel knows no domain.** No kernel code may name a pack, a tool or a domain concept. If a pack seems to need that, the abstraction is wrong: stop and raise it.
+13. **Credentials stay in tool adapters.** They never appear in a prompt, a log payload, or anything an agent can read.
+
+## Stop and ask the product owner when
+
+- A requirement is ambiguous, or two requirements conflict.
+- A milestone needs something marked **Proposed** or **Open** in `DECISIONS.md` that has not been confirmed.
+- An exit criterion cannot be met without breaking an invariant.
+- The second pack forces a change to the kernel. Describe the change and why before making it.
+- You want to add a dependency that the kernel would rely on.
+- You find a way an agent process could reach the log, the policy store, or a credential.
+
+Asking is cheaper than rebuilding. The event envelope and the process boundaries in particular are expensive to change once work depends on them.
+
+## Do not
+
+- Do not let a prompt carry a guarantee the system should enforce. "The agent is told not to write to the database" is not isolation.
+- Do not use a model where code will do: routing, classification, validation and policy are code.
+- Do not give a role a tool directly, even temporarily, even in a test fixture that could be mistaken for the real path.
+- Do not add a scheduler or a loop that wakes components to check for work.
+- Do not put tool implementations inside a pack, or tool grants inside a skill.
+- Do not let one pack reference another.
+- Do not mark a milestone complete with a failing or skipped test.
+
+## Definition of done for a milestone
+
+- Every exit criterion in `ROADMAP.md` has a passing automated test.
+- Every invariant that applies so far still has its passing test.
+- The requirement IDs listed for the milestone are each covered by a test, and the mapping is written down.
+- `DECISIONS.md` has an entry for each choice made.
+- The documents match what was built.
+- A short written summary states what was built, what was deferred, and any risk found.
+
+## Testing notes
+
+- Use recorded or stubbed model responses for most tests so that they are fast, free and repeatable. Keep a small set of tests that call real models, run on request.
+- Test isolation from the inside: run the attempt to reach the log **from an agent process** and assert that it fails.
+- Test crash recovery by killing the kernel at each step of a task.
+- Tests that need an environment use the simulator mode once it exists (M5), and a throwaway workspace before that.

@@ -1,0 +1,281 @@
+# Architecture
+
+This document says how Prospero is put together and why. `REQUIREMENTS.md` says what it must do. Requirement IDs are given in brackets where a section implements them.
+
+## 1. The idea in one paragraph
+
+A group of agents completing a task is a feedback control loop: a goal, something that acts, something that checks, and a way to learn. Prospero fixes that loop in a small **kernel** that is the same for every kind of work, and puts everything specific to one kind of work in a **domain pack**. Agents never act and never write to the record. They **propose**. The kernel validates, records, and decides.
+
+## 2. Governing principles
+
+1. **Agents propose, the kernel disposes.** A role's output is a proposal with no effect of its own.
+2. **The log is the truth.** Anything not in the log did not happen. All state is derived from it.
+3. **One door out.** Every effect on the world, and every read from it, passes through the action gateway.
+4. **Deterministic where it matters.** Routing, classification and policy are code. Models are used only where judgement is needed.
+5. **Data is not a command.** What comes from the environment is an observation. Only the goal-setter and accepted skills carry authority.
+6. **Isolation is enforced by the system, not requested in a prompt.**
+7. **The human sets the envelope.** The human owns goals, thresholds and budgets, and holds the kill switch.
+
+## 3. Control-loop mapping
+
+| Control term | Role in the group | Component |
+|---|---|---|
+| Reference | Goal-setter | Human or orchestrator, through the upward interface |
+| Controller | Planner, arbiter | Planner role in the role runtime |
+| Limiter | Safety veto, budget | Action gateway and policy engine |
+| Actuators | Doers | Doer roles, acting through tool adapters |
+| Plant | The task and the world | Environment or simulator |
+| Observer | Checker, memory | Checker roles, and projections of the event log |
+| Adaptation | Learner | Learner role, writing to the skill library after review |
+| Supervisor | Human | Console: thresholds, approvals, audit, kill switch |
+
+## 4. Components
+
+```
+        Orchestrator LLM                    Human console
+              |                                   |
+     (upward interface)             (approvals, policy, audit)
+              |                                   |
+  +-----------+-----------------------------------+-----------+
+  |                          KERNEL                           |
+  |                                                           |
+  |   Dispatcher        Event log          Policy engine      |
+  |   Role runtime      Model gateway      Action gateway     |
+  |   Clock             Projections                           |
+  +------+------------------+----------------------+----------+
+         |                  |                      |
+   Domain packs          Models               Tool registry
+   Skill library      (API or local)               |
+                                              Environment
+                                             (or simulator)
+```
+
+### 4.1 Event log  [FR-LOG]
+
+- **Does:** stores every event, append-only, in order. Stores large payloads once, by content hash.
+- **Written by:** the kernel only.
+- **Read by:** the kernel, projections, the console, replay.
+- **Never:** updated, deleted, or reachable from an agent process.
+
+### 4.2 Dispatcher  [FR-DSP]
+
+- **Does:** holds the hook registry. When an event is appended, finds the hooks that match its type and pack, and invokes them.
+- **Guarantees:** at-least-once delivery. Handlers must tolerate a repeat.
+- **Never:** polls, or wakes anything without an event.
+
+### 4.3 Clock  [FR-DSP-3]
+
+- **Does:** the only source of time. Accepts timer requests and emits `timer.fired` events.
+- **Used for:** stalled-task timeouts, undo windows, escalation deadlines.
+- **Why it exists:** a stuck agent emits nothing, so a purely reactive system would never notice.
+
+### 4.4 Role runtime  [FR-ROLE]
+
+- **Does:** when a hook fires for a role, assembles the role's context, calls its model through the model gateway, and returns the role's proposal to the kernel.
+- **Context assembly:** the triggering event, the relevant projection of the log scoped to the role, the role's instructions, and any skills it loads.
+- **Runs:** in a process isolated from the kernel.
+- **Never:** keeps state between invocations, holds credentials, or calls tools.
+
+### 4.5 Model gateway  [FR-MOD]
+
+- **Does:** presents one request and response shape to the kernel and translates it for each provider through an adapter. Logs every call in full. Meters cost.
+- **Adapters:** at least one hosted API and one local runtime.
+- **Validates:** that the model's output parses against the role's schema, and retries a bounded number of times.
+
+### 4.6 Action gateway  [FR-ACT]
+
+- **Does:** receives `action.proposed`, classifies it, asks the policy engine, then executes through the tool adapter, escalates to the human, or rejects. Records the result as an untrusted observation.
+- **Modes:** real, or simulator where the tool provides one.
+- **Never:** takes the class from the agent.
+
+### 4.7 Policy engine  [FR-POL]
+
+- **Does:** given a classified action and current usage, returns execute, escalate or reject. Holds thresholds, budgets, rate limits, cumulative limits and the kill switch.
+- **Is:** deterministic code.
+- **Changed by:** the human only. Every change is an event.
+
+### 4.8 Projections  [FR-LOG-7]
+
+- **Does:** maintains read-only views built from the log: task trees and their status, budget usage, cumulative exposure, per-role context.
+- **Is:** a cache. Can be deleted and rebuilt by replay.
+- **This is the group's memory.** Roles are stateless, and remember only through these views.
+
+### 4.9 Tool registry  [FR-TOOL]
+
+- **Does:** holds tool adapters, installed once and shared by all packs.
+- **Each adapter declares:** name, input schema, base irreversibility class or the rule for deriving it from arguments, undo operation, undo window, cost estimate, simulator availability.
+- **Holds:** the credentials for its tool. Nothing else can read them.
+
+### 4.10 Skill library  [FR-SKL]
+
+- **Does:** holds versioned skills. A skill is knowledge: instructions and reference material for doing a kind of work well.
+- **A skill is not a tool.** A tool lets a role act. A skill changes what a role knows. A skill cannot grant a tool. A script inside a skill is a tool and must be registered as one.
+- **Written by:** humans, and by the learner after human acceptance.
+
+### 4.11 Domain pack  [FR-PACK]
+
+A declarative bundle. It contains no tool code.
+
+| Part | Content |
+|---|---|
+| Capability descriptor | What goals this pack can take, in terms an orchestrator can route on |
+| Roles | For each: subscribed events, model binding, instructions, output schema |
+| Tool grants | Which registry tools each role may use, with any stricter conditions |
+| Skill references | Which library skills each role may load |
+| Domain events | Event types specific to the domain, each a subtype of a kernel type |
+| Check criteria | What "done" means, deterministic checks first |
+| Default limits | Budgets, threshold, rate and cumulative limits for this pack |
+
+### 4.12 Upward interface  [FR-UP]
+
+Four operations, the same for every pack: submit a goal, read status, answer an escalation, fetch the result. The orchestrator sees each pack as one capability behind one contract.
+
+### 4.13 Human console  [FR-HUM]
+
+Answer escalations, change policy, engage the kill switch, read and search the log, review sampled actions and proposed knowledge updates. Starts as a command line.
+
+## 5. Event model
+
+### 5.1 Envelope
+
+Every event has these fields.
+
+| Field | Meaning |
+|---|---|
+| Event ID | Unique identifier |
+| Sequence | Position in the log, strictly increasing |
+| Time | When the kernel appended it |
+| Type | From the catalogue below, or a pack subtype |
+| Schema version | Version of this type's payload schema |
+| Root goal ID | The goal the human or orchestrator originally submitted |
+| Goal ID | The goal or sub-goal this belongs to |
+| Task ID | The task within the goal, if any |
+| Caused by | The event that led to this one |
+| Pack | The pack under which it occurred, or kernel |
+| Actor | Who produced it: human, orchestrator, kernel, role, or tool. For a role: role name, model identifier and version, skill versions in context |
+| Trust | Authoritative (goal-setter, human, kernel), proposal (accepted role output), or observation (from the environment, untrusted) |
+| Payload | The content, or references to stored payloads by content hash |
+| Previous hash | Hash of the previous event. Reserved from the start, enforced later |
+
+The envelope is the decision that is hardest to change, because the log cannot be rewritten. Payload schemas are versioned so that types can evolve.
+
+### 5.2 Kernel event catalogue
+
+| Group | Types |
+|---|---|
+| Goals | `goal.submitted`, `goal.completed`, `goal.failed`, `goal.cancelled` |
+| Planning | `plan.created`, `task.assigned`, `task.blocked`, `task.resumed`, `task.timed_out` |
+| Roles | `role.invoked`, `role.output_rejected`, `skill.loaded`, `model.called` |
+| Work | `work.produced`, `check.passed`, `check.failed` |
+| Actions | `action.proposed`, `action.classified`, `action.approved`, `action.rejected`, `action.escalated`, `action.executed`, `action.failed`, `action.undone`, `observation.recorded` |
+| Human | `escalation.raised`, `escalation.answered`, `policy.changed`, `killswitch.engaged`, `killswitch.released` |
+| Learning | `knowledge.proposed`, `knowledge.accepted`, `knowledge.rejected` |
+| Time | `timer.set`, `timer.fired` |
+| Setup | `pack.loaded`, `pack.removed`, `tool.registered`, `skill.registered` |
+
+Packs add subtypes, for example a content pack's `draft.produced` as a subtype of `work.produced`. The kernel acts on the kernel type and ignores the rest.
+
+## 6. Proposal lifecycle
+
+1. An event is appended. The dispatcher finds a role hooked on it.
+2. The role runtime assembles context and calls the model through the gateway. `role.invoked` and `model.called` are logged.
+3. The role returns a proposal: a plan, a work product, an action, a verdict, a knowledge update, a need, or an escalation.
+4. The kernel validates it against the output schema and the pack's grants.
+5. Invalid: `role.output_rejected`, bounded retry, then failure.
+6. Valid: the kernel appends the corresponding event. Only now can it trigger anything else.
+
+## 7. Action lifecycle
+
+1. `action.proposed`: a doer asks to use a tool with given arguments.
+2. `action.classified`: the gateway assigns class 0 to 3 from the tool's declaration and the arguments.
+3. The policy engine checks threshold, budgets, rate and cumulative limits, and the kill switch.
+4. One of:
+   - `action.approved` then `action.executed` or `action.failed`
+   - `action.escalated`, the task waits, then `escalation.answered` leads to approval or rejection
+   - `action.rejected`
+5. `observation.recorded`: the result, marked untrusted.
+6. If the tool declared an undo window, a timer is set. Until it fires, `action.undone` is possible.
+
+Reads follow the same path. They are class 0 and pass without delay, but they are still recorded.
+
+## 8. Irreversibility model
+
+The measure is the **cost of return**: the least effort needed to bring things back to the prior state, or one that would be accepted as equivalent.
+
+| Class | Meaning | Examples |
+|---|---|---|
+| 0 | No side effects | Read, search, analyse |
+| 1 | Reversible inside the system | Versioned file edit, creating an event on the owner's own calendar |
+| 2 | Reversible at a cost, or only with someone else's help | Refund, correction, spending money or credits, moving a meeting others attend |
+| 3 | Irreversible | Disclosure, publication, deletion without backup, physical effect |
+
+What moves an action up: a high cost of undoing relative to doing, a short undo window, the effect leaving the system Prospero logs and controls, and needing a third party to undo it.
+
+Rules  [FR-ACT-3 to FR-ACT-5, FR-POL-4, FR-POL-6]:
+
+- The tool declares the class. The agent's opinion is not used.
+- Worst plausible case, not expected case.
+- Unknown means one class higher. Undeclared means class 3.
+- A pack may raise a class in its own scope. Only the human may lower one.
+- The same measure is applied to sequences, so that many class 1 actions that add up to a class 3 effect are caught.
+
+The natural place for the escalation threshold is the boundary crossing: the kernel handles what stays inside the logged system, and the human handles what leaves it.
+
+In domains where nothing can be undone, the limiter stops bounding actions and bounds **exposure**: the worst-case loss from the current state. The policy engine then enforces a risk budget, and the human's role is to set it.
+
+## 9. Orchestration across packs
+
+- The orchestrator splits a request into goals by area, using capability descriptors, and submits each to one pack. Independent goals run in parallel.
+- A pack that discovers a need outside its grants emits `task.blocked` with a description of the need and no addressee. The task waits.
+- The orchestrator, hooked on that event, turns the need into a new goal for a pack that can meet it. On completion it emits `task.resumed`.
+- Sub-goals carry their parent and root goal IDs. Depth and spend are bounded per root goal.
+- Two packs act on one world, so limits exist per pack and globally. Otherwise two packs each within their limits could together exceed what the human would accept.
+- When a goal is underspecified for the situation found, the gap goes back to the goal-setter as an escalation with options. Filling it is not the pack's decision.
+
+## 10. Trust and process boundaries
+
+| Zone | Contains | Can write the log | Holds credentials | Reaches the world |
+|---|---|---|---|---|
+| Kernel | Dispatcher, log, policy, gateways, clock, projections | Yes | No | Only via tool adapters |
+| Tool adapters | One per tool | No | Yes, its own only | Yes, its own tool only |
+| Agent sandbox | Role runtime | No | No | No |
+| Orchestrator | Orchestrator LLM | No | No | No |
+| Console | Human interface | Only as human events through the kernel | Human's own login | No |
+
+An agent with a route to the log's storage breaks auditability whatever its instructions say. This boundary must exist from the first day a role runs.
+
+## 11. Replay
+
+Because roles are stateless and every input is logged, any past invocation can be rebuilt exactly. Replay serves two purposes: explaining a decision, and running the same recorded history against another model to compare them. Replay never executes real actions, and its results are stored apart from the original history.
+
+## 12. Reference flows
+
+**Script and calendar.** The orchestrator submits two goals. The content pack plans, drafts with a script-writing skill, fails a length check on a second model, revises, passes. The house pack reads the calendar (class 0), finds it full, and escalates with options. The human picks a slot. The pack creates the event (class 1, under threshold), a checker confirms it, and both goals complete.
+
+**Game factory.** One pack, because code, sprites and music share a contract. The planner writes a design spec and an asset manifest. Coder, artist and composer work in parallel against the manifest. Deterministic checks (file format, size, the engine importing the project without errors) run before model-based ones. When every manifest item has passed, the assets are integrated and a headless smoke test with scripted input runs. Nearly everything is class 1 because the workspace is versioned. The real limiter is spend on generation.
+
+## 13. Known limits
+
+- **Detection is not prevention.** The log shows what happened. Only the gateway stops things, and only for what was classified correctly.
+- **The human cannot read everything.** Sampling, and escalation on low confidence, are how attention is directed.
+- **Checkers share blind spots with doers** when both use the same model. Different models reduce this and do not remove it.
+- **Thresholds drift upward** during quiet periods. Policy changes are logged so that the drift can be seen.
+- **A clean record does not predict behaviour on new kinds of input.**
+
+## 14. Glossary
+
+- **Action:** a request to use a tool. Has effects only if the action gateway executes it.
+- **Domain pack:** the declarative bundle that adapts the kernel to one kind of work.
+- **Escalation:** a decision passed to the human.
+- **Event:** an immutable record in the log.
+- **Goal:** what a goal-setter asks for. A root goal is the original request, and sub-goals descend from it.
+- **Goal-setter:** the human, or the orchestrator acting for the human.
+- **Hook:** a registration that says "invoke this when that event type occurs."
+- **Kernel:** the fixed part of Prospero, identical for every domain.
+- **Need:** a statement by a pack that it requires something outside its grants.
+- **Observation:** information from the environment. Untrusted.
+- **Projection:** a read-only view derived from the log.
+- **Proposal:** a role's output before the kernel has accepted it.
+- **Role:** a stateless, configured agent function: planner, doer, checker, learner, or pack-defined.
+- **Skill:** versioned knowledge a role can load.
+- **Tool:** a registered capability to act on or read from the environment.
