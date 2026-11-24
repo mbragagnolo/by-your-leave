@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/escalation.answered/1",
+  "title": "escalation.answered",
+  "description": "The human answered the escalation that caused this.",
+  "type": "object",
+  "properties": {
+    "answer": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "answer"
+  ],
+  "additionalProperties": false
+}

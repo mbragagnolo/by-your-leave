@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/action.rejected/1",
+  "title": "action.rejected",
+  "description": "The action will not execute.",
+  "type": "object",
+  "properties": {
+    "by": {
+      "enum": [
+        "policy",
+        "human"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "by",
+    "reason"
+  ],
+  "additionalProperties": false
+}

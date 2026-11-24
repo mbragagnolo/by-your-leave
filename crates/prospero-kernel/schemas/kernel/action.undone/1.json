@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/action.undone/1",
+  "title": "action.undone",
+  "description": "A previously executed action was undone.",
+  "type": "object",
+  "properties": {
+    "action_event_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  },
+  "required": [
+    "action_event_id"
+  ],
+  "additionalProperties": false
+}

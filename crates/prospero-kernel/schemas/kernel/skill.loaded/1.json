@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/skill.loaded/1",
+  "title": "skill.loaded",
+  "description": "A skill was loaded into a role's context.",
+  "type": "object",
+  "properties": {
+    "skill": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "skill",
+    "version"
+  ],
+  "additionalProperties": false
+}

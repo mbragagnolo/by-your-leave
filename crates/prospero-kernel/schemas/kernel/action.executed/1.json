@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/action.executed/1",
+  "title": "action.executed",
+  "description": "The tool ran the action.",
+  "type": "object",
+  "properties": {
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "duration_ms"
+  ],
+  "additionalProperties": false
+}

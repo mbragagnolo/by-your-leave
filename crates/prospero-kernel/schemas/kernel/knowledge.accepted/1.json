@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/knowledge.accepted/1",
+  "title": "knowledge.accepted",
+  "description": "A human accepted the proposal that caused this.",
+  "type": "object",
+  "properties": {
+    "new_version": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "new_version"
+  ],
+  "additionalProperties": false
+}
