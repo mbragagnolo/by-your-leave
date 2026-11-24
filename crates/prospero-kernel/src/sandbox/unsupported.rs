@@ -27,6 +27,8 @@ impl Sandbox {
 pub struct AgentProcess(());
 
 impl AgentProcess {
+    pub fn finish(self) {}
+
     pub fn send(&mut self, _msg: &KernelToAgent) -> std::io::Result<()> {
         unreachable!()
     }

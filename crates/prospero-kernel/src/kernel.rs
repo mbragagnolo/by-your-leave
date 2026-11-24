@@ -441,7 +441,7 @@ impl Kernel {
                 }
             }
         };
-        drop(agent);
+        agent.finish();
 
         match outcome.and_then(|output| validate(&role.output_schema, &output).map(|()| output)) {
             Ok(output) => self.accept(invoked, &role, &model_version, &output),

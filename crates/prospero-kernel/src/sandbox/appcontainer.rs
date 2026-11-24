@@ -312,6 +312,9 @@ pub struct AgentProcess {
 }
 
 impl AgentProcess {
+    /// End the process now: closing the job kills it.
+    pub fn finish(self) {}
+
     pub fn send(&mut self, msg: &KernelToAgent) -> io::Result<()> {
         let stdin = self
             .stdin
