@@ -41,13 +41,28 @@ Timing (release build, mean of 20 starts with one pipe round trip each): **plain
 6. **The agent's executable needs an explicit grant.** The kernel grants the container read and execute on one folder holding the agent binary. Nothing else is granted.
 7. **No admin needed** to create the profile, set the grant or start the process. The gnu toolchain build needs only system DLLs.
 
+## Second spike: a Prospero-owned WFP block
+
+`src/bin/wfp.rs` (`wfp install` / `wfp remove`, admin only) adds a persistent sublayer (weight 0xFFFF) with six block filters: connect, accept and bind, for IPv4 and IPv6. Each has one condition, `ALE_PACKAGE_ID == the agent's AppContainer SID`, and the flag `CLEAR_ACTION_RIGHT`, so a permit from another firewall can't override it. The SID is derived from the container name, so it can be installed before the profile exists.
+
+Without admin, the engine opens but the transaction is refused (`0x5`).
+
+After one elevated `wfp install`, `kernel.exe` was run again without admin:
+
+| Probe | Plain child | AppContainer + WFP block |
+|---|---|---|
+| Connect to localhost and receive bytes | allowed | **denied** (10013, same as internet) |
+| Every other probe | allowed | **denied**, unchanged |
+
+Verdict: every route denied, with Bitdefender still the active firewall. The plain child is unaffected, so the filters apply only to the container. Timing over three runs: AppContainer 24 to 31 ms, plain 10 to 11 ms. The filters add no measurable cost.
+
 ## Recommendation
 
-AppContainer does everything P-3 needs except block localhost, which it does not guarantee: the result depends on which firewall owns the machine. The OS default can't be relied on, so the design has to close localhost itself. Options, roughly in order of preference:
+**AppContainer plus a Prospero-owned WFP block meets P-3 on this machine.** AppContainer alone does everything P-3 needs except block localhost, which it does not guarantee: the result depends on which firewall owns the machine. The OS default can't be relied on, so the design has to close localhost itself. Options, roughly in order of preference:
 
-1. **A Prospero-owned WFP filter** (Windows Filtering Platform, the layer every Windows firewall builds on) that blocks all connections from Prospero's AppContainer, including to localhost. It works whichever firewall product owns the machine. It needs admin once at install, and the kernel can verify at startup that the filter is present. **Not yet proven: needs a second spike with one elevated run.**
+1. **A Prospero-owned WFP filter** (Windows Filtering Platform, the layer every Windows firewall builds on) that blocks all connections from Prospero's AppContainer, including to localhost. It works whichever firewall product owns the machine. It needs admin once at install. **Proven by the second spike above.**
 2. **A startup self-test regardless of the above**: before accepting work, the kernel starts a probe agent that tries localhost. If it gets through, the kernel refuses to start, or logs a warning, depending on policy. This turns "the OS should block it" into something checked.
 3. **No Prospero component listens on TCP.** Agents talk to the kernel over anonymous pipes. Tool adapters (P-10) use stdio or named pipes with permissions that deny the AppContainer. This closes Prospero's own ports, but not other software's.
 4. **Docker with `--network none`** would close localhost outright, at about 1 s per invocation and the cost of running Docker Desktop.
 
-For `DECISIONS.md` (through refine, not from this spike): P-3 becomes "AppContainer, no capabilities, explicit environment, explicit handle list, read and execute grant on the agent folder only, plus a localhost block (mechanism to be settled) and a startup self-test". Record Q-17 as Windows first, then Linux. The isolation test in M2 must include the localhost probe, and the Windows CI job is where it runs.
+For `DECISIONS.md` (through refine, not from this spike): P-3 becomes "AppContainer, no capabilities, explicit environment, explicit handle list, read and execute grant on the agent folder only, a persistent WFP block on the container's SID installed once with admin, and a startup self-test that refuses to run if any route is open". Options 2 and 3 above still apply as defence in depth. Record Q-17 as Windows first, then Linux. The isolation test in M2 must include the localhost probe, and the Windows CI job is where it runs.
