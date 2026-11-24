@@ -1,0 +1,12 @@
+# Throwaway spike for P-3. Its own workspace, so the kernel build and CI never see it.
+[package]
+name = "appcontainer-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde_json = "1.0.154"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Isolation", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Pipes", "Win32_Storage_FileSystem"] }
