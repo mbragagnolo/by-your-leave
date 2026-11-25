@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "adapter": "boxed",
+  "version": "1.0.0",
+  "sandbox": true,
+  "command": "python3",
+  "args": ["boxed_tool.py"],
+  "tools": [
+    {
+      "name": "boxed.run",
+      "description": "Run steps inside the tool sandbox: write, commit, read, list, connect, resolve, sleep. For the tests of the tool sandbox.",
+      "input_schema": { "type": "object", "required": ["steps"] },
+      "class": 1,
+      "class_from_arguments": false,
+      "undo": "reverts the commit the action made",
+      "undo_window_s": null,
+      "cost_estimate_micros": 0,
+      "simulator": true
+    }
+  ]
+}

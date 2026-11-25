@@ -265,6 +265,11 @@ fn every_catalogue_type_accepts_a_valid_payload() {
         ),
         ("observation.recorded", json!({ "content": hash })),
         (
+            "project.synced",
+            json!({ "action_event_id": uuid, "project": "alpha", "direction": "in",
+                    "from": null, "to": "0123abcd" }),
+        ),
+        (
             "escalation.raised",
             json!({ "question": "q", "options": ["a", "b"] }),
         ),

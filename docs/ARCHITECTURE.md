@@ -145,6 +145,35 @@ Four operations, the same for every pack: submit a goal, read status, answer an 
 
 Answer escalations, change policy, engage the kill switch, read and search the log, review sampled actions and proposed knowledge updates. The kernel exposes these as typed operations over one local channel, a named pipe only the user's account can open (D-32). Every front end is a separate client of that channel: first a command line, later whatever shape is chosen (Q-18), with no kernel change.
 
+### 4.14 Projects and the tool sandbox  [D-40, D-44]
+
+**Projects.** A goal names its project (D-40). The installation names the folder projects live in once, as `projects`. Every tool call carries the project's name and its folder (`project_dir`). A project is a versioned workspace; today its only backend is a git repository, to be revisited at the second pack (M6) and when a pack uses another engine. A project name is one plain folder name, checked when the goal is submitted.
+
+**The project-write convention.** A tool that changes a project follows these rules, so that every change can be undone and no two tools trip over each other:
+
+1. Hold the project lock, `.git/prospero-project.lock`, for the whole call.
+2. Make one commit per action, as `Prospero <prospero@localhost>`, and report it in the result.
+3. Undo is `git revert` of that commit.
+4. Never rewrite history, and never leave changes uncommitted.
+5. Keep the line-ending rule in the repository's own `.gitattributes`, not in a user's git settings, which a tool in the sandbox never reads.
+
+The workspace tool (D-31) is the reference implementation, and a tool that writes what the workspace tool cannot (images, audio) follows the same rules.
+
+**The tool sandbox.** A tool whose declaration says `"sandbox": true` runs code a role wrote, so it runs in a Linux container (`docker run`), not as the user. Where its own tool runs is not a guarantee a prompt can give: the container is.
+
+- **What it starts with:** no network (localhost included), a read-only root, no capabilities, no new privileges, an unprivileged user and a scratch `/tmp`.
+- **What it sees:** its own folder at `/tool`, read-only, and the project's clone at `/project`. Nothing else of the machine: no profile, credential, screen or host folder.
+- **Its image:** the installation names it per adapter (`tool_sandbox`). The kernel never fetches one.
+- **Start-up check:** the kernel proves all of this from inside a container at start and refuses to run if any route is open.
+
+**The clone and the syncs.** The clone lives in a Docker volume, one per project, because a host folder mounted into a container is five to ten times slower for programs that read many files (`docs/spikes/C-1-containers.md`). The host repository stays the authority. For each call, holding the project lock:
+
+1. **In.** The clone is reset to the host's `HEAD`; files git ignores, such as an engine's cache, stay.
+2. **Run.** The tool runs in the clone and commits there.
+3. **Out.** After `execute` and `undo` only, the tool's new commits come back as a bundle and the host repository is fast-forwarded to them by the user's own git. A tool that left changes uncommitted or rewrote history fails, and nothing comes back.
+
+Every sync, in or out, refused or not, is logged as `project.synced`, before the action's outcome.
+
 ## 5. Event model
 
 ### 5.1 Envelope
@@ -178,7 +207,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 | Planning | `plan.created`, `task.assigned`, `task.completed`, `task.failed`, `task.blocked`, `task.resumed`, `task.timed_out` |
 | Roles | `role.invoked`, `role.output_rejected`, `skill.loaded`, `model.called` |
 | Work | `work.produced`, `check.passed`, `check.failed` |
-| Actions | `action.proposed`, `action.classified`, `action.approved`, `action.rejected`, `action.escalated`, `action.executed`, `action.failed`, `action.undone`, `observation.recorded` |
+| Actions | `action.proposed`, `action.classified`, `action.approved`, `action.rejected`, `action.escalated`, `action.executed`, `action.failed`, `action.undone`, `observation.recorded`, `project.synced` |
 | Human | `escalation.raised`, `escalation.answered`, `policy.changed`, `killswitch.engaged`, `killswitch.released` |
 | Learning | `knowledge.proposed`, `knowledge.accepted`, `knowledge.rejected` |
 | Time | `timer.set`, `timer.fired` |
@@ -249,6 +278,7 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 |---|---|---|---|---|
 | Kernel | Dispatcher, log, policy, gateways, clock, projections | Yes | No | Only via tool adapters |
 | Tool adapters | One per tool | No | Yes, its own only | Yes, its own tool only |
+| Tool sandbox | Tool adapters that run code a role wrote (D-44) | No | No | No: its folder and the project's clone only |
 | Model adapters | One per model provider | No | Yes, its own only | Yes, its provider only |
 | Agent sandbox | Role runtime | No | No | No |
 | Orchestrator | Orchestrator LLM | No | No | No |
@@ -261,6 +291,8 @@ An agent with a route to the log's storage breaks auditability whatever its inst
 - read and execute on the folder holding the agent binary;
 - the two pipe ends it uses to talk to the kernel;
 - a minimal environment of four variables.
+
+Every agent process starts on Prospero's private desktop, in a job with the UI limits, so a window it opens never reaches the user's screen and it cannot read the clipboard (D-44). Windows lets any AppContainer open the user's own desktop and copy the screen from it; Prospero cannot close that with the user's rights, so the self-test reports it as a known limit (section 13).
 
 AppContainer alone does not reliably block localhost; that depends on which firewall owns the machine. So Prospero installs its own Windows Filtering Platform block on the container, once, with admin rights. The kernel checks the whole boundary at startup and refuses to run if any route is open (NFR-SEC-4). No Prospero component listens on a TCP port, so even a failed block exposes no Prospero service. The human channel (D-32) is a named pipe that only the user's account can open; an agent runs as that user but inside the container, and the self-test proves it is refused. The Linux backend arrives with Linux support (D-26).
 
@@ -281,6 +313,7 @@ Because roles are stateless and every input is logged, any past invocation can b
 - **Checkers share blind spots with doers** when both use the same model. Different models reduce this and do not remove it.
 - **Thresholds drift upward** during quiet periods. Policy changes are logged so that the drift can be seen.
 - **A clean record does not predict behaviour on new kinds of input.**
+- **An agent process can see the user's screen.** Windows lets any AppContainer open the user's desktop, and from there see its windows and copy the screen. The private desktop keeps an agent's own windows off the screen and the job denies the clipboard, but this route stays open; the self-test reports it as a known limit (D-44). Tools that run code a role wrote run in the tool sandbox instead, which has no such route.
 
 ## 14. Glossary
 

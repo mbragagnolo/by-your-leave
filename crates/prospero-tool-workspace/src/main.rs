@@ -5,7 +5,13 @@
 //! Settings: `{ "root": "<absolute path of a git working tree>" }`, or
 //! `{ "projects": "<folder>" }`: then each goal's project (D-40) is its own
 //! working tree, `<folder>/<project>`, created and put under git the first
-//! time an action writes to it.
+//! time an action writes to it. When the installation names its projects
+//! folder, each call carries that folder as `project_dir` (D-44), which is
+//! used instead of the `projects` setting.
+//!
+//! This tool defines the project-write convention other tools follow
+//! (`docs/ARCHITECTURE.md`, 4.14): the lock `.git/prospero-project.lock`
+//! held for the whole call, one commit per action, undo by `git revert`.
 //!
 //! Tools:
 //! - `workspace.read {path}`, `workspace.list {path?}`: class 0.
@@ -60,7 +66,12 @@ fn main() {
 fn handle(call: &ToolCall) -> ToolReply {
     let result = (|| {
         let create = call.op == "execute" || call.op == "undo";
-        let ws = match Workspace::open(&call.settings, call.project.as_deref(), create)? {
+        let ws = match Workspace::open(
+            &call.settings,
+            call.project.as_deref(),
+            call.project_dir.as_deref(),
+            create,
+        )? {
             Some(ws) => ws,
             // A project not created yet: everything in it would be new.
             None => return Ok(new_project_reply(call)),
@@ -180,15 +191,21 @@ fn project_folder(projects: &str, project: &str) -> Result<PathBuf, String> {
 impl Workspace {
     /// The workspace for these settings and project. `None`: the project's
     /// folder does not exist and `create` is false.
-    fn open(settings: &Value, project: Option<&str>, create: bool) -> Result<Option<Self>, String> {
-        let root = match (
-            settings["root"].as_str(),
-            settings["projects"].as_str(),
-            project,
-        ) {
+    fn open(
+        settings: &Value,
+        project: Option<&str>,
+        project_dir: Option<&str>,
+        create: bool,
+    ) -> Result<Option<Self>, String> {
+        let folder = match (project_dir, settings["projects"].as_str(), project) {
+            (Some(dir), _, Some(_)) => Some(PathBuf::from(dir)),
+            (None, Some(projects), Some(project)) => Some(project_folder(projects, project)?),
+            _ => None,
+        };
+        let per_project = project_dir.is_some() || settings["projects"].is_string();
+        let root = match (settings["root"].as_str(), folder, project) {
             (Some(root), _, _) => PathBuf::from(root),
-            (None, Some(projects), Some(project)) => {
-                let folder = project_folder(projects, project)?;
+            (None, Some(folder), Some(project)) => {
                 if !folder.exists() {
                     if !create {
                         return Ok(None);
@@ -207,12 +224,16 @@ impl Workspace {
                 }
                 folder
             }
-            (None, Some(_), None) => {
+            _ if per_project => {
                 return Err(
                     "this goal names no project, and the workspace has one per project".into(),
                 );
             }
-            (None, None, _) => return Err("settings need `root` or `projects`".into()),
+            _ => {
+                return Err(
+                    "settings need `root` or `projects`, or the installation its `projects`".into(),
+                );
+            }
         };
         let shown = root.display().to_string();
         let root = canonical(&root).map_err(|e| format!("workspace {shown}: {e}"))?;
@@ -253,7 +274,7 @@ impl Workspace {
     /// is dropped. It lives in git's own folder, so it is never committed.
     fn lock(&self) -> Result<std::fs::File, String> {
         let git_dir = self.git(&["rev-parse", "--absolute-git-dir"])?;
-        let path = Path::new(git_dir.trim()).join("prospero-workspace.lock");
+        let path = Path::new(git_dir.trim()).join("prospero-project.lock");
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -486,7 +507,7 @@ mod tests {
             .unwrap()
             .success();
         assert!(ok);
-        let ws = Workspace::open(&json!({ "root": dir.path() }), None, false)
+        let ws = Workspace::open(&json!({ "root": dir.path() }), None, None, false)
             .unwrap()
             .unwrap();
         ws.git(&["commit", "-q", "--allow-empty", "-m", "start"])
@@ -592,6 +613,7 @@ mod tests {
             approved_class: Some(1),
             action: None,
             project: None,
+            project_dir: None,
             result: None,
         }
     }
@@ -685,6 +707,7 @@ mod tests {
             approved_class: Some(1),
             action: None,
             project: None,
+            project_dir: None,
             result: None,
         });
         assert!(matches!(reply, ToolReply::Error { message } if message.contains("class 3")));

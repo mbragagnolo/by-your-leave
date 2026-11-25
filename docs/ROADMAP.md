@@ -81,6 +81,8 @@ These three are cheap now and very hard to add later. They apply from the milest
 
 **The first real pack lives elsewhere** (D-33). The product owner's game factory, migrated from kiln, is built in the private repository `shoggoth` against this milestone's pack format and a pinned version of this repository. Its plan and its own exit criteria are in that repository's roadmap. When it needs something the kernel cannot do, the change is made here, generically (invariant 12), never as a special case for that pack.
 
+**Kernel requests from the first pack.** Made here after M5, generically, each with its own tests: K-1, tools that run code a role wrote run in the tool sandbox, and the project-write convention (D-44, `tests/k1_sandboxed_tools.rs`).
+
 **Exit criteria**
 - A pack loads from declarative files alone.
 - A goal runs from plan to finished work with no human step other than final review.

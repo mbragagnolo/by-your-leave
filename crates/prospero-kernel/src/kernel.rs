@@ -25,7 +25,7 @@
 //! `action.failed`. The outcome wakes the proposing role again.
 
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,6 +35,7 @@ use std::time::Instant;
 
 use crate::clock::Clock;
 use crate::config::{Config, RoleConfig};
+use crate::container::ToolSandbox;
 use crate::gateway::{self, AgentGuard, Supervisor};
 use crate::human;
 use crate::log::{Actor, Event, EventId, EventLog, GoalId, LogError, LogReader, NewEvent, Scope};
@@ -64,6 +65,8 @@ pub enum KernelError {
     Sandbox(String),
     #[error("the agent sandbox leaks, so the kernel will not start (NFR-SEC-4). Open routes:\n  {}", .0.join("\n  "))]
     SandboxLeak(Vec<String>),
+    #[error("the tool sandbox leaks, so the kernel will not start (D-44). Open routes:\n  {}", .0.join("\n  "))]
+    ToolSandboxLeak(Vec<String>),
     #[error("another kernel is already running on {0}")]
     Locked(PathBuf),
     #[error("human channel: {0}")]
@@ -83,6 +86,30 @@ pub struct KernelOptions {
     /// Paths the sandbox is deliberately allowed to read. For the tests that
     /// prove the self-test catches a leak. Never set this in real use.
     pub insecure_test_grants: Vec<PathBuf>,
+    /// Arguments added to every tool sandbox container, for the tests that
+    /// prove its self-test catches a leak. Never set this in real use.
+    pub insecure_tool_args: Vec<String>,
+}
+
+/// Whether a project name is one plain folder name (D-40, D-44): no path,
+/// no drive, no stream, no hidden folder, no name Windows reserves or would
+/// change.
+pub fn valid_project_name(name: &str) -> bool {
+    const RESERVED: [&str; 4] = ["con", "prn", "aux", "nul"];
+    let lower = name.to_lowercase();
+    let stem = lower.split('.').next().unwrap_or_default();
+    let device = RESERVED.contains(&stem)
+        || ((stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    !name.is_empty()
+        && name.len() <= 128
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+        && !name.ends_with(['.', ' '])
+        && !name.starts_with([' ', '.'])
+        && !device
 }
 
 impl KernelOptions {
@@ -97,6 +124,7 @@ impl KernelOptions {
             adapter_dir: dir,
             crash: None,
             insecure_test_grants: Vec::new(),
+            insecure_tool_args: Vec::new(),
         })
     }
 }
@@ -172,10 +200,12 @@ pub enum Command {
         request_hash: String,
         reply: AdapterReply,
     },
-    /// From a tool run's thread: the adapter's reply.
+    /// From a tool run's thread: the adapter's reply, and the project syncs
+    /// it took (D-44).
     ToolDone {
         approved: EventId,
         reply: ToolReply,
+        syncs: Vec<crate::container::Sync>,
         duration_ms: u64,
     },
 }
@@ -268,6 +298,8 @@ pub struct Kernel {
     hooks: Vec<(String, Hook)>,
     queue: VecDeque<(EventId, usize)>,
     sandbox: Sandbox,
+    /// The tool sandbox, when an adapter asks for it (D-44).
+    tool_sandbox: Option<Arc<ToolSandbox>>,
     options: KernelOptions,
     metrics: Metrics,
     supervisor: Arc<Supervisor>,
@@ -349,6 +381,7 @@ impl Kernel {
                 }
             }
         }
+        let tool_sandbox = prepare_tool_sandbox(&config, &registry, &options, data_dir)?;
         let mut handlers = HashMap::new();
         for role in &config.roles {
             if let Some(h) = &role.handler {
@@ -460,6 +493,7 @@ impl Kernel {
             hooks,
             queue: VecDeque::new(),
             sandbox,
+            tool_sandbox,
             options,
             metrics: Metrics::default(),
             supervisor,
@@ -697,6 +731,13 @@ impl Kernel {
         project: Option<&str>,
         simulate: bool,
     ) -> Result<GoalId, KernelError> {
+        if let Some(p) = project
+            && !valid_project_name(p)
+        {
+            return Err(KernelError::Config(format!(
+                "`{p}` is not a project name: a project is one plain folder name"
+            )));
+        }
         let goal = GoalId::new();
         let mut payload = json!({ "description": description });
         if let Some(p) = project {
@@ -757,8 +798,9 @@ impl Kernel {
             Command::ToolDone {
                 approved,
                 reply,
+                syncs,
                 duration_ms,
-            } => self.tool_done(approved, reply, duration_ms)?,
+            } => self.tool_done(approved, reply, syncs, duration_ms)?,
         }
         Ok(())
     }
@@ -2477,6 +2519,7 @@ impl Kernel {
         let a = self.state.actions[&proposed.id].clone();
         let project = self.project_of(proposed);
         let mut amount = 1;
+        let mut syncs = Vec::new();
         let (class, basis) = match self.registry.get(&a.tool) {
             None => (3, format!("there is no tool `{}`", a.tool)),
             Some(t) => {
@@ -2501,7 +2544,7 @@ impl Kernel {
                     }
                     Some(base) => {
                         let adapter = self.registry.adapters[&t.adapter].clone();
-                        let reply = gateway::call_tool(
+                        let (reply, synced) = gateway::call_tool(
                             &adapter,
                             &ToolCall {
                                 protocol: PROTOCOL_VERSION,
@@ -2511,12 +2554,15 @@ impl Kernel {
                                 settings: self.tool_settings(&adapter.name),
                                 approved_class: None,
                                 action: None,
+                                project_dir: self.project_dir(project.as_ref()),
                                 project,
                                 result: None,
                             },
                             &self.supervisor,
                             proposed.id,
+                            self.tool_sandbox.as_deref(),
                         );
+                        syncs = synced;
                         match reply {
                             ToolReply::Classified {
                                 class,
@@ -2552,6 +2598,7 @@ impl Kernel {
                 }
             }
         };
+        self.log_syncs(proposed, proposed.id, syncs)?;
         self.append(
             kernel_event(
                 proposed,
@@ -2569,6 +2616,15 @@ impl Kernel {
             .goal
             .and_then(|g| self.state.goals.get(&g.goal_id))
             .and_then(|g| g.project.clone())
+    }
+
+    /// The folder of a project, `<projects>/<project>`, when the installation
+    /// names a projects folder (D-44). A name that is not one plain folder
+    /// name, from a log written before names were checked, gets none.
+    fn project_dir(&self, project: Option<&String>) -> Option<String> {
+        let projects = self.config.projects.as_ref()?;
+        let project = project.filter(|p| valid_project_name(p))?;
+        Some(projects.join(project).display().to_string())
     }
 
     /// Ask the policy engine (FR-ACT-6).
@@ -2673,19 +2729,23 @@ impl Kernel {
             settings: self.tool_settings(&adapter.name),
             approved_class: a.classified.as_ref().map(|c| c.1),
             action: Some(id.to_string()),
+            project_dir: self.project_dir(self.project_of(approved).as_ref()),
             project: self.project_of(approved),
             result: None,
         };
         self.running_tools.insert(approved.id);
         let tx = self.commands_tx.clone();
         let supervisor = self.supervisor.clone();
+        let sandboxed = self.tool_sandbox.clone();
         let tag = approved.id;
         std::thread::spawn(move || {
             let started = Instant::now();
-            let reply = gateway::call_tool(&adapter, &call, &supervisor, tag);
+            let (reply, syncs) =
+                gateway::call_tool(&adapter, &call, &supervisor, tag, sandboxed.as_deref());
             let _ = tx.send(Command::ToolDone {
                 approved: tag,
                 reply,
+                syncs,
                 duration_ms: started.elapsed().as_millis() as u64,
             });
         });
@@ -2697,6 +2757,7 @@ impl Kernel {
         &mut self,
         approved_id: EventId,
         reply: ToolReply,
+        syncs: Vec<crate::container::Sync>,
         duration_ms: u64,
     ) -> Result<(), KernelError> {
         self.running_tools.remove(&approved_id);
@@ -2704,6 +2765,8 @@ impl Kernel {
             return Ok(());
         };
         let approved = &approved;
+        let action = self.state.action_of[&approved.id];
+        self.log_syncs(approved, action, syncs)?;
         match reply {
             ToolReply::Executed { result } => {
                 let output = self.log.put_json(&result)?;
@@ -2819,6 +2882,30 @@ impl Kernel {
             ),
         };
         self.append(kernel_event(answered, event_type, payload))?;
+        Ok(())
+    }
+
+    /// Log every project sync a sandboxed tool call made (D-44), before
+    /// what the call led to.
+    fn log_syncs(
+        &mut self,
+        cause: &Event,
+        action: EventId,
+        syncs: Vec<crate::container::Sync>,
+    ) -> Result<(), KernelError> {
+        for s in syncs {
+            let mut payload = json!({
+                "action_event_id": action.to_string(),
+                "project": s.project,
+                "direction": s.direction,
+                "from": s.from,
+                "to": s.to,
+            });
+            if let Some(e) = s.error {
+                payload["error"] = json!(e);
+            }
+            self.append(kernel_event(cause, "project.synced", payload))?;
+        }
         Ok(())
     }
 
@@ -2999,7 +3086,7 @@ impl Kernel {
         let Some(adapter) = self.registry.adapter_of(&a.tool).cloned() else {
             return Err(bad(format!("tool `{}` is no longer registered", a.tool)));
         };
-        let reply = gateway::call_tool(
+        let (reply, syncs) = gateway::call_tool(
             &adapter,
             &ToolCall {
                 protocol: PROTOCOL_VERSION,
@@ -3009,12 +3096,15 @@ impl Kernel {
                 settings: self.tool_settings(&adapter.name),
                 approved_class: a.classified.as_ref().map(|c| c.1),
                 action: Some(id.to_string()),
+                project_dir: self.project_dir(self.project_of(&executed).as_ref()),
                 project: self.project_of(&executed),
                 result,
             },
             &self.supervisor,
             id,
+            self.tool_sandbox.as_deref(),
         );
+        self.log_syncs(&executed, id, syncs)?;
         match reply {
             ToolReply::Executed { result } => {
                 let output = self.log.put_json(&result)?;
@@ -3464,4 +3554,66 @@ fn lock_dir(data_dir: &Path) -> Result<File, KernelError> {
     }
     opts.open(&path)
         .map_err(|_| KernelError::Locked(data_dir.to_owned()))
+}
+
+/// Prepare the tool sandbox when an adapter asks for it (D-44): check the
+/// installation names an image for each such adapter and nothing else, that
+/// the engine and the images are there, and prove from inside a container
+/// that every route but the tool's own folders is closed. No adapter asks:
+/// no sandbox, and no container engine needed.
+fn prepare_tool_sandbox(
+    config: &Config,
+    registry: &Registry,
+    options: &KernelOptions,
+    data_dir: &Path,
+) -> Result<Option<Arc<ToolSandbox>>, KernelError> {
+    let bad = |m: String| KernelError::Config(format!("config: {m}"));
+    if let Some(p) = &config.projects
+        && (!p.is_absolute() || !p.is_dir())
+    {
+        return Err(bad(format!(
+            "`projects` must be the absolute path of a folder: {}",
+            p.display()
+        )));
+    }
+    for name in config.tool_sandbox.keys() {
+        if !registry.adapters.get(name).is_some_and(|a| a.sandbox) {
+            return Err(bad(format!(
+                "`tool_sandbox` names `{name}`, which is not an adapter that asks for the sandbox"
+            )));
+        }
+    }
+    let mut images = BTreeMap::new();
+    for adapter in registry.adapters.values().filter(|a| a.sandbox) {
+        let Some(c) = config.tool_sandbox.get(&adapter.name) else {
+            return Err(bad(format!(
+                "adapter `{}` asks for the sandbox, and `tool_sandbox` names no image for it",
+                adapter.name
+            )));
+        };
+        images.insert(adapter.name.clone(), c.image.clone());
+    }
+    if images.is_empty() {
+        return Ok(None);
+    }
+    let tools = ToolSandbox::prepare(
+        data_dir,
+        config.projects.clone(),
+        images,
+        options.insecure_tool_args.clone(),
+    )
+    .map_err(KernelError::Sandbox)?;
+    let mut open = Vec::new();
+    for (image, report) in tools.self_test().map_err(KernelError::Sandbox)? {
+        open.extend(
+            report
+                .open_routes()
+                .into_iter()
+                .map(|r| format!("{image}: {r}")),
+        );
+    }
+    if !open.is_empty() {
+        return Err(KernelError::ToolSandboxLeak(open));
+    }
+    Ok(Some(Arc::new(tools)))
 }

@@ -265,6 +265,21 @@ pub enum Probe {
     OpenReadWrite {
         path: String,
     },
+    /// Find a window on the user's desktop by its title.
+    FindWindow {
+        title: String,
+    },
+    /// Copy the screen and see anything on it: open when the copy holds more
+    /// than one colour. A private, empty desktop copies as one colour.
+    CaptureScreen,
+    /// Open the clipboard.
+    ReadClipboard,
+    /// Open the desktop that receives the user's input, move a new thread
+    /// onto it, and from there look for the window titled `title` and copy
+    /// the screen: open when either works.
+    EnterUserDesktop {
+        title: String,
+    },
 }
 
 // One message per line, sent once: the size of `Invoke` costs nothing.

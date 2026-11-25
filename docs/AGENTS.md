@@ -72,6 +72,13 @@ Asking is cheaper than rebuilding. The event envelope and the process boundaries
 - Test isolation from the inside: run the attempt to reach the log **from an agent process** and assert that it fails.
 - Test crash recovery by killing the kernel at each step of a task.
 - Tests that need an environment use the simulator mode once it exists (M5), and a throwaway workspace before that.
+- **The tool sandbox's tests need Docker with Linux containers** (D-44). They are marked `#[ignore]` and run on request:
+
+  ```
+  cargo test -p prospero-kernel --test k1_sandboxed_tools -- --include-ignored
+  ```
+
+  Run them before you change `container.rs`, `gateway.rs` or the sandbox. CI cannot run them.
 
 ## Known issues
 

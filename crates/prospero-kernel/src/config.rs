@@ -81,8 +81,26 @@ pub struct Config {
     /// credential: adapters hold their own (FR-TOOL-3).
     #[serde(default)]
     pub tool_settings: BTreeMap<String, Value>,
+    /// The folder projects live in (D-40, D-44): each goal's project is the
+    /// folder `<projects>/<project>`, which every tool call carries as
+    /// `project_dir`. Absolute. Without it, tools get no project folder.
+    #[serde(default)]
+    pub projects: Option<PathBuf>,
+    /// For each adapter that runs in the tool sandbox, by adapter name, the
+    /// container image it runs in (D-44). Images belong to the installation,
+    /// not to a pack, and are built or pulled by it: the kernel never fetches.
+    #[serde(default)]
+    pub tool_sandbox: BTreeMap<String, ToolSandboxConfig>,
     #[serde(default)]
     pub roles: Vec<RoleConfig>,
+}
+
+/// How one adapter runs in the tool sandbox (D-44).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolSandboxConfig {
+    /// A Linux image holding a shell and what the adapter needs (D-44).
+    pub image: String,
 }
 
 /// One deterministic check (FR-PACK-5): a class 0 tool, called through the

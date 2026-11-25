@@ -150,6 +150,9 @@ fn invariant_8_the_policy_engine_is_plain_code() {
 
 /// Invariant 12: the kernel knows no domain. No kernel code names a pack, a
 /// tool or a domain concept; tools are data in `tools/`, read at start.
+/// One exception (D-44): the tool sandbox's transport, `container.rs`, keeps
+/// a project's clone in step with the project through git, today the only
+/// backend for a versioned workspace. No other kernel file may name it.
 #[test]
 fn invariant_12_the_kernel_names_no_tool_or_domain() {
     for (file, text) in kernel_sources() {
@@ -157,7 +160,11 @@ fn invariant_12_the_kernel_names_no_tool_or_domain() {
             .split(|c: char| !c.is_ascii_alphanumeric())
             .map(str::to_lowercase)
             .collect();
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
         for word in ["workspace", "git", "kiln", "godot", "calendar", "game"] {
+            if word == "git" && name == "container.rs" {
+                continue;
+            }
             assert!(
                 !words.iter().any(|w| w == word),
                 "{} names `{word}`",

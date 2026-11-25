@@ -35,6 +35,13 @@ pub struct ToolCall {
     /// The goal's project (D-40), for tools that keep a workspace per project.
     #[serde(default)]
     pub project: Option<String>,
+    /// The project's folder, when the installation names a projects folder
+    /// (D-44): `<projects>/<project>` for a tool that runs as the user, and
+    /// `/project`, the project's clone, for one in the tool sandbox. A tool
+    /// that writes into the project follows the project-write convention
+    /// (`docs/ARCHITECTURE.md`, 4.14). Optional, so protocol 1 still holds.
+    #[serde(default)]
+    pub project_dir: Option<String>,
     /// For `undo`: what `execute` returned for the action being undone.
     #[serde(default)]
     pub result: Option<Value>,
