@@ -110,21 +110,25 @@ fn retry_rules() -> Value {
     json!([{ "when_contains": "was rejected", "text": VALID }, { "text": "this is not json" }])
 }
 
-/// The log without deadline timers, for tests that take events by position.
+/// Events the later milestones add around every workflow: deadline timers
+/// (M4: each invocation and action sets one) and the pack loaded at start
+/// (M5). Their own tests are in `m4_exit_criteria.rs` and `m5_exit_criteria.rs`.
+const LATER: [&str; 2] = ["timer.set", "pack.loaded"];
+
+/// The log without those, for tests that take events by position.
 fn workflow(events: Vec<Event>) -> Vec<Event> {
     events
         .into_iter()
-        .filter(|e| e.event_type != "timer.set")
+        .filter(|e| !LATER.contains(&e.event_type.as_str()))
         .collect()
 }
 
-/// Event types in order. Deadline timers (M4) are left out: each invocation
-/// and action sets one, and their own tests are in `m4_exit_criteria.rs`.
+/// Event types in order, without those.
 fn types(events: &[Event]) -> Vec<&str> {
     events
         .iter()
         .map(|e| e.event_type.as_str())
-        .filter(|t| *t != "timer.set")
+        .filter(|t| !LATER.contains(t))
         .collect()
 }
 
@@ -241,6 +245,8 @@ fn idle_kernel_makes_no_model_calls_and_invokes_no_hooks() {
     tx.send(prospero_kernel::kernel::Command::Human {
         request: HumanRequest::SubmitGoal {
             description: "wake up".into(),
+            project: None,
+            simulate: false,
         },
         reply: reply_tx,
     })
@@ -500,7 +506,7 @@ fn crash_and_resume(point: &str) -> Result<(), String> {
     let events = log.read_all().unwrap();
     if point == "before:goal.submitted:1" {
         // Killed before the goal was recorded: there is nothing to resume.
-        return if events.is_empty() {
+        return if types(&events).is_empty() {
             Ok(())
         } else {
             Err(format!("{point}: {:?}", types(&events)))

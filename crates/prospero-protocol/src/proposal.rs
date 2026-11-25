@@ -1,6 +1,7 @@
 //! What a role may propose (D-3, `ARCHITECTURE.md` 6): a work product, an
-//! action with a tool, or a question for the human (FR-ROLE-6). A proposal is
-//! one JSON object with exactly one of the keys `work`, `action`, `question`.
+//! action with a tool, a question for the human (FR-ROLE-6), or a skill to
+//! load before going on (D-41). A proposal is one JSON object with exactly
+//! one of the keys `work`, `action`, `question`, `skill`.
 //!
 //! Nothing a role proposes has any effect until the kernel has validated and
 //! logged it (invariant 3). An action in particular is only a request: the
@@ -10,19 +11,27 @@
 
 use serde_json::{Value, json};
 
-use crate::ToolSpec;
+use crate::{SkillSpec, ToolSpec};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Proposal {
     Work(Value),
-    Action { tool: String, arguments: Value },
-    Question { text: String, options: Vec<String> },
+    Action {
+        tool: String,
+        arguments: Value,
+    },
+    Question {
+        text: String,
+        options: Vec<String>,
+    },
+    /// `name`, or `name/path` for one file of the skill.
+    Skill(String),
 }
 
 impl Proposal {
     pub fn parse(value: &Value) -> Result<Self, String> {
-        const SHAPE: &str =
-            "a proposal must be a JSON object with exactly one of `work`, `action` or `question`";
+        const SHAPE: &str = "a proposal must be a JSON object with exactly one of `work`, \
+                             `action`, `question` or `skill`";
         let Some(obj) = value.as_object() else {
             return Err(SHAPE.into());
         };
@@ -70,16 +79,22 @@ impl Proposal {
                     options,
                 })
             }
+            "skill" => inner
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| Proposal::Skill(s.to_owned()))
+                .ok_or_else(|| "a skill request must name the skill".into()),
             _ => Err(SHAPE.into()),
         }
     }
 }
 
 /// The JSON Schema a model is asked to follow: one branch for work, one per
-/// granted tool, one for a question. It guides the model; the kernel's own
-/// checks are `Proposal::parse`, the role's output schema and the action
-/// gateway.
-pub fn model_schema(work_schema: &Value, tools: &[ToolSpec]) -> Value {
+/// granted tool, one for a question, and one for a skill if the role may load
+/// any. It guides the model; the kernel's own checks are `Proposal::parse`,
+/// the role's output schema, its grants and the action gateway.
+pub fn model_schema(work_schema: &Value, tools: &[ToolSpec], skills: &[SkillSpec]) -> Value {
     let mut branches = vec![json!({
         "type": "object",
         "properties": { "work": work_schema },
@@ -120,6 +135,14 @@ pub fn model_schema(work_schema: &Value, tools: &[ToolSpec]) -> Value {
         "required": ["question"],
         "additionalProperties": false
     }));
+    if !skills.is_empty() {
+        branches.push(json!({
+            "type": "object",
+            "properties": { "skill": { "type": "string", "minLength": 1 } },
+            "required": ["skill"],
+            "additionalProperties": false
+        }));
+    }
     json!({ "anyOf": branches })
 }
 
@@ -133,6 +156,11 @@ mod tests {
             Proposal::parse(&json!({ "work": { "a": 1 } })),
             Ok(Proposal::Work(json!({ "a": 1 })))
         );
+        assert_eq!(
+            Proposal::parse(&json!({ "skill": "style/reference/words.md" })),
+            Ok(Proposal::Skill("style/reference/words.md".into()))
+        );
+        assert!(Proposal::parse(&json!({ "skill": " " })).is_err());
         assert_eq!(
             Proposal::parse(&json!({ "question": { "text": "Which?", "options": ["a", "b"] } })),
             Ok(Proposal::Question {

@@ -20,6 +20,17 @@ pub const THRESHOLD: &str = "threshold";
 pub const BUDGET_SPEND: &str = "budget.spend_micros";
 pub const BUDGET_CALLS: &str = "budget.model_calls";
 pub const BUDGET_ACTIONS: &str = "budget.actions";
+/// `cumulative.<tool>`: the most a root goal may add up of the amounts its
+/// actions with that tool declare (D-42) before the next one escalates.
+pub const CUMULATIVE: &str = "cumulative.";
+/// `rate.<tool>`: the most actions with that tool a root goal may have
+/// approved in one minute before the next one escalates.
+pub const RATE: &str = "rate.";
+
+/// The tool a `cumulative.` or `rate.` key is about.
+pub fn tool_of_key<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
+    key.strip_prefix(prefix).filter(|t| !t.is_empty())
+}
 
 /// The value a key has until a human sets it.
 pub fn default_value(key: &str) -> Option<Value> {
@@ -43,10 +54,32 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             Some(_) => Ok(()),
             None => Err(format!("`{key}` must be a whole number, 0 or more")),
         },
+        k if tool_of_key(k, CUMULATIVE).is_some() || tool_of_key(k, RATE).is_some() => {
+            match value.as_u64() {
+                Some(_) => Ok(()),
+                None => Err(format!("`{key}` must be a whole number, 0 or more")),
+            }
+        }
         other => Err(format!(
-            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}"
+            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND},              {BUDGET_CALLS}, {BUDGET_ACTIONS}, {CUMULATIVE}<tool> and {RATE}<tool>"
         )),
     }
+}
+
+/// A pack's default may only be stricter than the kernel's: a lower
+/// threshold, smaller budgets, any cumulative or rate limit (the kernel has
+/// none). Only the human loosens policy (invariant 9).
+pub fn check_tightens(key: &str, value: &Value) -> Result<(), String> {
+    let (Some(v), Some(default)) = (value.as_u64(), default_value(key).and_then(|d| d.as_u64()))
+    else {
+        return Ok(());
+    };
+    if v > default {
+        return Err(format!(
+            "a pack may only tighten `{key}`: {v} is looser than the default, {default}"
+        ));
+    }
+    Ok(())
 }
 
 /// What a root goal has used so far.
@@ -102,9 +135,17 @@ pub struct ActionFacts<'a> {
     pub granted: bool,
     /// Why the arguments do not match the tool's input schema, if they don't.
     pub argument_errors: Vec<String>,
+    /// The goal runs against simulators and this tool has none (FR-ACT-9).
+    pub no_simulator: bool,
     pub class: u8,
     /// Why a budget forbids it, if one does.
     pub over_budget: Option<String>,
+    /// With this action, what the root goal's actions with this tool add up
+    /// to, and the cumulative limit, if one is set (D-42).
+    pub cumulative: Option<(u64, u64)>,
+    /// With this action, how many actions with this tool were approved in the
+    /// last minute, and the rate limit, if one is set.
+    pub rate: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -131,6 +172,12 @@ pub fn decide(facts: &ActionFacts, threshold: u8) -> Decision {
             facts.argument_errors.join("; ")
         ));
     }
+    if facts.no_simulator {
+        return Decision::Reject(format!(
+            "the goal runs in simulator mode, and `{}` has no simulator",
+            facts.tool
+        ));
+    }
     if let Some(reason) = &facts.over_budget {
         return Decision::Reject(reason.clone());
     }
@@ -138,6 +185,24 @@ pub fn decide(facts: &ActionFacts, threshold: u8) -> Decision {
         return Decision::Escalate(format!(
             "class {} is at or above the escalation threshold, class {threshold}",
             facts.class
+        ));
+    }
+    // FR-POL-4: many small actions must not add up, unseen, to what would
+    // have needed the human as one.
+    if let Some((total, limit)) = facts.cumulative
+        && total > limit
+    {
+        return Decision::Escalate(format!(
+            "with earlier actions, `{}` adds up to {total}, over the cumulative limit of {limit}",
+            facts.tool
+        ));
+    }
+    if let Some((count, limit)) = facts.rate
+        && count > limit
+    {
+        return Decision::Escalate(format!(
+            "this would be action {count} with `{}` in one minute, over the rate limit of {limit}",
+            facts.tool
         ));
     }
     Decision::Execute
@@ -154,9 +219,32 @@ mod tests {
             tool_known: true,
             granted: true,
             argument_errors: vec![],
+            no_simulator: false,
             class,
             over_budget: None,
+            cumulative: None,
+            rate: None,
         }
+    }
+
+    /// FR-POL-4: past a cumulative or rate limit, even a class 0 action waits
+    /// for the human; within it, nothing changes.
+    #[test]
+    fn cumulative_and_rate_limits_escalate_what_the_threshold_lets_through() {
+        let mut f = facts(0);
+        f.cumulative = Some((1000, 1000));
+        assert_eq!(decide(&f, 2), Decision::Execute);
+        f.cumulative = Some((1001, 1000));
+        assert!(matches!(decide(&f, 2), Decision::Escalate(r) if r.contains("cumulative")));
+        let mut f = facts(1);
+        f.rate = Some((31, 30));
+        assert!(matches!(decide(&f, 2), Decision::Escalate(r) if r.contains("rate")));
+        assert!(check_value("cumulative.notes.write", &json!(5)).is_ok());
+        assert!(check_value("cumulative.", &json!(5)).is_err());
+        assert!(check_tightens(THRESHOLD, &json!(1)).is_ok());
+        assert!(check_tightens(THRESHOLD, &json!(3)).is_err());
+        assert!(check_tightens(BUDGET_ACTIONS, &json!(100)).is_err());
+        assert!(check_tightens("rate.t", &json!(100)).is_ok());
     }
 
     /// FR-POL-2: the threshold routes each class.

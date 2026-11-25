@@ -43,7 +43,7 @@ fn appended_events_read_back_in_order() {
                     "task.assigned",
                     pack(),
                     Actor::Kernel,
-                    json!({ "role": "doer", "description": format!("step {i}") }),
+                    json!({ "role": "doer", "description": format!("step {i}"), "item": "a" }),
                 )
                 .in_task(root, root, task)
                 .caused_by(first.id),
@@ -197,7 +197,7 @@ fn unknown_type_or_version_is_refused() {
             Actor::Human,
             json!({ "description": "x" }),
         )
-        .schema_version(2),
+        .schema_version(99),
         unknown,
     );
 }
@@ -216,12 +216,16 @@ fn every_catalogue_type_accepts_a_valid_payload() {
         ("goal.cancelled", json!({ "reason": "r" })),
         (
             "plan.created",
-            json!({ "tasks": [{ "task_id": uuid, "role": "doer", "description": "d" }] }),
+            json!({ "items": [{
+                "task_id": uuid, "id": "a", "role": "doer", "brief": "d", "after": [], "fields": {}
+            }] }),
         ),
         (
             "task.assigned",
-            json!({ "role": "doer", "description": "d" }),
+            json!({ "role": "doer", "description": "d", "item": "a" }),
         ),
+        ("task.completed", json!({ "summary": "s", "skipped": true })),
+        ("task.failed", json!({ "reason": "r" })),
         ("task.blocked", json!({ "need": "n" })),
         ("task.resumed", json!({ "reason": "r" })),
         ("task.timed_out", json!({ "timer_id": uuid })),
@@ -230,7 +234,10 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             "role.output_rejected",
             json!({ "role": "doer", "attempt": 1, "reasons": ["bad"] }),
         ),
-        ("skill.loaded", json!({ "skill": "s", "version": "1" })),
+        (
+            "skill.loaded",
+            json!({ "skill": "s", "version": "1", "file": "reference/a.md", "content": hash }),
+        ),
         (
             "model.called",
             json!({ "model": "m", "model_version": "1", "request": hash, "response": hash,
@@ -252,7 +259,10 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             json!({ "duration_ms": 5, "output": hash }),
         ),
         ("action.failed", json!({ "error": "e" })),
-        ("action.undone", json!({ "action_event_id": uuid })),
+        (
+            "action.undone",
+            json!({ "action_event_id": uuid, "output": hash }),
+        ),
         ("observation.recorded", json!({ "content": hash })),
         (
             "escalation.raised",
@@ -276,7 +286,10 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             json!({ "timer_id": uuid, "fires_at_ms": 1000, "purpose": "p" }),
         ),
         ("timer.fired", json!({ "timer_id": uuid })),
-        ("pack.loaded", json!({ "name": "p", "version": "1" })),
+        (
+            "pack.loaded",
+            json!({ "name": "p", "version": "1", "limits": {} }),
+        ),
         ("pack.removed", json!({ "name": "p" })),
         ("tool.registered", json!({ "name": "t", "version": "1" })),
         ("skill.registered", json!({ "name": "s", "version": "1" })),
@@ -288,14 +301,22 @@ fn every_catalogue_type_accepts_a_valid_payload() {
         .types()
         .map(|(ty, v)| (ty.to_owned(), v))
         .collect();
+    let distinct: std::collections::BTreeSet<&str> =
+        types.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(
-        types.len(),
+        distinct.len(),
         samples.len(),
         "a catalogue type has no sample here"
     );
+    // Later versions whose sample differs from the first version's.
+    let later: HashMap<(&str, u32), serde_json::Value> = HashMap::from([(
+        ("action.classified", 2),
+        json!({ "class": 1, "basis": "b", "amount": 12 }),
+    )]);
     for (ty, v) in types {
-        let payload = samples
-            .get(ty.as_str())
+        let payload = later
+            .get(&(ty.as_str(), v))
+            .or_else(|| samples.get(ty.as_str()))
             .unwrap_or_else(|| panic!("no sample for {ty}"));
         t.log
             .append(
@@ -413,9 +434,11 @@ fn tree_rebuilds_from_cause_links() {
             "plan.created",
             pack(),
             role("planner"),
-            json!({ "tasks": [
-                { "task_id": t1.0.to_string(), "role": "doer", "description": "a" },
-                { "task_id": t2.0.to_string(), "role": "doer", "description": "b" },
+            json!({ "items": [
+                { "task_id": t1.0.to_string(), "id": "a", "role": "doer", "brief": "a",
+                  "after": [], "fields": {} },
+                { "task_id": t2.0.to_string(), "id": "b", "role": "doer", "brief": "b",
+                  "after": [], "fields": {} },
             ]}),
         )
         .in_goal(g1, g1)
@@ -429,7 +452,7 @@ fn tree_rebuilds_from_cause_links() {
                 "task.assigned",
                 pack(),
                 Actor::Kernel,
-                json!({ "role": "doer", "description": "x" }),
+                json!({ "role": "doer", "description": "x", "item": "a" }),
             )
             .in_task(g1, g1, task)
             .caused_by(plan),

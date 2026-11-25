@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "prospero:kernel/task.assigned/1",
   "title": "task.assigned",
-  "description": "A task is given to a role.",
+  "description": "A task is given to a role. The envelope's task ID is the task; `item` is its name in the plan.",
   "type": "object",
   "properties": {
     "role": {
@@ -12,10 +12,15 @@
     "description": {
       "type": "string",
       "minLength": 1
+    },
+    "item": {
+      "type": "string",
+      "minLength": 1
     }
   },
   "required": [
     "description",
+    "item",
     "role"
   ],
   "additionalProperties": false

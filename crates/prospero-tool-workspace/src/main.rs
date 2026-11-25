@@ -2,7 +2,10 @@
 //! `tools/workspace/tool.json`. Runs as its own process, one request each
 //! (`prospero_protocol::tool`). It holds no credential.
 //!
-//! Settings: `{ "root": "<absolute path of a git working tree>" }`.
+//! Settings: `{ "root": "<absolute path of a git working tree>" }`, or
+//! `{ "projects": "<folder>" }`: then each goal's project (D-40) is its own
+//! working tree, `<folder>/<project>`, created and put under git the first
+//! time an action writes to it.
 //!
 //! Tools:
 //! - `workspace.read {path}`, `workspace.list {path?}`: class 0.
@@ -16,6 +19,12 @@
 //!
 //! On `execute` the class is checked again; if it has risen since approval,
 //! the action is refused.
+//!
+//! `classify` also gives the amount of a write or delete: the bytes it
+//! changes, which cumulative limits add up (D-42). `undo` reverts the commit
+//! an action made (FR-ACT-8). `simulate` checks a write or delete as
+//! `execute` would and reports what it would do, changing nothing; reads run
+//! as usual (FR-ACT-9).
 
 use prospero_protocol::tool::{ToolCall, ToolReply};
 use prospero_protocol::{MAX_LINE_BYTES, check_protocol};
@@ -50,11 +59,50 @@ fn main() {
 
 fn handle(call: &ToolCall) -> ToolReply {
     let result = (|| {
-        let ws = Workspace::open(&call.settings)?;
+        let create = call.op == "execute" || call.op == "undo";
+        let ws = match Workspace::open(&call.settings, call.project.as_deref(), create)? {
+            Some(ws) => ws,
+            // A project not created yet: everything in it would be new.
+            None => return Ok(new_project_reply(call)),
+        };
+        // Several actions may run at once (D-43). One request at a time per
+        // workspace, so that a check never sees a half-made commit and two
+        // commits never race for git's index.
+        let _lock = ws.lock()?;
         match call.op.as_str() {
             "classify" => {
                 let (class, basis) = ws.classify(&call.tool, &call.arguments)?;
-                Ok(ToolReply::Classified { class, basis })
+                let amount = ws.amount(&call.tool, &call.arguments);
+                Ok(ToolReply::Classified {
+                    class,
+                    basis,
+                    amount,
+                })
+            }
+            "simulate" => {
+                let (class, basis) = ws.classify(&call.tool, &call.arguments)?;
+                let result = match call.tool.as_str() {
+                    "workspace.read" | "workspace.list" => {
+                        ws.execute(&call.tool, &call.arguments, None)?
+                    }
+                    _ => json!({
+                        "simulated": true,
+                        "path": call.arguments["path"],
+                        "bytes": ws.amount(&call.tool, &call.arguments),
+                        "class": class,
+                        "basis": basis,
+                    }),
+                };
+                Ok(ToolReply::Executed { result })
+            }
+            "undo" => {
+                let commit = call
+                    .result
+                    .as_ref()
+                    .and_then(|r| r["commit"].as_str())
+                    .ok_or("the action made no commit, so there is nothing to undo")?;
+                let result = ws.revert(commit)?;
+                Ok(ToolReply::Executed { result })
             }
             "execute" => {
                 let (class, basis) = ws.classify(&call.tool, &call.arguments)?;
@@ -95,18 +143,126 @@ enum Target {
     Outside(String),
 }
 
+/// The reply for a project whose folder does not exist yet: reads find
+/// nothing, and a write would create the project and its first file.
+fn new_project_reply(call: &ToolCall) -> ToolReply {
+    let project = call.project.as_deref().unwrap_or_default();
+    match (call.op.as_str(), call.tool.as_str()) {
+        ("classify", _) => ToolReply::Classified {
+            class: 1,
+            basis: format!("project `{project}` does not exist yet; the action would create it"),
+            amount: call.arguments["content"].as_str().map(|c| c.len() as u64),
+        },
+        ("simulate", "workspace.write") => ToolReply::Executed {
+            result: json!({ "simulated": true, "path": call.arguments["path"], "creates_project": project }),
+        },
+        _ => ToolReply::Error {
+            message: format!("project `{project}` does not exist yet"),
+        },
+    }
+}
+
+/// A project name is one plain folder name.
+fn project_folder(projects: &str, project: &str) -> Result<PathBuf, String> {
+    let ok = !project.is_empty()
+        && Path::new(project).components().count() == 1
+        && matches!(
+            Path::new(project).components().next(),
+            Some(Component::Normal(_))
+        )
+        && !project.eq_ignore_ascii_case(".git");
+    if !ok {
+        return Err(format!("`{project}` is not a project name"));
+    }
+    Ok(Path::new(projects).join(project))
+}
+
 impl Workspace {
-    fn open(settings: &Value) -> Result<Self, String> {
-        let root = settings["root"]
-            .as_str()
-            .ok_or("settings need `root`, the workspace folder")?;
-        let root = canonical(Path::new(root)).map_err(|e| format!("workspace {root}: {e}"))?;
+    /// The workspace for these settings and project. `None`: the project's
+    /// folder does not exist and `create` is false.
+    fn open(settings: &Value, project: Option<&str>, create: bool) -> Result<Option<Self>, String> {
+        let root = match (
+            settings["root"].as_str(),
+            settings["projects"].as_str(),
+            project,
+        ) {
+            (Some(root), _, _) => PathBuf::from(root),
+            (None, Some(projects), Some(project)) => {
+                let folder = project_folder(projects, project)?;
+                if !folder.exists() {
+                    if !create {
+                        return Ok(None);
+                    }
+                    std::fs::create_dir_all(&folder)
+                        .map_err(|e| format!("project {project}: {e}"))?;
+                    let out = Command::new("git")
+                        .arg("-C")
+                        .arg(&folder)
+                        .args(["init", "-q"])
+                        .output()
+                        .map_err(|e| format!("cannot run git: {e}"))?;
+                    if !out.status.success() {
+                        return Err(format!("git init in project {project} failed"));
+                    }
+                }
+                folder
+            }
+            (None, Some(_), None) => {
+                return Err(
+                    "this goal names no project, and the workspace has one per project".into(),
+                );
+            }
+            (None, None, _) => return Err("settings need `root` or `projects`".into()),
+        };
+        let shown = root.display().to_string();
+        let root = canonical(&root).map_err(|e| format!("workspace {shown}: {e}"))?;
         let ws = Workspace { root };
         let inside = ws.git(&["rev-parse", "--is-inside-work-tree"])?;
         if inside.trim() != "true" {
             return Err("the workspace is not a git working tree".into());
         }
-        Ok(ws)
+        Ok(Some(ws))
+    }
+
+    /// The bytes a write or delete changes (D-42). Reads have no amount.
+    fn amount(&self, tool: &str, args: &Value) -> Option<u64> {
+        match tool {
+            "workspace.write" => args["content"].as_str().map(|c| c.len() as u64),
+            "workspace.delete" => match self.target(args["path"].as_str()?) {
+                Target::Inside { abs, .. } => std::fs::metadata(abs).ok().map(|m| m.len()),
+                Target::Outside(_) => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Undo an action by reverting the commit it made (FR-ACT-8).
+    fn revert(&self, commit: &str) -> Result<Value, String> {
+        if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!("`{commit}` is not a commit"));
+        }
+        if let Err(e) = self.git(&["revert", "--no-edit", commit]) {
+            let _ = self.git(&["revert", "--abort"]);
+            return Err(format!("the commit cannot be reverted cleanly: {e}"));
+        }
+        let head = self.git(&["rev-parse", "HEAD"])?.trim().to_owned();
+        Ok(json!({ "reverted": commit, "commit": head }))
+    }
+
+    /// Wait for, then hold, this workspace's lock until the returned file
+    /// is dropped. It lives in git's own folder, so it is never committed.
+    fn lock(&self) -> Result<std::fs::File, String> {
+        let git_dir = self.git(&["rev-parse", "--absolute-git-dir"])?;
+        let path = Path::new(git_dir.trim()).join("prospero-workspace.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|e| format!("lock {}: {e}", path.display()))?;
+        file.lock()
+            .map_err(|e| format!("lock {}: {e}", path.display()))?;
+        Ok(file)
     }
 
     fn git(&self, args: &[&str]) -> Result<String, String> {
@@ -330,7 +486,9 @@ mod tests {
             .unwrap()
             .success();
         assert!(ok);
-        let ws = Workspace::open(&json!({ "root": dir.path() })).unwrap();
+        let ws = Workspace::open(&json!({ "root": dir.path() }), None, false)
+            .unwrap()
+            .unwrap();
         ws.git(&["commit", "-q", "--allow-empty", "-m", "start"])
             .unwrap();
         (dir, ws)
@@ -424,6 +582,96 @@ mod tests {
         assert!(ws.git(&["ls-files"]).unwrap().trim().is_empty());
     }
 
+    fn call(op: &str, tool: &str, arguments: Value, settings: Value) -> ToolCall {
+        ToolCall {
+            protocol: prospero_protocol::PROTOCOL_VERSION,
+            op: op.into(),
+            tool: tool.into(),
+            arguments,
+            settings,
+            approved_class: Some(1),
+            action: None,
+            project: None,
+            result: None,
+        }
+    }
+
+    /// FR-ACT-8: undo reverts the commit the action made.
+    #[test]
+    fn undo_reverts_the_commit_of_an_action() {
+        let (dir, ws) = repo();
+        let settings = json!({ "root": ws.root });
+        let args = json!({ "path": "notes/u.md", "content": "hello" });
+        let ToolReply::Executed { result } =
+            handle(&call("execute", "workspace.write", args, settings.clone()))
+        else {
+            panic!("write failed")
+        };
+        assert!(dir.path().join("notes/u.md").exists());
+        let mut undo = call("undo", "workspace.write", json!({}), settings);
+        undo.result = Some(result);
+        let reply = handle(&undo);
+        assert!(matches!(reply, ToolReply::Executed { .. }), "{reply:?}");
+        assert!(!dir.path().join("notes/u.md").exists());
+    }
+
+    /// D-42 and FR-ACT-9: a write's amount is its bytes, and simulating it
+    /// changes nothing.
+    #[test]
+    fn classify_gives_the_bytes_and_simulate_writes_nothing() {
+        let (dir, ws) = repo();
+        let settings = json!({ "root": ws.root });
+        let args = json!({ "path": "s.md", "content": "12345" });
+        let reply = handle(&call(
+            "classify",
+            "workspace.write",
+            args.clone(),
+            settings.clone(),
+        ));
+        assert!(
+            matches!(
+                reply,
+                ToolReply::Classified {
+                    amount: Some(5),
+                    ..
+                }
+            ),
+            "{reply:?}"
+        );
+        let reply = handle(&call("simulate", "workspace.write", args, settings));
+        assert!(
+            matches!(&reply, ToolReply::Executed { result } if result["simulated"] == true),
+            "{reply:?}"
+        );
+        assert!(!dir.path().join("s.md").exists());
+    }
+
+    /// D-40: with `projects`, each project is its own working tree, made on
+    /// its first write.
+    #[test]
+    fn each_project_is_its_own_working_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = json!({ "projects": dir.path() });
+        let args = json!({ "path": "a.md", "content": "x" });
+        let mut c = call(
+            "classify",
+            "workspace.write",
+            args.clone(),
+            settings.clone(),
+        );
+        c.project = Some("alpha".into());
+        assert!(matches!(handle(&c), ToolReply::Classified { class: 1, .. }));
+        assert!(!dir.path().join("alpha").exists());
+        c.op = "execute".into();
+        assert!(matches!(handle(&c), ToolReply::Executed { .. }));
+        assert!(dir.path().join("alpha").join("a.md").exists());
+        assert!(dir.path().join("alpha").join(".git").exists());
+        c.project = Some("../escape".into());
+        assert!(matches!(handle(&c), ToolReply::Error { .. }));
+        c.project = None;
+        assert!(matches!(handle(&c), ToolReply::Error { .. }));
+    }
+
     #[test]
     fn execute_refuses_when_the_class_rose_since_approval() {
         let (dir, ws) = repo();
@@ -436,6 +684,8 @@ mod tests {
             settings: json!({ "root": ws.root }),
             approved_class: Some(1),
             action: None,
+            project: None,
+            result: None,
         });
         assert!(matches!(reply, ToolReply::Error { message } if message.contains("class 3")));
         assert_eq!(

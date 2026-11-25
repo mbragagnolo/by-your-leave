@@ -144,10 +144,37 @@ impl Sandbox {
 
     /// Start one agent process inside the sandbox.
     pub fn spawn(&self) -> Result<AgentProcess, String> {
-        unsafe { self.spawn_inner() }
+        unsafe { self.spawn_inner(&self.agent_exe) }
     }
 
-    unsafe fn spawn_inner(&self) -> Result<AgentProcess, String> {
+    /// Copy a role handler's program (D-39) into the sandbox's folder, where
+    /// the profile may read and run it, and nowhere else. Returns its path
+    /// there, under `name`.
+    pub fn install(&self, name: &str, src: &Path) -> Result<PathBuf, String> {
+        let dest = self.bin_dir.join(format!("handler-{name}.exe"));
+        let bytes =
+            std::fs::read(src).map_err(|e| format!("read handler {}: {e}", src.display()))?;
+        if std::fs::read(&dest).ok().as_deref() != Some(bytes.as_slice()) {
+            std::fs::write(&dest, &bytes)
+                .map_err(|e| format!("copy handler to {}: {e}", dest.display()))?;
+        }
+        self.grant(&dest, GENERIC_READ.0 | GENERIC_EXECUTE.0)?;
+        Ok(dest)
+    }
+
+    /// Start a program installed with `install` inside the sandbox, exactly
+    /// as an agent process is started.
+    pub fn spawn_program(&self, exe: &Path) -> Result<AgentProcess, String> {
+        if exe.parent() != Some(self.bin_dir.as_path()) {
+            return Err(format!(
+                "{} is not installed in the sandbox folder",
+                exe.display()
+            ));
+        }
+        unsafe { self.spawn_inner(exe) }
+    }
+
+    unsafe fn spawn_inner(&self, exe: &Path) -> Result<AgentProcess, String> {
         unsafe {
             let sa = SECURITY_ATTRIBUTES {
                 nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
@@ -222,9 +249,7 @@ impl Sandbox {
             }
             block.push('\0');
             let env: Vec<u16> = block.encode_utf16().collect();
-            let mut cmd: Vec<u16> = format!("\"{}\"\0", self.agent_exe.display())
-                .encode_utf16()
-                .collect();
+            let mut cmd: Vec<u16> = format!("\"{}\"\0", exe.display()).encode_utf16().collect();
             let cwd = HSTRING::from(self.bin_dir.as_os_str());
 
             let job =
@@ -256,7 +281,17 @@ impl Sandbox {
                 &si.StartupInfo,
                 &mut pi,
             )
-            .map_err(|e| win("CreateProcessW in AppContainer", e))?;
+            .map_err(|e| {
+                // Says which file was there, for an intermittent "file not
+                // found" seen in full test runs (M5 summary, risks).
+                format!(
+                    "{} (program {} exists: {}; folder exists: {})",
+                    win("CreateProcessW in AppContainer", e),
+                    exe.display(),
+                    exe.exists(),
+                    self.bin_dir.exists()
+                )
+            })?;
             let process = OwnedHandle(pi.hProcess);
             let thread = OwnedHandle(pi.hThread);
             drop(child_ends);
@@ -335,9 +370,77 @@ impl Drop for ProcessKiller {
     }
 }
 
+/// The kernel's end of an agent's input. It owns the process: dropping it
+/// ends the process.
+pub struct AgentWriter {
+    stdin: Option<File>,
+    _process: OwnedHandle,
+    _job: OwnedHandle,
+}
+
+// The handles are owned by this value alone.
+unsafe impl Send for AgentWriter {}
+
+/// The kernel's end of an agent's output, to be read on another thread.
+pub struct AgentReader {
+    stdout: BufReader<File>,
+}
+
+impl AgentWriter {
+    pub fn send(&mut self, msg: &KernelToAgent) -> io::Result<()> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| io::Error::other("stdin closed"))?;
+        let line = serde_json::to_string(msg).map_err(io::Error::other)?;
+        writeln!(stdin, "{line}")?;
+        stdin.flush()
+    }
+
+    /// End the process now: closing the job kills it.
+    pub fn finish(self) {}
+}
+
+impl AgentReader {
+    /// The next message, or `None` once the agent has exited or sent
+    /// something that is not a valid message.
+    pub fn recv(&mut self) -> Option<AgentToKernel> {
+        read_message(&mut self.stdout)
+    }
+}
+
+/// One message, or `None` at the end or on anything that is not a valid
+/// message (including a line over `MAX_LINE_BYTES`).
+fn read_message(stdout: &mut BufReader<File>) -> Option<AgentToKernel> {
+    let mut line = String::new();
+    let n = stdout
+        .take(MAX_LINE_BYTES as u64)
+        .read_line(&mut line)
+        .ok()?;
+    if n == 0 || !line.ends_with('\n') {
+        return None;
+    }
+    serde_json::from_str(&line).ok()
+}
+
 impl AgentProcess {
     /// End the process now: closing the job kills it.
     pub fn finish(self) {}
+
+    /// Separate the two directions, so that the output can be read on its
+    /// own thread while the dispatcher writes.
+    pub fn split(self) -> (AgentWriter, AgentReader) {
+        (
+            AgentWriter {
+                stdin: self.stdin,
+                _process: self._process,
+                _job: self._job,
+            },
+            AgentReader {
+                stdout: self.stdout,
+            },
+        )
+    }
 
     /// A separate handle able to end this process.
     pub fn killer(&self) -> Option<ProcessKiller> {
@@ -371,15 +474,7 @@ impl AgentProcess {
     /// The next message, or `None` if the agent exited or sent something that
     /// is not a valid message (including a line over `MAX_LINE_BYTES`).
     pub fn recv(&mut self) -> Option<AgentToKernel> {
-        let mut line = String::new();
-        let n = (&mut self.stdout)
-            .take(MAX_LINE_BYTES as u64)
-            .read_line(&mut line)
-            .ok()?;
-        if n == 0 || !line.ends_with('\n') {
-            return None;
-        }
-        serde_json::from_str(&line).ok()
+        read_message(&mut self.stdout)
     }
 }
 

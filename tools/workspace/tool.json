@@ -1,7 +1,7 @@
 {
   "format": 1,
   "adapter": "workspace",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "command": "prospero-tool-workspace",
   "tools": [
     {
@@ -18,7 +18,7 @@
       "undo": null,
       "undo_window_s": null,
       "cost_estimate_micros": 0,
-      "simulator": false
+      "simulator": true
     },
     {
       "name": "workspace.list",
@@ -33,7 +33,7 @@
       "undo": null,
       "undo_window_s": null,
       "cost_estimate_micros": 0,
-      "simulator": false
+      "simulator": true
     },
     {
       "name": "workspace.write",
@@ -49,10 +49,10 @@
       },
       "class": 1,
       "class_from_arguments": true,
-      "undo": null,
+      "undo": "reverts the commit the action made",
       "undo_window_s": null,
       "cost_estimate_micros": 0,
-      "simulator": false
+      "simulator": true
     },
     {
       "name": "workspace.delete",
@@ -65,10 +65,10 @@
       },
       "class": 1,
       "class_from_arguments": true,
-      "undo": null,
+      "undo": "reverts the commit the action made",
       "undo_window_s": null,
       "cost_estimate_micros": 0,
-      "simulator": false
+      "simulator": true
     }
   ]
 }

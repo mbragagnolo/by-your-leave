@@ -2,16 +2,21 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "prospero:kernel/action.undone/1",
   "title": "action.undone",
-  "description": "A previously executed action was undone.",
+  "description": "The human had an executed action undone through its tool (FR-ACT-8). `output` is the hash of what the tool returned.",
   "type": "object",
   "properties": {
     "action_event_id": {
       "type": "string",
       "format": "uuid"
+    },
+    "output": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
     }
   },
   "required": [
-    "action_event_id"
+    "action_event_id",
+    "output"
   ],
   "additionalProperties": false
 }

@@ -4,13 +4,18 @@
 //! ```text
 //! prospero sandbox install | remove          Agent network block (admin, once)
 //! prospero sandbox check --data DIR          Self-test, showing each route
-//! prospero run --data DIR --config FILE [--goal TEXT] [--until-idle]
+//! prospero run --data DIR --config FILE [--goal TEXT] [--project NAME]
+//!              [--simulate] [--until-idle]
 //!     Start the kernel and serve its channel. With --goal, submit it and stop
-//!     when it is produced or failed. With --until-idle, stop when there is
-//!     nothing left to do (an escalation waiting counts as nothing to do).
+//!     when it is produced or failed; --project names the project it is for
+//!     (D-40), --simulate runs it against simulators (FR-ACT-9). With
+//!     --until-idle, stop when there is nothing left to do (an escalation
+//!     waiting counts as nothing to do).
 //!
 //! The following talk to a running kernel:
-//! prospero submit --data DIR TEXT
+//! prospero submit --data DIR [--project NAME] [--simulate] TEXT
+//! prospero undo --data DIR ACTION
+//!     Undo an executed action, within its tool's undo window (FR-ACT-8).
 //! prospero status --data DIR
 //! prospero escalations --data DIR [--raw]
 //! prospero answer --data DIR ID ANSWER [--note TEXT]
@@ -40,8 +45,8 @@ fn main() -> ExitCode {
         Some("sandbox") => sandbox_cmd(rest),
         Some("run") => run(rest),
         Some(
-            cmd @ ("submit" | "status" | "escalations" | "answer" | "policy" | "kill" | "release"
-            | "events" | "watch"),
+            cmd @ ("submit" | "undo" | "status" | "escalations" | "answer" | "policy" | "kill"
+            | "release" | "events" | "watch"),
         ) => client(cmd, rest),
         _ => Err(USAGE.into()),
     };
@@ -57,8 +62,10 @@ fn main() -> ExitCode {
 const USAGE: &str = "usage:
   prospero sandbox install | remove
   prospero sandbox check --data DIR
-  prospero run --data DIR --config FILE [--goal TEXT] [--until-idle]
-  prospero submit --data DIR TEXT
+  prospero run --data DIR --config FILE [--goal TEXT] [--project NAME] [--simulate]
+               [--until-idle]
+  prospero submit --data DIR [--project NAME] [--simulate] TEXT
+  prospero undo --data DIR ACTION
   prospero status --data DIR
   prospero escalations --data DIR [--raw]
   prospero answer --data DIR ID ANSWER [--note TEXT]
@@ -69,8 +76,14 @@ const USAGE: &str = "usage:
   prospero watch --data DIR [--after SEQ]";
 
 /// Flags that take a value.
-const VALUED: [&str; 6] = [
-    "--data", "--config", "--goal", "--note", "--reason", "--after",
+const VALUED: [&str; 7] = [
+    "--data",
+    "--config",
+    "--goal",
+    "--note",
+    "--reason",
+    "--after",
+    "--project",
 ];
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -170,7 +183,15 @@ fn run(args: &[String]) -> Result<(), String> {
 
     let mut kernel = Kernel::open(&data, config, options).map_err(|e| e.to_string())?;
     let goal = match flag(args, "--goal") {
-        Some(text) => Some(kernel.submit_goal(&text).map_err(|e| e.to_string())?),
+        Some(text) => Some(
+            kernel
+                .submit(
+                    &text,
+                    flag(args, "--project").as_deref(),
+                    has(args, "--simulate"),
+                )
+                .map_err(|e| e.to_string())?,
+        ),
         None => None,
     };
 
@@ -248,8 +269,27 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
     match cmd {
         "submit" => {
             let text = pos.join(" ");
-            let r = ask(&data, HumanRequest::SubmitGoal { description: text })?;
+            let r = ask(
+                &data,
+                HumanRequest::SubmitGoal {
+                    description: text,
+                    project: flag(args, "--project"),
+                    simulate: has(args, "--simulate"),
+                },
+            )?;
             println!("goal {}", r["goal"].as_str().unwrap_or("?"));
+        }
+        "undo" => {
+            let [action, ..] = pos.as_slice() else {
+                return Err("usage: prospero undo --data DIR ACTION".into());
+            };
+            let r = ask(
+                &data,
+                HumanRequest::Undo {
+                    action: action.clone(),
+                },
+            )?;
+            println!("undone ({})", r["undone"].as_str().unwrap_or("?"));
         }
         "status" => {
             let v: StatusView = parse(ask(&data, HumanRequest::Status)?)?;

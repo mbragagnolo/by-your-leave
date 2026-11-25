@@ -12,6 +12,12 @@
 //! the queue is empty it blocks on its command channel, so an idle kernel does
 //! nothing at all (FR-DSP-1, NFR-COST-1).
 //!
+//! The dispatcher is the only thread that appends. Work that takes time runs
+//! beside it: each agent process has a thread reading its messages, and each
+//! model call and tool run has a thread of its own. Each reports back as a
+//! command, so several roles can work at once (D-43) while the log still has
+//! a single writer.
+//!
 //! An action goes: `action.proposed` (by a role) -> `action.classified` ->
 //! `action.approved` | `action.escalated` | `action.rejected`; an escalation
 //! -> `escalation.answered` (by the human) -> approved or rejected; approved ->
@@ -19,7 +25,7 @@
 //! `action.failed`. The outcome wakes the proposing role again.
 
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,7 +35,7 @@ use std::time::Instant;
 
 use crate::clock::Clock;
 use crate::config::{Config, RoleConfig};
-use crate::gateway::{self, Supervisor};
+use crate::gateway::{self, AgentGuard, Supervisor};
 use crate::human;
 use crate::log::{Actor, Event, EventId, EventLog, GoalId, LogError, LogReader, NewEvent, Scope};
 use crate::policy::{self, ActionFacts, Decision};
@@ -39,11 +45,12 @@ use crate::protocol::human::{
 use crate::protocol::proposal::Proposal;
 use crate::protocol::tool::{ToolCall, ToolReply};
 use crate::protocol::{
-    ActionOutcome, AdapterCall, AdapterReply, AgentToKernel, Context, KernelToAgent, ModelRequest,
-    PROTOCOL_VERSION, RoleSpec, Step, ToolSpec,
+    ActionOutcome, AdapterCall, AdapterReply, AgentToKernel, Context, KernelToAgent, LoadedSkill,
+    ModelRequest, PROTOCOL_VERSION, RoleSpec, SkillSpec, Step, ToolSpec,
 };
-use crate::sandbox::{self, Sandbox};
+use crate::sandbox::{self, AgentWriter, Sandbox};
 use crate::services::Services;
+use crate::skills::Library;
 use crate::state::{GoalStatus, State};
 use crate::tools::Registry;
 
@@ -153,12 +160,49 @@ pub enum Command {
     TimerDue { timer: EventId },
     /// Return from `serve`.
     Shutdown,
+    /// From the thread reading an agent process: its next message, or `None`
+    /// once it has ended.
+    Agent {
+        invocation: EventId,
+        message: Option<AgentToKernel>,
+    },
+    /// From a model call's thread: the adapter's reply.
+    ModelDone {
+        invocation: EventId,
+        request_hash: String,
+        reply: AdapterReply,
+    },
+    /// From a tool run's thread: the adapter's reply.
+    ToolDone {
+        approved: EventId,
+        reply: ToolReply,
+        duration_ms: u64,
+    },
+}
+
+/// A role invocation whose agent process is running.
+struct Live {
+    role: RoleConfig,
+    attempt: u32,
+    writer: AgentWriter,
+    _guard: AgentGuard,
+    /// Model calls answered so far: the index of the next.
+    calls: usize,
+    model_version: String,
+    /// Why a budget refused a model call, if one did.
+    refused: Option<String>,
+    /// A model call is out. If the agent ends meanwhile, its outcome waits
+    /// here until the call is back and logged, so the log shows the call
+    /// before what followed it.
+    pending_call: bool,
+    ended: Option<Result<Value, Vec<String>>>,
 }
 
 /// Timer purposes.
 const INVOCATION_TIMEOUT: &str = "invocation.timeout";
 const ACTION_TIMEOUT: &str = "action.timeout";
 const ESCALATION_DEADLINE: &str = "escalation.deadline";
+const UNDO_WINDOW: &str = "undo.window";
 
 #[derive(Debug, Clone, PartialEq)]
 enum Hook {
@@ -187,6 +231,23 @@ enum Hook {
     Verdict,
     /// Set the deadline of an escalation (on `action.escalated` / `escalation.raised`).
     Deadline,
+    /// Assign a new plan's first tasks (on `plan.created`).
+    Plan,
+    /// Invoke the role a task is assigned to (on `task.assigned`).
+    Assigned,
+    /// Complete a task whose work no one checks (on `work.produced`).
+    Done,
+    /// Assign the tasks a completed one unblocks, or finish the goal (on
+    /// `task.completed`).
+    Progress,
+    /// Run the first check criterion on new work (on `work.produced`).
+    Criteria,
+    /// Invoke the role again with the skill it loaded (on `skill.loaded`).
+    Skill,
+    /// Open the undo window of an executed action (on `action.executed`).
+    UndoWindow,
+    /// Ask the human what to do about a failed task (on `task.failed`).
+    TaskFailed,
 }
 
 pub struct Kernel {
@@ -200,6 +261,10 @@ pub struct Kernel {
     scope: Scope,
     state: State,
     registry: Registry,
+    skills: Library,
+    /// Handler programs of roles that have one (D-39), installed in the
+    /// sandbox: the path there and a hash of the program.
+    handlers: HashMap<String, (PathBuf, String)>,
     hooks: Vec<(String, Hook)>,
     queue: VecDeque<(EventId, usize)>,
     sandbox: Sandbox,
@@ -209,6 +274,13 @@ pub struct Kernel {
     clock: Clock,
     commands_tx: Sender<Command>,
     commands_rx: Receiver<Command>,
+    /// Invocations whose agent is running, and those waiting for a free
+    /// place (`max_parallel`).
+    live: HashMap<EventId, Live>,
+    waiting: VecDeque<EventId>,
+    /// Approved actions whose tool is running, by their `action.approved`.
+    running_tools: HashSet<EventId>,
+    shutdown: bool,
     /// Event streams to front ends. Shared with the channel, which adds to
     /// it without waiting for the dispatcher.
     subscribers: Subscribers,
@@ -246,8 +318,56 @@ impl Kernel {
         let services = Services::start(&config.needed_services(), &data_dir.join("services"))
             .map_err(KernelError::Config)?;
 
-        let registry = Registry::load(&config.tool_dirs, &options.adapter_dir)
+        let skills = Library::load(&config.skill_dirs)
+            .map_err(|e| KernelError::Config(format!("skills: {e}")))?;
+        // A skill's scripts are tools, declared in its folder (FR-TOOL-4).
+        let mut tool_dirs = config.tool_dirs.clone();
+        tool_dirs.extend(config.skill_dirs.iter().cloned());
+        let registry = Registry::load(&tool_dirs, &options.adapter_dir)
             .map_err(|e| KernelError::Config(format!("tools: {e}")))?;
+        for role in &config.roles {
+            for s in &role.skills {
+                if skills.get(s).is_none() {
+                    return Err(KernelError::Config(format!(
+                        "config: role `{}` may load skill `{s}`, which is not in the library",
+                        role.name
+                    )));
+                }
+            }
+        }
+        for (role, list) in &config.criteria {
+            for c in list {
+                match registry.get(&c.tool) {
+                    Some(t) if t.class == Some(0) => {}
+                    _ => {
+                        return Err(KernelError::Config(format!(
+                            "config: criterion `{}` of `{role}` uses `{}`, which is not a \
+                             registered tool declared class 0",
+                            c.name, c.tool
+                        )));
+                    }
+                }
+            }
+        }
+        let mut handlers = HashMap::new();
+        for role in &config.roles {
+            if let Some(h) = &role.handler {
+                let src = crate::tools::resolve_command(Path::new("."), &options.adapter_dir, h);
+                let bytes = std::fs::read(&src).map_err(|e| {
+                    KernelError::Config(format!(
+                        "handler of `{}`: {}: {e}",
+                        role.name,
+                        src.display()
+                    ))
+                })?;
+                let digest = <sha2::Sha256 as sha2::Digest>::digest(&bytes);
+                let version: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+                let path = sandbox
+                    .install(&role.name, &src)
+                    .map_err(KernelError::Sandbox)?;
+                handlers.insert(role.name.clone(), (path, version));
+            }
+        }
         for role in &config.roles {
             for t in &role.tools {
                 if registry.get(t).is_none() {
@@ -284,6 +404,14 @@ impl Kernel {
             ("check.failed", Hook::Verdict),
             ("action.escalated", Hook::Deadline),
             ("escalation.raised", Hook::Deadline),
+            ("plan.created", Hook::Plan),
+            ("task.assigned", Hook::Assigned),
+            ("work.produced", Hook::Done),
+            ("task.completed", Hook::Progress),
+            ("work.produced", Hook::Criteria),
+            ("skill.loaded", Hook::Skill),
+            ("action.executed", Hook::UndoWindow),
+            ("task.failed", Hook::TaskFailed),
         ] {
             hooks.push((t.into(), h));
         }
@@ -327,6 +455,8 @@ impl Kernel {
             config,
             state,
             registry,
+            skills,
+            handlers,
             hooks,
             queue: VecDeque::new(),
             sandbox,
@@ -336,11 +466,16 @@ impl Kernel {
             clock,
             commands_tx,
             commands_rx,
+            live: HashMap::new(),
+            waiting: VecDeque::new(),
+            running_tools: HashSet::new(),
+            shutdown: false,
             subscribers,
             appended: Default::default(),
             _lock: lock,
         };
         kernel.register_tools()?;
+        kernel.register_skills_and_pack()?;
         kernel.warn_about_config()?;
         // Timers survive restarts: arm every one that has not fired.
         let pending: Vec<(EventId, i64, Option<EventId>)> = kernel
@@ -368,6 +503,9 @@ impl Kernel {
             let Some(doer) = self.config.role(checked) else {
                 continue;
             };
+            if c.handler.is_some() || doer.handler.is_some() {
+                continue;
+            }
             let (adapter, model) = self.config.model_identity(&c.model);
             if (adapter.clone(), model.clone()) == self.config.model_identity(&doer.model) {
                 warnings.push(format!(
@@ -397,7 +535,7 @@ impl Kernel {
             Some(GoalStatus::Completed { .. } | GoalStatus::Failed { .. }) => true,
             Some(GoalStatus::Produced { work }) => {
                 let author = self.state.works.get(work).map(|w| w.0.as_str());
-                author.is_none_or(|a| self.config.checkers_of(a).next().is_none())
+                author.is_none_or(|a| !self.checked(a))
             }
             _ => false,
         }
@@ -479,6 +617,47 @@ impl Kernel {
         Ok(())
     }
 
+    /// Log each skill once per version, and the pack once per version and
+    /// set of default limits (D-38, D-41).
+    fn register_skills_and_pack(&mut self) -> Result<(), KernelError> {
+        let skills: Vec<(String, String)> = self
+            .skills
+            .skills
+            .values()
+            .map(|s| (s.name.clone(), s.version.clone()))
+            .collect();
+        for (name, version) in skills {
+            if self.state.skills.get(&name) != Some(&version) {
+                self.append(NewEvent::new(
+                    "skill.registered",
+                    Scope::Kernel,
+                    Actor::Kernel,
+                    json!({ "name": name, "version": version }),
+                ))?;
+            }
+        }
+        let version = self.config.pack_version();
+        let limits = self.config.limits.clone();
+        if self.state.packs.get(self.scope.as_str()) != Some(&(version.clone(), limits.clone())) {
+            self.append(NewEvent::new(
+                "pack.loaded",
+                self.scope.clone(),
+                Actor::Kernel,
+                json!({ "name": self.config.pack, "version": version, "limits": limits }),
+            ))?;
+        }
+        Ok(())
+    }
+
+    /// Whether a role's work is checked: by criteria, a checker role, or both.
+    fn checked(&self, role: &str) -> bool {
+        self.config
+            .criteria
+            .get(role)
+            .is_some_and(|c| !c.is_empty())
+            || self.config.checkers_of(role).next().is_some()
+    }
+
     pub fn state(&self) -> &State {
         &self.state
     }
@@ -507,21 +686,84 @@ impl Kernel {
 
     /// Append a goal from the goal-setter.
     pub fn submit_goal(&mut self, description: &str) -> Result<GoalId, KernelError> {
+        self.submit(description, None, false)
+    }
+
+    /// Append a goal, for a project (D-40), and to run against simulators
+    /// if `simulate` (FR-ACT-9).
+    pub fn submit(
+        &mut self,
+        description: &str,
+        project: Option<&str>,
+        simulate: bool,
+    ) -> Result<GoalId, KernelError> {
         let goal = GoalId::new();
+        let mut payload = json!({ "description": description });
+        if let Some(p) = project {
+            payload["project"] = json!(p);
+        }
+        if simulate {
+            payload["simulate"] = json!(true);
+        }
         self.append(
-            NewEvent::new(
-                "goal.submitted",
-                self.scope.clone(),
-                Actor::Human,
-                json!({ "description": description }),
-            )
-            .in_goal(goal, goal),
+            NewEvent::new("goal.submitted", self.scope.clone(), Actor::Human, payload)
+                .schema_version(2)
+                .in_goal(goal, goal),
         )?;
         Ok(goal)
     }
 
-    /// Handle queued events until there are none.
+    /// Handle queued events, and the work they start, until nothing is
+    /// queued or running. Commands that arrive meanwhile are handled too; a
+    /// shutdown takes effect once the work in hand is done.
     pub fn run_until_idle(&mut self) -> Result<(), KernelError> {
+        loop {
+            self.drain_queue()?;
+            if self.live.is_empty() && self.running_tools.is_empty() {
+                return Ok(());
+            }
+            let Ok(command) = self.commands_rx.recv() else {
+                return Ok(());
+            };
+            self.handle_command(command)?;
+        }
+    }
+
+    fn handle_command(&mut self, command: Command) -> Result<(), KernelError> {
+        // Wake-ups from outside: the human, the clock, a shutdown. Reports
+        // from the kernel's own worker threads are part of work in hand.
+        if matches!(
+            command,
+            Command::Human { .. } | Command::TimerDue { .. } | Command::Shutdown
+        ) {
+            self.metrics.wakeups.fetch_add(1, Ordering::SeqCst);
+        }
+        match command {
+            Command::Human { request, reply } => {
+                let response = self.handle_human(request);
+                let _ = reply.send(response);
+            }
+            Command::TimerDue { timer } => self.timer_due(timer)?,
+            Command::Shutdown => self.shutdown = true,
+            Command::Agent {
+                invocation,
+                message,
+            } => self.agent_message(invocation, message)?,
+            Command::ModelDone {
+                invocation,
+                request_hash,
+                reply,
+            } => self.model_done(invocation, request_hash, reply)?,
+            Command::ToolDone {
+                approved,
+                reply,
+                duration_ms,
+            } => self.tool_done(approved, reply, duration_ms)?,
+        }
+        Ok(())
+    }
+
+    fn drain_queue(&mut self) -> Result<(), KernelError> {
         while let Some((id, hook)) = self.queue.pop_front() {
             let Some(event) = self.log.get(id)? else {
                 continue;
@@ -546,6 +788,28 @@ impl Kernel {
                     let after = self.config.deadlines.escalation_s;
                     self.set_timer(&event, ESCALATION_DEADLINE, after)?
                 }
+                Hook::Plan => self.assign_ready(&event)?,
+                Hook::Assigned => {
+                    let role = event.payload["role"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.start_role(&role, &event)?
+                }
+                Hook::Done => self.complete(&event, None)?,
+                Hook::Progress => self.assign_ready(&event)?,
+                Hook::Criteria => self.run_criterion(&event, 0)?,
+                Hook::Skill => {
+                    let role = event
+                        .caused_by
+                        .and_then(|c| self.state.invocations.get(&c))
+                        .map(|i| i.role.clone());
+                    if let (Some(role), Some(goal)) = (role, event.goal) {
+                        self.invoke_again(&event, &role, goal)?;
+                    }
+                }
+                Hook::UndoWindow => self.open_undo_window(&event)?,
+                Hook::TaskFailed => self.ask_about_failed_task(&event)?,
             }
         }
         Ok(())
@@ -556,21 +820,13 @@ impl Kernel {
     pub fn serve(&mut self, mut stop: impl FnMut(&Kernel) -> bool) -> Result<(), KernelError> {
         loop {
             self.run_until_idle()?;
-            if stop(self) {
+            if self.shutdown || stop(self) {
                 return Ok(());
             }
             let Ok(command) = self.commands_rx.recv() else {
                 return Ok(());
             };
-            self.metrics.wakeups.fetch_add(1, Ordering::SeqCst);
-            match command {
-                Command::Human { request, reply } => {
-                    let response = self.handle_human(request);
-                    let _ = reply.send(response);
-                }
-                Command::TimerDue { timer } => self.timer_due(timer)?,
-                Command::Shutdown => return Ok(()),
-            }
+            self.handle_command(command)?;
         }
     }
 
@@ -581,7 +837,21 @@ impl Kernel {
         let Some(t) = self.state.timers.get(&timer).cloned() else {
             return Ok(());
         };
-        if t.fired.is_some() || t.purpose != ESCALATION_DEADLINE {
+        if t.fired.is_some() {
+            return Ok(());
+        }
+        if t.purpose == UNDO_WINDOW {
+            // The window closes: from now on the action cannot be undone.
+            if let Some(set) = self.log.get(timer)? {
+                self.append(kernel_event(
+                    &set,
+                    "timer.fired",
+                    json!({ "timer_id": t.timer_id }),
+                ))?;
+            }
+            return Ok(());
+        }
+        if t.purpose != ESCALATION_DEADLINE {
             return Ok(());
         }
         let Some(subject) = t.subject else {
@@ -617,19 +887,163 @@ impl Kernel {
         ))?;
         let hours = self.config.deadlines.escalation_s as f64 / 3600.0;
         let reason = format!("no answer from the human within {hours} hours (D-36)");
+        let about_failed_task = self
+            .state
+            .reviews
+            .get(&subject)
+            .is_some_and(|r| r.failed_task.is_some());
         if action.is_some() {
             self.append(kernel_event(
                 &fired,
                 "action.rejected",
                 json!({ "by": "policy", "reason": reason }),
             ))?;
+        } else if about_failed_task {
+            self.stop_goal(&fired, &reason)?;
         } else {
-            self.append(kernel_event(
-                &fired,
-                "goal.failed",
-                json!({ "reason": reason }),
-            ))?;
+            self.fail(&fired, reason)?;
         }
+        Ok(())
+    }
+
+    /// A line of work cannot go on: the task fails if the event is in one,
+    /// and the human is asked what to do; otherwise the goal fails.
+    fn fail(&mut self, cause: &Event, reason: String) -> Result<(), KernelError> {
+        let in_task = cause.goal.is_some_and(|g| g.task_id.is_some());
+        let event_type = if in_task {
+            "task.failed"
+        } else {
+            "goal.failed"
+        };
+        self.append(kernel_event(cause, event_type, json!({ "reason": reason })))?;
+        Ok(())
+    }
+
+    /// A task has failed: ask the human whether to retry it, skip it (the
+    /// tasks after it run without its work) or stop the goal. The other
+    /// tasks go on meanwhile.
+    fn ask_about_failed_task(&mut self, failed: &Event) -> Result<(), KernelError> {
+        if self.goal_final(failed) {
+            return Ok(());
+        }
+        let Some(task) = failed
+            .goal
+            .and_then(|g| g.task_id)
+            .and_then(|t| self.state.tasks.get(&t))
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let waiting: Vec<String> = self
+            .tasks_after(failed, &task.item)
+            .into_iter()
+            .map(|i| format!("`{i}`"))
+            .collect();
+        let waiting = if waiting.is_empty() {
+            "No other task waits for it.".to_owned()
+        } else {
+            format!("Waiting for it: {}.", waiting.join(", "))
+        };
+        let question = format!(
+            "Task `{}` ({}) failed: {} {waiting} Retry it (your note goes to the role), skip it \
+             (the tasks after it run without its work), or stop the goal?",
+            task.item,
+            task.role,
+            failed.payload["reason"]
+                .as_str()
+                .unwrap_or("no reason given")
+        );
+        self.append(kernel_event(
+            failed,
+            "escalation.raised",
+            json!({ "question": question, "options": ["retry", "skip", "stop"] }),
+        ))?;
+        Ok(())
+    }
+
+    /// The items that come after `item`, directly or not, in plan order.
+    fn tasks_after(&self, event: &Event, item: &str) -> Vec<String> {
+        let Some((_, order)) = event.goal.and_then(|g| self.state.plans.get(&g.goal_id)) else {
+            return vec![];
+        };
+        let tasks: Vec<&crate::state::TaskState> = order
+            .iter()
+            .filter_map(|t| self.state.tasks.get(t))
+            .collect();
+        let mut after: Vec<String> = vec![item.to_owned()];
+        loop {
+            let more: Vec<String> = tasks
+                .iter()
+                .filter(|t| !after.contains(&t.item))
+                .filter(|t| t.after.iter().any(|a| after.contains(a)))
+                .map(|t| t.item.clone())
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            after.extend(more);
+        }
+        after.remove(0);
+        tasks
+            .iter()
+            .map(|t| t.item.clone())
+            .filter(|i| after.contains(i))
+            .collect()
+    }
+
+    /// End a planned goal, saying what failed, what never started and what
+    /// was completed: what is missing for it to succeed.
+    fn stop_goal(&mut self, cause: &Event, why: &str) -> Result<(), KernelError> {
+        let Some(mut goal) = cause.goal else {
+            return Ok(());
+        };
+        let mut failed = Vec::new();
+        let mut not_started = Vec::new();
+        let mut unfinished = Vec::new();
+        let mut completed = Vec::new();
+        if let Some((_, order)) = self.state.plans.get(&goal.goal_id) {
+            for t in order.iter().filter_map(|t| self.state.tasks.get(t)) {
+                let name = format!("`{}` ({})", t.item, t.role);
+                if let Some(f) = t.failed {
+                    let reason = self
+                        .log
+                        .get(f)?
+                        .and_then(|e| e.payload["reason"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    failed.push(format!("{name}: {reason}"));
+                } else if t.completed.is_some() {
+                    completed.push(name);
+                } else if t.assigned.is_none() {
+                    not_started.push(name);
+                } else {
+                    unfinished.push(name);
+                }
+            }
+        }
+        let list = |v: &[String]| {
+            if v.is_empty() {
+                "none".to_owned()
+            } else {
+                v.join("; ")
+            }
+        };
+        let reason = format!(
+            "stopped ({why}). Failed: {}. Not started: {}. Still running: {}. Completed: {}.",
+            list(&failed),
+            list(&not_started),
+            list(&unfinished),
+            list(&completed)
+        );
+        goal.task_id = None;
+        let mut new = NewEvent::new(
+            "goal.failed",
+            cause.scope.clone(),
+            Actor::Kernel,
+            json!({ "reason": reason }),
+        )
+        .caused_by(cause.id);
+        new.goal = Some(goal);
+        self.append(new)?;
         Ok(())
     }
 
@@ -675,12 +1089,15 @@ impl Kernel {
         let action = || s.action_of.get(&event.id).and_then(|a| s.actions.get(a));
         match hook {
             Hook::Role(name) => s.started.contains(&(event.id, name.clone())),
-            Hook::RunInvocation => s.invocations.get(&event.id).is_none_or(|i| {
-                i.outcome.is_some()
-                    || i.goal
-                        .and_then(|g| s.goals.get(&g.goal_id))
-                        .is_some_and(|g| matches!(g.status, GoalStatus::Failed { .. }))
-            }),
+            Hook::RunInvocation => {
+                self.live.contains_key(&event.id)
+                    || s.invocations.get(&event.id).is_none_or(|i| {
+                        i.outcome.is_some()
+                            || i.goal
+                                .and_then(|g| s.goals.get(&g.goal_id))
+                                .is_some_and(|g| matches!(g.status, GoalStatus::Failed { .. }))
+                    })
+            }
             Hook::Retry => s.handled_rejections.contains(&event.id),
             Hook::Classify => action().is_none_or(|a| a.classified.is_some()),
             Hook::Decide => action().is_none_or(|a| {
@@ -690,18 +1107,16 @@ impl Kernel {
             // queued again on release.
             Hook::Execute => {
                 self.supervisor.is_engaged()
+                    || self.running_tools.contains(&event.id)
                     || action().is_none_or(|a| a.executed.is_some() || a.failed.is_some())
             }
             Hook::Observe => action().is_none_or(|a| a.observation.is_some()),
             Hook::Answer => match action() {
                 Some(a) => a.approved.is_some() || a.rejected.is_some(),
-                None => !event.caused_by.is_some_and(|c| {
-                    s.reviews.contains_key(&c)
-                        && event
-                            .goal
-                            .and_then(|g| s.goals.get(&g.goal_id))
-                            .is_some_and(|g| !g.status.is_final())
-                }),
+                None => {
+                    let review = event.caused_by.is_some_and(|c| s.reviews.contains_key(&c));
+                    !review || s.consumed.contains(&event.id) || self.goal_final(event)
+                }
             },
             Hook::Continue => {
                 s.consumed.contains(&event.id)
@@ -713,7 +1128,10 @@ impl Kernel {
             Hook::Checker(name) => {
                 let checked = self.config.role(name).and_then(|r| r.checks.as_deref());
                 let author = s.works.get(&event.id).map(|w| w.0.as_str());
-                author != checked || s.started.contains(&(event.id, name.clone()))
+                // With criteria, the checker runs after the last one passes.
+                author != checked
+                    || author.is_some_and(|a| self.config.criteria.contains_key(a))
+                    || s.started.contains(&(event.id, name.clone()))
             }
             Hook::Verdict => s.checks.get(&event.id).is_none_or(|c| c.followed),
             Hook::Deadline => {
@@ -723,7 +1141,227 @@ impl Kernel {
                     || s.reviews.contains_key(&event.id);
                 !relevant || s.timer_for(event.id, ESCALATION_DEADLINE).is_some()
             }
+            Hook::Plan | Hook::Progress => {
+                self.goal_final(event) || {
+                    let (ready, all_done) = self.ready_tasks(event);
+                    ready.is_empty()
+                        && (!all_done
+                            || event.event_type == "plan.created"
+                            || self.goal_review_raised(event))
+                }
+            }
+            Hook::Assigned => {
+                let role = event.payload["role"].as_str().unwrap_or_default();
+                self.goal_final(event) || s.started.contains(&(event.id, role.to_owned()))
+            }
+            Hook::Done => {
+                let Some(task) = event.goal.and_then(|g| g.task_id) else {
+                    return true;
+                };
+                let author = s.works.get(&event.id).map(|w| w.0.as_str());
+                author.is_none_or(|a| self.checked(a))
+                    || s.tasks.get(&task).is_none_or(|t| t.completed.is_some())
+            }
+            Hook::Criteria => {
+                let author = s.works.get(&event.id).map(|w| w.0.as_str());
+                author.is_none_or(|a| !self.config.criteria.contains_key(a))
+                    || self.goal_final(event)
+                    || s.actions.values().any(|a| a.invocation == event.id)
+            }
+            Hook::Skill => s.consumed.contains(&event.id) || self.goal_final(event),
+            Hook::TaskFailed => s.consumed.contains(&event.id) || self.goal_final(event),
+            Hook::UndoWindow => {
+                // An undo with no window can be asked for at any time.
+                let undoable = action()
+                    .and_then(|a| self.registry.get(&a.tool))
+                    .is_some_and(|t| t.undo.is_some() && t.undo_window_s.is_some());
+                !undoable || self.simulated(event) || s.timer_for(event.id, UNDO_WINDOW).is_some()
+            }
         }
+    }
+
+    /// Whether the event's goal runs against simulators (FR-ACT-9).
+    fn simulated(&self, event: &Event) -> bool {
+        event
+            .goal
+            .and_then(|g| self.state.goals.get(&g.goal_id))
+            .is_some_and(|g| g.simulate)
+    }
+
+    /// An executed action whose tool can undo it: the human may ask for that
+    /// until the window's timer fires (FR-ACT-8).
+    fn open_undo_window(&mut self, executed: &Event) -> Result<(), KernelError> {
+        let Some(a) = self
+            .state
+            .action_of
+            .get(&executed.id)
+            .and_then(|a| self.state.actions.get(a))
+        else {
+            return Ok(());
+        };
+        let window = self.registry.get(&a.tool).and_then(|t| t.undo_window_s);
+        if let Some(window) = window
+            && !self.simulated(executed)
+        {
+            self.set_timer(executed, UNDO_WINDOW, window)?;
+        }
+        Ok(())
+    }
+
+    /// Propose the check criterion number `index` of the work's author on the
+    /// latest work of `cause`'s thread (FR-PACK-5). The kernel proposes it;
+    /// it goes through the action gateway like any action.
+    fn run_criterion(&mut self, cause: &Event, index: usize) -> Result<(), KernelError> {
+        let Some(goal) = cause.goal else {
+            return Ok(());
+        };
+        if self.goal_final(cause) {
+            return Ok(());
+        }
+        let Some(work) = self.state.latest_work.get(&goal.thread()).copied() else {
+            return Ok(());
+        };
+        let Some((author, hash)) = self.state.works.get(&work).cloned() else {
+            return Ok(());
+        };
+        let Some(criterion) = self
+            .config
+            .criteria
+            .get(&author)
+            .and_then(|l| l.get(index))
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let mut arguments = criterion.arguments.clone();
+        arguments["work"] = self.log.get_json(&hash)?.unwrap_or(Value::Null);
+        let mut new = NewEvent::new(
+            "action.proposed",
+            cause.scope.clone(),
+            Actor::Kernel,
+            json!({ "tool": criterion.tool, "arguments": arguments, "criterion": criterion.name }),
+        )
+        .schema_version(2)
+        .caused_by(cause.id);
+        new.goal = Some(goal);
+        self.append(new)?;
+        Ok(())
+    }
+
+    /// A criterion's action has an outcome: its verdict on the work. What the
+    /// tool returned is read for one fixed field, `passed`; nothing in it is
+    /// taken as an instruction (invariant 10).
+    fn criterion_verdict(
+        &mut self,
+        event: &Event,
+        a: &crate::state::ActionState,
+    ) -> Result<(), KernelError> {
+        let criterion = a.criterion.clone().unwrap_or_default();
+        let fail = |reason: String| {
+            (
+                "check.failed",
+                json!({ "criterion": criterion, "reason": reason }),
+            )
+        };
+        let (event_type, payload, actor) = match event.event_type.as_str() {
+            "observation.recorded" => {
+                let out = match event.payload["content"].as_str() {
+                    Some(h) => self.log.get_json(h)?.unwrap_or(Value::Null),
+                    None => Value::Null,
+                };
+                let tool = Actor::Tool {
+                    name: a.tool.clone(),
+                };
+                match out["passed"].as_bool() {
+                    Some(true) => ("check.passed", json!({ "criterion": criterion }), tool),
+                    Some(false) => {
+                        let reasons: Vec<&str> = out["reasons"]
+                            .as_array()
+                            .map(|r| r.iter().filter_map(|x| x.as_str()).collect())
+                            .unwrap_or_default();
+                        let reason = if reasons.is_empty() {
+                            "the check gave no reason".to_owned()
+                        } else {
+                            reasons.join("; ")
+                        };
+                        let (t, p) = fail(reason);
+                        (t, p, tool)
+                    }
+                    None => {
+                        let (t, p) = fail(format!(
+                            "the check's tool `{}` did not answer with `passed`",
+                            a.tool
+                        ));
+                        (t, p, Actor::Kernel)
+                    }
+                }
+            }
+            "action.failed" => {
+                let (t, p) = fail(format!(
+                    "the check could not run: {}",
+                    event.payload["error"].as_str().unwrap_or("no reason given")
+                ));
+                (t, p, Actor::Kernel)
+            }
+            _ => {
+                let (t, p) = fail(format!(
+                    "the check was refused: {}",
+                    event.payload["reason"]
+                        .as_str()
+                        .unwrap_or("no reason given")
+                ));
+                (t, p, Actor::Kernel)
+            }
+        };
+        let mut new =
+            NewEvent::new(event_type, event.scope.clone(), actor, payload).caused_by(event.id);
+        new.goal = event.goal;
+        self.append(new)?;
+        Ok(())
+    }
+
+    /// Whether the goal an event belongs to is completed or failed.
+    fn goal_final(&self, event: &Event) -> bool {
+        event
+            .goal
+            .and_then(|g| self.state.goals.get(&g.goal_id))
+            .is_some_and(|g| g.status.is_final())
+    }
+
+    /// Whether the goal's final review has been raised.
+    fn goal_review_raised(&self, event: &Event) -> bool {
+        let Some(goal) = event.goal.map(|g| g.goal_id) else {
+            return false;
+        };
+        self.state.reviews.values().any(|r| {
+            r.goal
+                .is_some_and(|g| g.goal_id == goal && g.task_id.is_none())
+        })
+    }
+
+    /// The tasks of this event's plan that can start now (unassigned, every
+    /// item they come after completed), and whether all are completed.
+    fn ready_tasks(&self, event: &Event) -> (Vec<crate::log::TaskId>, bool) {
+        let s = &self.state;
+        let Some((_, order)) = event.goal.and_then(|g| s.plans.get(&g.goal_id)) else {
+            return (vec![], false);
+        };
+        let done: HashSet<&str> = order
+            .iter()
+            .filter_map(|t| s.tasks.get(t))
+            .filter(|t| t.completed.is_some())
+            .map(|t| t.item.as_str())
+            .collect();
+        let ready = order
+            .iter()
+            .filter(|t| {
+                s.tasks.get(t).is_some_and(|t| {
+                    t.assigned.is_none() && t.after.iter().all(|a| done.contains(a.as_str()))
+                })
+            })
+            .copied()
+            .collect();
+        (ready, done.len() == order.len())
     }
 
     fn hook_index(&self, hook: &Hook) -> usize {
@@ -736,6 +1374,9 @@ impl Kernel {
     // -- roles -------------------------------------------------------------
 
     fn start_role(&mut self, role: &str, trigger: &Event) -> Result<(), KernelError> {
+        if self.goal_final(trigger) {
+            return Ok(());
+        }
         self.append(kernel_event(
             trigger,
             "role.invoked",
@@ -745,6 +1386,9 @@ impl Kernel {
     }
 
     fn retry(&mut self, rejection: &Event) -> Result<(), KernelError> {
+        if self.goal_final(rejection) {
+            return Ok(());
+        }
         let Some(inv) = rejection
             .caused_by
             .and_then(|c| self.state.invocations.get(&c))
@@ -772,11 +1416,7 @@ impl Kernel {
                 "role `{}` was rejected {} times; last reasons: {last}",
                 inv.role, inv.attempt
             );
-            self.append(kernel_event(
-                rejection,
-                "goal.failed",
-                json!({ "reason": reason }),
-            ))?;
+            self.fail(rejection, reason)?;
         }
         Ok(())
     }
@@ -792,6 +1432,10 @@ impl Kernel {
             }
         } else {
             match s.action_of.get(&event.id).and_then(|a| s.actions.get(a)) {
+                Some(a) if a.criterion.is_some() => {
+                    let a = a.clone();
+                    return self.criterion_verdict(event, &a);
+                }
                 Some(a) => (a.role.clone(), a.goal),
                 None => return Ok(()),
             }
@@ -812,7 +1456,11 @@ impl Kernel {
         goal: crate::log::GoalContext,
     ) -> Result<(), KernelError> {
         let s = &self.state;
-        let used = s.goal_invocations.get(&goal.goal_id).copied().unwrap_or(0);
+        let used = s
+            .thread_invocations
+            .get(&goal.thread())
+            .copied()
+            .unwrap_or(0);
         let budgets = s.budgets(self.scope.as_str());
         let spent = s.used(goal.root_goal_id);
         let stop = if used >= self.config.max_invocations_per_goal {
@@ -826,11 +1474,7 @@ impl Kernel {
                 .map(|r| format!("stopped: {r}"))
         };
         if let Some(reason) = stop {
-            self.append(kernel_event(
-                event,
-                "goal.failed",
-                json!({ "reason": reason }),
-            ))?;
+            self.fail(event, reason)?;
         } else {
             self.append(kernel_event(
                 event,
@@ -841,8 +1485,16 @@ impl Kernel {
         Ok(())
     }
 
-    /// Run one role invocation in a fresh sandboxed agent process.
+    /// Start one role invocation in a fresh sandboxed agent process, or
+    /// queue it while `max_parallel` invocations are running.
     fn run_invocation(&mut self, invoked: &Event) -> Result<(), KernelError> {
+        if self.live.contains_key(&invoked.id) || self.waiting.contains(&invoked.id) {
+            return Ok(());
+        }
+        if self.live.len() >= self.config.max_parallel as usize {
+            self.waiting.push_back(invoked.id);
+            return Ok(());
+        }
         let inv = self.state.invocations[&invoked.id].clone();
         let Some(role) = self.config.role(&inv.role).cloned() else {
             return self.reject(
@@ -855,7 +1507,11 @@ impl Kernel {
         let context = self.assemble_context(invoked.id, &role)?;
         let deadline = self.config.deadlines.invocation_s;
         self.set_timer(invoked, INVOCATION_TIMEOUT, deadline)?;
-        let mut agent = match self.sandbox.spawn() {
+        let spawned = match self.handlers.get(&role.name) {
+            Some((path, _)) => self.sandbox.spawn_program(path),
+            None => self.sandbox.spawn(),
+        };
+        let mut agent = match spawned {
             Ok(a) => a,
             Err(e) => {
                 return self.reject(
@@ -883,11 +1539,19 @@ impl Kernel {
                 instructions: role.instructions.clone(),
                 output_schema: role.work_schema(),
                 tools,
+                skills: role
+                    .skills
+                    .iter()
+                    .filter_map(|s| self.skills.get(s))
+                    .map(|s| SkillSpec {
+                        name: s.name.clone(),
+                        description: s.description.clone(),
+                    })
+                    .collect(),
             },
             context,
         };
-        let supervisor = self.supervisor.clone();
-        let guard = supervisor.watch_agent(invoked.id, agent.killer());
+        let guard = self.supervisor.watch_agent(invoked.id, agent.killer());
         if let Err(e) = agent.send(&invoke) {
             drop(guard);
             return self.reject(
@@ -897,57 +1561,111 @@ impl Kernel {
                 vec![format!("could not reach the agent process: {e}")],
             );
         }
-
-        let mut calls = 0usize;
-        let mut model_version = String::new();
-        let mut refused = None;
-        let outcome: Result<Value, Vec<String>> = loop {
-            match agent.recv() {
-                Some(AgentToKernel::ModelRequest { request }) => {
-                    if calls >= self.config.max_model_calls_per_invocation as usize {
-                        break Err(vec![format!(
-                            "more than {} model calls in one invocation",
-                            self.config.max_model_calls_per_invocation
-                        )]);
-                    }
-                    let Some((reply, version)) = self.model_call(invoked, &role, calls, request)?
-                    else {
-                        refused = self.call_refusal(invoked);
-                        break Err(vec!["a budget refused the model call".into()]);
-                    };
-                    if !version.is_empty() {
-                        model_version = version;
-                    }
-                    calls += 1;
-                    if agent.send(&reply).is_err() {
-                        break Err(vec!["the agent process stopped during a model call".into()]);
-                    }
-                }
-                Some(AgentToKernel::Proposal { output }) => break Ok(output),
-                Some(AgentToKernel::NoProposal { reason }) => break Err(vec![reason]),
-                Some(AgentToKernel::ProbeResults { .. }) | None => {
-                    break Err(vec!["the agent process ended without a proposal".into()]);
+        let (writer, mut reader) = agent.split();
+        let tx = self.commands_tx.clone();
+        let id = invoked.id;
+        std::thread::spawn(move || {
+            loop {
+                let message = reader.recv();
+                let last = !matches!(message, Some(AgentToKernel::ModelRequest { .. }));
+                let sent = tx.send(Command::Agent {
+                    invocation: id,
+                    message,
+                });
+                if sent.is_err() || last {
+                    break;
                 }
             }
+        });
+        self.live.insert(
+            id,
+            Live {
+                role,
+                attempt: inv.attempt,
+                writer,
+                _guard: guard,
+                calls: 0,
+                model_version: String::new(),
+                refused: None,
+                pending_call: false,
+                ended: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// The next message from a running agent.
+    fn agent_message(
+        &mut self,
+        invocation: EventId,
+        message: Option<AgentToKernel>,
+    ) -> Result<(), KernelError> {
+        let Some(live) = self.live.get_mut(&invocation) else {
+            return Ok(());
         };
-        drop(guard);
-        agent.finish();
+        if live.pending_call && !matches!(message, Some(AgentToKernel::ModelRequest { .. })) {
+            live.ended = Some(Err(vec![
+                "the agent process ended without a proposal".into(),
+            ]));
+            return Ok(());
+        }
+        match message {
+            Some(AgentToKernel::ModelRequest { request }) => {
+                self.model_request(invocation, request)
+            }
+            Some(AgentToKernel::Proposal { output }) => {
+                self.finish_invocation(invocation, Ok(output))
+            }
+            Some(AgentToKernel::NoProposal { reason }) => {
+                self.finish_invocation(invocation, Err(vec![reason]))
+            }
+            Some(AgentToKernel::ProbeResults { .. }) | None => self.finish_invocation(
+                invocation,
+                Err(vec!["the agent process ended without a proposal".into()]),
+            ),
+        }
+    }
+
+    /// The agent has handed in its proposal, or failed to: end its process,
+    /// let a waiting invocation start, and act on the outcome.
+    fn finish_invocation(
+        &mut self,
+        id: EventId,
+        outcome: Result<Value, Vec<String>>,
+    ) -> Result<(), KernelError> {
+        let Some(live) = self.live.remove(&id) else {
+            return Ok(());
+        };
+        let Live {
+            role,
+            attempt,
+            writer,
+            _guard,
+            model_version,
+            refused,
+            ..
+        } = live;
+        drop(_guard);
+        writer.finish();
+        if let Some(next) = self.waiting.pop_front() {
+            let hook = self.hook_index(&Hook::RunInvocation);
+            self.queue.push_front((next, hook));
+        }
+        let Some(invoked) = self.log.get(id)? else {
+            return Ok(());
+        };
 
         if let Some(reason) = refused {
             // FR-MOD-5: the call was refused before it was made, and why is logged.
-            self.append(kernel_event(
-                invoked,
-                "goal.failed",
-                json!({ "reason": format!("model call refused: {reason}") }),
-            ))?;
+            self.fail(&invoked, format!("model call refused: {reason}"))?;
             return Ok(());
         }
-        if self.supervisor.timed_out(invoked.id) {
-            self.log_timeout(invoked.id, INVOCATION_TIMEOUT)?;
+        if self.supervisor.timed_out(id) {
+            self.log_timeout(id, INVOCATION_TIMEOUT)?;
             return self.reject(
-                invoked,
+                &invoked,
                 &role.name,
-                inv.attempt,
+                attempt,
                 vec![format!(
                     "the invocation did not finish within its {} s deadline",
                     self.config.deadlines.invocation_s
@@ -956,16 +1674,20 @@ impl Kernel {
         }
 
         let proposal = outcome.and_then(|o| Proposal::parse(&o).map_err(|e| vec![e]));
-        let actor = self.role_actor(&role, &model_version);
+        let actor = self.role_actor(&role, &model_version, invoked.goal);
         match proposal {
             Ok(Proposal::Work(output)) => match validate(&role.work_schema(), &output) {
-                Ok(()) if role.checks.is_some() => self.record_verdict(invoked, actor, &output),
-                Ok(()) => self.accept(invoked, actor, &output),
-                Err(reasons) => self.reject(invoked, &role.name, inv.attempt, reasons),
+                Ok(()) if role.checks.is_some() => self.record_verdict(&invoked, actor, &output),
+                Ok(()) if role.plans => match self.plan_errors(&output) {
+                    errors if errors.is_empty() => self.record_plan(&invoked, actor, &output),
+                    errors => self.reject(&invoked, &role.name, attempt, errors),
+                },
+                Ok(()) => self.accept(&invoked, actor, &output),
+                Err(reasons) => self.reject(&invoked, &role.name, attempt, reasons),
             },
             Ok(Proposal::Action { tool, arguments }) => {
                 self.append(role_event(
-                    invoked,
+                    &invoked,
                     actor,
                     "action.proposed",
                     json!({ "tool": tool, "arguments": arguments }),
@@ -974,31 +1696,97 @@ impl Kernel {
             }
             Ok(Proposal::Question { text, options }) => {
                 self.append(role_event(
-                    invoked,
+                    &invoked,
                     actor,
                     "escalation.raised",
                     json!({ "question": text, "options": options }),
                 ))?;
                 Ok(())
             }
-            Err(reasons) => self.reject(invoked, &role.name, inv.attempt, reasons),
+            Ok(Proposal::Skill(request)) => self.load_skill(&invoked, &role, attempt, &request),
+            Err(reasons) => self.reject(&invoked, &role.name, attempt, reasons),
         }
     }
 
-    fn role_actor(&self, role: &RoleConfig, model_version: &str) -> Actor {
-        let model = self.config.models[&role.model].settings["model"]
-            .as_str()
-            .unwrap_or(&role.model)
-            .to_owned();
+    /// A role asks for a skill, or one file of it (D-41, FR-SKL-2). Only a
+    /// skill its pack lets it load; the load is logged with the skill's
+    /// version and the exact text, then the role is invoked again with it.
+    fn load_skill(
+        &mut self,
+        invoked: &Event,
+        role: &RoleConfig,
+        attempt: u32,
+        request: &str,
+    ) -> Result<(), KernelError> {
+        let name = request.split('/').next().unwrap_or_default();
+        if !role.skills.iter().any(|s| s == name) {
+            return self.reject(
+                invoked,
+                &role.name,
+                attempt,
+                vec![format!(
+                    "skill `{name}` is not one role `{}` may load",
+                    role.name
+                )],
+            );
+        }
+        let (version, file, text) = match self.skills.read(request) {
+            Ok((skill, file, text)) => (skill.version.clone(), file, text),
+            Err(e) => return self.reject(invoked, &role.name, attempt, vec![e]),
+        };
+        let content = self.log.put_json(&Value::String(text))?;
+        let mut payload = json!({ "skill": name, "version": version, "content": content });
+        if let Some(f) = file {
+            payload["file"] = json!(f);
+        }
+        self.append(kernel_event(invoked, "skill.loaded", payload))?;
+        Ok(())
+    }
+
+    /// Who a role's output comes from: its model (or handler) and version,
+    /// and the version of each skill in its context.
+    fn role_actor(
+        &self,
+        role: &RoleConfig,
+        model_version: &str,
+        goal: Option<crate::log::GoalContext>,
+    ) -> Actor {
+        let (model, model_version) = match self.handlers.get(&role.name) {
+            Some((_, version)) => ("handler".to_owned(), version.clone()),
+            None => (
+                self.config.models[&role.model].settings["model"]
+                    .as_str()
+                    .unwrap_or(&role.model)
+                    .to_owned(),
+                if model_version.is_empty() {
+                    "none".into()
+                } else {
+                    model_version.to_owned()
+                },
+            ),
+        };
+        let mut skills: Vec<crate::log::SkillVersion> = Vec::new();
+        let loaded = goal
+            .and_then(|g| {
+                self.state
+                    .skills_loaded
+                    .get(&(g.thread(), role.name.clone()))
+            })
+            .cloned()
+            .unwrap_or_default();
+        for id in loaded {
+            if let Ok(Some(e)) = self.log.get(id) {
+                let name = e.payload["skill"].as_str().unwrap_or_default().to_owned();
+                let version = e.payload["version"].as_str().unwrap_or_default().to_owned();
+                skills.retain(|s| s.name != name);
+                skills.push(crate::log::SkillVersion { name, version });
+            }
+        }
         Actor::Role {
             name: role.name.clone(),
             model,
-            model_version: if model_version.is_empty() {
-                "none".into()
-            } else {
-                model_version.into()
-            },
-            skills: vec![],
+            model_version,
+            skills,
         }
     }
 
@@ -1018,7 +1806,7 @@ impl Kernel {
         let mut history = Vec::new();
         let steps = inv
             .goal
-            .and_then(|g| self.state.steps.get(&g.goal_id))
+            .and_then(|g| self.state.steps.get(&g.thread()))
             .cloned()
             .unwrap_or_default();
         for id in steps {
@@ -1063,11 +1851,11 @@ impl Kernel {
                 });
             }
         }
-        // A checker is given the work to check: the goal's latest.
+        // A checker is given the work to check: its thread's latest.
         let work = match role.checks {
             Some(_) => match inv
                 .goal
-                .and_then(|g| self.state.latest_work.get(&g.goal_id))
+                .and_then(|g| self.state.latest_work.get(&g.thread()))
                 .and_then(|w| self.state.works.get(w))
             {
                 Some((_, hash)) => self.log.get_json(hash)?,
@@ -1075,6 +1863,31 @@ impl Kernel {
             },
             None => None,
         };
+        let (task, plan, inputs) = self.plan_context(inv.goal)?;
+        let mut skills = Vec::new();
+        let loaded = inv
+            .goal
+            .and_then(|g| {
+                self.state
+                    .skills_loaded
+                    .get(&(g.thread(), role.name.clone()))
+            })
+            .cloned()
+            .unwrap_or_default();
+        for id in loaded {
+            let Some(e) = self.log.get(id)? else { continue };
+            let content = match e.payload["content"].as_str() {
+                Some(h) => self.log.get_json(h)?,
+                None => None,
+            };
+            skills.push(LoadedSkill {
+                skill: e.payload["skill"].as_str().unwrap_or_default().to_owned(),
+                file: e.payload["file"].as_str().map(str::to_owned),
+                content: content
+                    .and_then(|c| c.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+            });
+        }
         Ok(Context {
             goal,
             trigger_type: trigger
@@ -1085,7 +1898,62 @@ impl Kernel {
             previous_rejections: self.state.previous_rejections(invocation),
             history,
             work,
+            task,
+            plan,
+            inputs,
+            skills,
         })
+    }
+
+    /// For an invocation in a planned goal: its task's item, the whole plan
+    /// and the work of the items its task comes after. Item names only, no
+    /// identifiers (FR-ROLE-2).
+    #[allow(clippy::type_complexity)]
+    fn plan_context(
+        &self,
+        goal: Option<crate::log::GoalContext>,
+    ) -> Result<(Option<Value>, Option<Value>, Vec<Value>), KernelError> {
+        let s = &self.state;
+        let Some(g) = goal else {
+            return Ok((None, None, vec![]));
+        };
+        let Some((_, order)) = s.plans.get(&g.goal_id) else {
+            return Ok((None, None, vec![]));
+        };
+        let view = |t: &crate::state::TaskState| {
+            let mut v = json!({ "id": t.item, "role": t.role, "brief": t.brief, "after": t.after });
+            if let Some(fields) = t.fields.as_object() {
+                for (k, x) in fields {
+                    v[k] = x.clone();
+                }
+            }
+            v
+        };
+        let tasks: Vec<&crate::state::TaskState> =
+            order.iter().filter_map(|t| s.tasks.get(t)).collect();
+        let plan = json!({ "items": tasks.iter().map(|t| view(t)).collect::<Vec<_>>() });
+        let Some(mine) = g.task_id.and_then(|t| s.tasks.get(&t)) else {
+            return Ok((None, Some(plan), vec![]));
+        };
+        let mut inputs = Vec::new();
+        for t in &tasks {
+            if !mine.after.contains(&t.item) {
+                continue;
+            }
+            let Some(task_id) = t.goal.task_id else {
+                continue;
+            };
+            let Some((author, hash)) = s.latest_work.get(&task_id.0).and_then(|w| s.works.get(w))
+            else {
+                continue;
+            };
+            inputs.push(json!({
+                "item": t.item,
+                "role": author,
+                "work": self.log.get_json(hash)?,
+            }));
+        }
+        Ok((Some(view(mine)), Some(plan), inputs))
     }
 
     /// Why a budget refuses the next model call of this invocation's goal.
@@ -1097,17 +1965,31 @@ impl Kernel {
         )
     }
 
-    /// One model call through the gateway, logged in full (FR-MOD-3). If the
-    /// log already holds call number `index` of this invocation with the same
-    /// request, its response is returned and no model is called again.
-    /// `None`: a budget refuses the call (FR-MOD-5), and it is not made.
-    fn model_call(
-        &mut self,
-        invoked: &Event,
-        role: &RoleConfig,
-        index: usize,
-        request: ModelRequest,
-    ) -> Result<Option<(KernelToAgent, String)>, KernelError> {
+    /// The agent asks for a model call (FR-MOD-3). If the log already holds
+    /// call number `index` of this invocation with the same request, its
+    /// response is given back and no model is called again. A budget may
+    /// refuse the call (FR-MOD-5); then it is not made. Otherwise the call
+    /// runs on its own thread and comes back as `Command::ModelDone`.
+    fn model_request(&mut self, id: EventId, request: ModelRequest) -> Result<(), KernelError> {
+        let (index, role) = {
+            let l = &self.live[&id];
+            (l.calls, l.role.clone())
+        };
+        if self.handlers.contains_key(&role.name) {
+            return self.finish_invocation(id, Err(vec!["a handler makes no model calls".into()]));
+        }
+        if index >= self.config.max_model_calls_per_invocation as usize {
+            let max = self.config.max_model_calls_per_invocation;
+            return self.finish_invocation(
+                id,
+                Err(vec![format!(
+                    "more than {max} model calls in one invocation"
+                )]),
+            );
+        }
+        let Some(invoked) = self.log.get(id)? else {
+            return Ok(());
+        };
         let binding = self.config.models[&role.model].clone();
         let request_doc = json!({
             "adapter": binding.adapter,
@@ -1116,33 +1998,65 @@ impl Kernel {
         });
         let request_hash = self.log.put_json(&request_doc)?;
 
-        let recorded = self.state.invocations[&invoked.id]
-            .model_calls
-            .get(index)
-            .cloned();
+        let recorded = self.state.invocations[&id].model_calls.get(index).cloned();
         if let Some(rec) = recorded
             && rec.request == request_hash
             && let Some(doc) = self.log.get_json(&rec.response)?
         {
-            return Ok(Some((reply_from_response_doc(&doc), rec.model_version)));
+            return self.answer_agent(id, reply_from_response_doc(&doc), rec.model_version);
         }
-        if self.call_refusal(invoked).is_some() {
-            return Ok(None);
+        if let Some(reason) = self.call_refusal(&invoked) {
+            if let Some(l) = self.live.get_mut(&id) {
+                l.refused = Some(reason);
+            }
+            return self.finish_invocation(id, Err(vec!["a budget refused the model call".into()]));
         }
 
         let adapter = &self.config.adapters[&binding.adapter];
         let command = resolve(&self.options.adapter_dir, &adapter.command);
         self.metrics.model_calls.fetch_add(1, Ordering::SeqCst);
-        let reply = gateway::call(
-            &command,
-            &AdapterCall {
-                protocol: PROTOCOL_VERSION,
-                settings: binding.settings.clone(),
-                request,
-            },
-            &self.supervisor,
-            invoked.id,
-        );
+        let call = AdapterCall {
+            protocol: PROTOCOL_VERSION,
+            settings: binding.settings.clone(),
+            request,
+        };
+        if let Some(l) = self.live.get_mut(&id) {
+            l.pending_call = true;
+        }
+        let tx = self.commands_tx.clone();
+        let supervisor = self.supervisor.clone();
+        std::thread::spawn(move || {
+            let reply = gateway::call(&command, &call, &supervisor, id);
+            let _ = tx.send(Command::ModelDone {
+                invocation: id,
+                request_hash,
+                reply,
+            });
+        });
+        Ok(())
+    }
+
+    /// A model call has come back: log it in full, then give the agent the
+    /// response if it is still waiting for it.
+    fn model_done(
+        &mut self,
+        id: EventId,
+        request_hash: String,
+        reply: AdapterReply,
+    ) -> Result<(), KernelError> {
+        let Some(invoked) = self.log.get(id)? else {
+            return Ok(());
+        };
+        let Some(role) = self
+            .state
+            .invocations
+            .get(&id)
+            .and_then(|i| self.config.role(&i.role))
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let binding = self.config.models[&role.model].clone();
         let model = binding.settings["model"]
             .as_str()
             .unwrap_or(&role.model)
@@ -1187,8 +2101,38 @@ impl Kernel {
         payload["model"] = json!(model);
         payload["request"] = json!(request_hash);
         payload["response"] = json!(response_hash);
-        self.append(kernel_event(invoked, "model.called", payload))?;
-        Ok(Some((reply_from_response_doc(&response_doc), version)))
+        self.append(kernel_event(&invoked, "model.called", payload))?;
+        let Some(live) = self.live.get_mut(&id) else {
+            return Ok(());
+        };
+        live.pending_call = false;
+        match live.ended.take() {
+            Some(outcome) => self.finish_invocation(id, outcome),
+            None => self.answer_agent(id, reply_from_response_doc(&response_doc), version),
+        }
+    }
+
+    /// Give a running agent the response to its model call.
+    fn answer_agent(
+        &mut self,
+        id: EventId,
+        reply: KernelToAgent,
+        version: String,
+    ) -> Result<(), KernelError> {
+        let Some(live) = self.live.get_mut(&id) else {
+            return Ok(());
+        };
+        live.calls += 1;
+        if !version.is_empty() {
+            live.model_version = version;
+        }
+        if live.writer.send(&reply).is_err() {
+            return self.finish_invocation(
+                id,
+                Err(vec!["the agent process stopped during a model call".into()]),
+            );
+        }
+        Ok(())
     }
 
     fn accept(&mut self, invoked: &Event, actor: Actor, output: &Value) -> Result<(), KernelError> {
@@ -1248,27 +2192,43 @@ impl Kernel {
         {
             return Ok(());
         }
-        let work = self.state.latest_work.get(&goal.goal_id).copied();
+        let work = self.state.latest_work.get(&goal.thread()).copied();
         let author = work
             .and_then(|w| self.state.works.get(&w))
             .map(|w| w.0.clone())
             .unwrap_or_default();
         if check.event_type == "check.passed" {
+            // Criteria run in order, cheapest first; then the checker role.
+            let criterion = check.payload["criterion"].as_str().unwrap_or_default();
+            let list = self
+                .config
+                .criteria
+                .get(&author)
+                .cloned()
+                .unwrap_or_default();
+            if let Some(i) = list.iter().position(|c| c.name == criterion) {
+                if i + 1 < list.len() {
+                    return self.run_criterion(check, i + 1);
+                }
+                let checker = self
+                    .config
+                    .checkers_of(&author)
+                    .next()
+                    .map(|r| r.name.clone());
+                if let Some(checker) = checker {
+                    return self.start_role(&checker, check);
+                }
+            }
             let summary = work
                 .and_then(|w| self.log.get(w).ok().flatten())
                 .and_then(|w| w.payload["summary"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| format!("work by `{author}` passed its check"));
-            self.append(kernel_event(
-                check,
-                "goal.completed",
-                json!({ "summary": summary }),
-            ))?;
-            return Ok(());
+                .unwrap_or_else(|| format!("work by `{author}` passed its checks"));
+            return self.complete(check, Some(summary));
         }
         let failed = self
             .state
             .failed_checks
-            .get(&goal.goal_id)
+            .get(&goal.thread())
             .copied()
             .unwrap_or(0);
         if failed < self.config.max_failed_checks {
@@ -1288,6 +2248,208 @@ impl Kernel {
         .caused_by(check.id);
         new.goal = check.goal;
         self.append(new)?;
+        Ok(())
+    }
+
+    /// Accepted work: its task is completed, or, outside a plan, the goal.
+    /// `summary`: what to say; by default the work's own summary. A task's
+    /// work that someone checks is completed by its verdict, not here.
+    fn complete(&mut self, cause: &Event, summary: Option<String>) -> Result<(), KernelError> {
+        let Some(goal) = cause.goal else {
+            return Ok(());
+        };
+        if self.goal_final(cause) {
+            return Ok(());
+        }
+        let summary = summary.or_else(|| cause.payload["summary"].as_str().map(str::to_owned));
+        if goal.task_id.is_some() {
+            if cause.event_type == "work.produced" {
+                let author = self.state.works.get(&cause.id).map(|w| w.0.as_str());
+                if author.is_none_or(|a| self.checked(a)) {
+                    return Ok(());
+                }
+            }
+            let payload = match summary {
+                Some(s) if !s.is_empty() => json!({ "summary": s }),
+                _ => json!({}),
+            };
+            self.append(kernel_event(cause, "task.completed", payload))?;
+            return Ok(());
+        }
+        if cause.event_type == "work.produced" {
+            // Outside a plan, unchecked work ends the goal as produced (B-39).
+            return Ok(());
+        }
+        self.finish_goal(cause, summary.unwrap_or_else(|| "the work is done".into()))
+    }
+
+    /// Every part of the goal is done: complete it, or first pass it to the
+    /// human for a final review if the pack asks for one.
+    fn finish_goal(&mut self, cause: &Event, summary: String) -> Result<(), KernelError> {
+        let Some(mut goal) = cause.goal else {
+            return Ok(());
+        };
+        goal.task_id = None;
+        let (event_type, payload, actor) = if self.config.final_review {
+            (
+                "escalation.raised",
+                json!({
+                    "question": format!(
+                        "The goal is done ({summary}). Approve the result, or reject it?"
+                    ),
+                    "options": ["approve", "reject"],
+                }),
+                Actor::Kernel,
+            )
+        } else {
+            (
+                "goal.completed",
+                json!({ "summary": summary }),
+                Actor::Kernel,
+            )
+        };
+        let mut new =
+            NewEvent::new(event_type, cause.scope.clone(), actor, payload).caused_by(cause.id);
+        new.goal = Some(goal);
+        self.append(new)?;
+        Ok(())
+    }
+
+    /// Assign every task that can start now; when all are completed, finish
+    /// the goal (D-43).
+    fn assign_ready(&mut self, cause: &Event) -> Result<(), KernelError> {
+        if self.goal_final(cause) {
+            return Ok(());
+        }
+        let (ready, all_done) = self.ready_tasks(cause);
+        if all_done && cause.event_type == "task.completed" {
+            if self.goal_review_raised(cause) {
+                return Ok(());
+            }
+            let n = cause
+                .goal
+                .and_then(|g| self.state.plans.get(&g.goal_id))
+                .map_or(0, |p| p.1.len());
+            return self.finish_goal(cause, format!("all {n} tasks of the plan are completed"));
+        }
+        for task in ready {
+            let t = self.state.tasks[&task].clone();
+            let mut new = NewEvent::new(
+                "task.assigned",
+                cause.scope.clone(),
+                Actor::Kernel,
+                json!({ "role": t.role, "description": t.brief, "item": t.item }),
+            )
+            .caused_by(cause.id);
+            new.goal = Some(t.goal);
+            self.append(new)?;
+        }
+        Ok(())
+    }
+
+    /// What the schema cannot say about a plan: unique item names, `after`
+    /// naming other items with no cycle, and each item for a role that does
+    /// work (not a planner, not a checker).
+    fn plan_errors(&self, plan: &Value) -> Vec<String> {
+        let items = plan["items"].as_array().cloned().unwrap_or_default();
+        let mut errors = Vec::new();
+        let mut names = HashSet::new();
+        for i in &items {
+            let id = i["id"].as_str().unwrap_or_default();
+            if !names.insert(id) {
+                errors.push(format!("item `{id}` appears twice"));
+            }
+            let role = i["role"].as_str().unwrap_or_default();
+            match self.config.role(role) {
+                None => errors.push(format!("item `{id}`: there is no role `{role}`")),
+                Some(r) if r.plans || r.checks.is_some() => errors.push(format!(
+                    "item `{id}`: role `{role}` plans or checks; give the item to a role that \
+                     does work"
+                )),
+                Some(_) => {}
+            }
+        }
+        let after = |i: &Value| -> Vec<String> {
+            i["after"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut refs_ok = true;
+        for i in &items {
+            let id = i["id"].as_str().unwrap_or_default();
+            for a in after(i) {
+                if a == id || !names.contains(a.as_str()) {
+                    refs_ok = false;
+                    errors.push(format!(
+                        "item `{id}` comes after `{a}`, which is not another item"
+                    ));
+                }
+            }
+        }
+        if refs_ok {
+            // Take items whose dependencies are done until none is left; if
+            // some never become ready, they form a cycle.
+            let mut done: HashSet<String> = HashSet::new();
+            loop {
+                let ready: Vec<String> = items
+                    .iter()
+                    .filter(|i| {
+                        let id = i["id"].as_str().unwrap_or_default();
+                        !done.contains(id) && after(i).iter().all(|a| done.contains(a))
+                    })
+                    .map(|i| i["id"].as_str().unwrap_or_default().to_owned())
+                    .collect();
+                if ready.is_empty() {
+                    break;
+                }
+                done.extend(ready);
+            }
+            if done.len() < items.len() {
+                errors.push("the items' `after` lists form a cycle".into());
+            }
+        }
+        errors
+    }
+
+    /// A planner's accepted plan, each item given the identifier of the task
+    /// it becomes. What an item adds beyond the kernel's fields goes in its
+    /// `fields`.
+    fn record_plan(
+        &mut self,
+        invoked: &Event,
+        actor: Actor,
+        plan: &Value,
+    ) -> Result<(), KernelError> {
+        let items: Vec<Value> = plan["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|i| {
+                let mut fields = i.as_object().cloned().unwrap_or_default();
+                for k in ["id", "role", "brief", "after"] {
+                    fields.remove(k);
+                }
+                json!({
+                    "task_id": crate::log::TaskId::new().0.to_string(),
+                    "id": i["id"],
+                    "role": i["role"],
+                    "brief": i["brief"],
+                    "after": i.get("after").cloned().unwrap_or_else(|| json!([])),
+                    "fields": fields,
+                })
+            })
+            .collect();
+        self.append(role_event(
+            invoked,
+            actor,
+            "plan.created",
+            json!({ "items": items }),
+        ))?;
         Ok(())
     }
 
@@ -1313,6 +2475,8 @@ impl Kernel {
     /// reading of the arguments. Never from the role (invariant 7).
     fn classify(&mut self, proposed: &Event) -> Result<(), KernelError> {
         let a = self.state.actions[&proposed.id].clone();
+        let project = self.project_of(proposed);
+        let mut amount = 1;
         let (class, basis) = match self.registry.get(&a.tool) {
             None => (3, format!("there is no tool `{}`", a.tool)),
             Some(t) => {
@@ -1338,7 +2502,7 @@ impl Kernel {
                     Some(base) => {
                         let adapter = self.registry.adapters[&t.adapter].clone();
                         let reply = gateway::call_tool(
-                            &adapter.command,
+                            &adapter,
                             &ToolCall {
                                 protocol: PROTOCOL_VERSION,
                                 op: "classify".into(),
@@ -1347,12 +2511,19 @@ impl Kernel {
                                 settings: self.tool_settings(&adapter.name),
                                 approved_class: None,
                                 action: None,
+                                project,
+                                result: None,
                             },
                             &self.supervisor,
                             proposed.id,
                         );
                         match reply {
-                            ToolReply::Classified { class, basis } if class <= 3 => {
+                            ToolReply::Classified {
+                                class,
+                                basis,
+                                amount: measured,
+                            } if class <= 3 => {
+                                amount = measured.unwrap_or(1);
                                 if class >= base {
                                     (class, basis)
                                 } else {
@@ -1381,12 +2552,23 @@ impl Kernel {
                 }
             }
         };
-        self.append(kernel_event(
-            proposed,
-            "action.classified",
-            json!({ "class": class, "basis": basis }),
-        ))?;
+        self.append(
+            kernel_event(
+                proposed,
+                "action.classified",
+                json!({ "class": class, "basis": basis, "amount": amount }),
+            )
+            .schema_version(2),
+        )?;
         Ok(())
+    }
+
+    /// The project of the event's goal (D-40), passed to every tool call.
+    fn project_of(&self, event: &Event) -> Option<String> {
+        event
+            .goal
+            .and_then(|g| self.state.goals.get(&g.goal_id))
+            .and_then(|g| g.project.clone())
     }
 
     /// Ask the policy engine (FR-ACT-6).
@@ -1394,14 +2576,47 @@ impl Kernel {
         let id = self.state.action_of[&classified.id];
         let a = self.state.actions[&id].clone();
         let tool = self.registry.get(&a.tool);
+        let scope = self.scope.as_str();
+        // A check criterion is granted by the pack that declares it.
+        let criterion_declared = a.criterion.as_ref().is_some_and(|c| {
+            self.config
+                .criteria
+                .values()
+                .flatten()
+                .any(|x| &x.name == c && x.tool == a.tool)
+        });
+        let limit = |prefix: &str| {
+            self.state
+                .policy_value(scope, &format!("{prefix}{}", a.tool))
+                .and_then(|v| v.as_u64())
+        };
+        let key = a.goal.map(|g| (g.root_goal_id, a.tool.clone()));
+        let cumulative = limit(policy::CUMULATIVE).map(|l| {
+            let so_far = key
+                .as_ref()
+                .and_then(|k| self.state.amounts.get(k))
+                .copied()
+                .unwrap_or(0);
+            (so_far.saturating_add(a.amount), l)
+        });
+        let rate = limit(policy::RATE).map(|l| {
+            let since = classified.time_ms - 60_000;
+            let recent = key
+                .as_ref()
+                .and_then(|k| self.state.approvals.get(k))
+                .map_or(0, |t| t.iter().filter(|&&t| t > since).count() as u64);
+            (recent + 1, l)
+        });
         let facts = ActionFacts {
             tool: &a.tool,
             role: &a.role,
             tool_known: tool.is_some(),
-            granted: self
-                .config
-                .role(&a.role)
-                .is_some_and(|r| r.tools.contains(&a.tool)),
+            granted: criterion_declared
+                || self
+                    .config
+                    .role(&a.role)
+                    .is_some_and(|r| r.tools.contains(&a.tool)),
+            no_simulator: self.simulated(classified) && tool.is_some_and(|t| !t.simulator),
             argument_errors: tool
                 .map(|t| argument_errors(&t.input_schema, &a.arguments))
                 .unwrap_or_default(),
@@ -1412,6 +2627,8 @@ impl Kernel {
                     self.state.budgets(self.scope.as_str()),
                 )
             }),
+            cumulative,
+            rate,
         };
         let (event_type, payload) =
             match policy::decide(&facts, self.state.threshold(self.scope.as_str())) {
@@ -1426,7 +2643,8 @@ impl Kernel {
         Ok(())
     }
 
-    /// Run an approved action through its tool adapter. Waits while the kill
+    /// Run an approved action through its tool adapter, on its own thread;
+    /// the reply comes back as `Command::ToolDone`. Waits while the kill
     /// switch is engaged.
     fn execute(&mut self, approved: &Event) -> Result<(), KernelError> {
         let id = self.state.action_of[&approved.id];
@@ -1441,22 +2659,51 @@ impl Kernel {
         };
         let deadline = self.config.deadlines.action_s;
         self.set_timer(approved, ACTION_TIMEOUT, deadline)?;
-        let started = Instant::now();
-        let reply = gateway::call_tool(
-            &adapter.command,
-            &ToolCall {
-                protocol: PROTOCOL_VERSION,
-                op: "execute".into(),
-                tool: a.tool.clone(),
-                arguments: a.arguments.clone(),
-                settings: self.tool_settings(&adapter.name),
-                approved_class: a.classified.as_ref().map(|c| c.1),
-                action: Some(id.to_string()),
-            },
-            &self.supervisor,
-            approved.id,
-        );
-        let duration_ms = started.elapsed().as_millis() as u64;
+        // FR-ACT-9: in simulator mode the tool acts on its simulator.
+        let op = if self.simulated(approved) {
+            "simulate"
+        } else {
+            "execute"
+        };
+        let call = ToolCall {
+            protocol: PROTOCOL_VERSION,
+            op: op.into(),
+            tool: a.tool.clone(),
+            arguments: a.arguments.clone(),
+            settings: self.tool_settings(&adapter.name),
+            approved_class: a.classified.as_ref().map(|c| c.1),
+            action: Some(id.to_string()),
+            project: self.project_of(approved),
+            result: None,
+        };
+        self.running_tools.insert(approved.id);
+        let tx = self.commands_tx.clone();
+        let supervisor = self.supervisor.clone();
+        let tag = approved.id;
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let reply = gateway::call_tool(&adapter, &call, &supervisor, tag);
+            let _ = tx.send(Command::ToolDone {
+                approved: tag,
+                reply,
+                duration_ms: started.elapsed().as_millis() as u64,
+            });
+        });
+        Ok(())
+    }
+
+    /// A tool run has come back: log what happened.
+    fn tool_done(
+        &mut self,
+        approved_id: EventId,
+        reply: ToolReply,
+        duration_ms: u64,
+    ) -> Result<(), KernelError> {
+        self.running_tools.remove(&approved_id);
+        let Some(approved) = self.log.get(approved_id)? else {
+            return Ok(());
+        };
+        let approved = &approved;
         match reply {
             ToolReply::Executed { result } => {
                 let output = self.log.put_json(&result)?;
@@ -1510,17 +2757,53 @@ impl Kernel {
         let review = answered
             .caused_by
             .is_some_and(|c| self.state.reviews.contains_key(&c));
+        let failed_task = answered
+            .caused_by
+            .and_then(|c| self.state.reviews.get(&c))
+            .and_then(|r| r.failed_task);
+        if let Some(task) = failed_task {
+            let note = answered.payload["note"].as_str();
+            return match answered.payload["answer"].as_str() {
+                Some("retry") => {
+                    let role = self.state.tasks[&task].role.clone();
+                    self.append(kernel_event(
+                        answered,
+                        "role.invoked",
+                        json!({ "role": role, "attempt": 1 }),
+                    ))?;
+                    Ok(())
+                }
+                Some("skip") => {
+                    let summary = format!(
+                        "skipped by the human{}",
+                        note.map(|n| format!(": {n}")).unwrap_or_default()
+                    );
+                    self.append(kernel_event(
+                        answered,
+                        "task.completed",
+                        json!({ "summary": summary, "skipped": true }),
+                    ))?;
+                    Ok(())
+                }
+                _ => self.stop_goal(answered, note.unwrap_or("the human stopped it")),
+            };
+        }
         if review {
             let note = answered.payload["note"].as_str();
+            let in_task = answered.goal.is_some_and(|g| g.task_id.is_some());
             let (event_type, payload) = match answered.payload["answer"].as_str() {
-                Some("approve") => (
-                    "goal.completed",
+                Some("approve") if in_task => (
+                    "task.completed",
                     json!({ "summary": note.unwrap_or("approved by the human after failed checks") }),
                 ),
-                _ => (
-                    "goal.failed",
-                    json!({ "reason": note.unwrap_or("rejected by the human after failed checks") }),
+                Some("approve") => (
+                    "goal.completed",
+                    json!({ "summary": note.unwrap_or("approved by the human after review") }),
                 ),
+                _ => {
+                    let reason = note.unwrap_or("rejected by the human after failed checks");
+                    return self.fail(answered, reason.to_owned());
+                }
             };
             self.append(kernel_event(answered, event_type, payload))?;
             return Ok(());
@@ -1560,13 +2843,23 @@ impl Kernel {
     fn human_op(&mut self, request: HumanRequest) -> Result<Value, String> {
         let err = |e: KernelError| e.to_string();
         match request {
-            HumanRequest::SubmitGoal { description } => {
+            HumanRequest::SubmitGoal {
+                description,
+                project,
+                simulate,
+            } => {
                 if description.trim().is_empty() {
                     return Err("a goal needs a description".into());
                 }
-                let goal = self.submit_goal(&description).map_err(err)?;
+                if project.as_ref().is_some_and(|p| p.trim().is_empty()) {
+                    return Err("a project needs a name".into());
+                }
+                let goal = self
+                    .submit(&description, project.as_deref(), simulate)
+                    .map_err(err)?;
                 Ok(json!({ "goal": goal.to_string() }))
             }
+            HumanRequest::Undo { action } => self.undo(&action).map_err(err),
             HumanRequest::Status => Ok(to_value(self.status().map_err(err)?)),
             HumanRequest::Escalations => {
                 let views = self
@@ -1657,6 +2950,92 @@ impl Kernel {
         }
     }
 
+    /// Undo an executed action through its tool (FR-ACT-8): only an action
+    /// whose tool declares an undo, within its window, once, and not while the
+    /// kill switch is engaged. Logged as `action.undone`, from the human.
+    fn undo(&mut self, action: &str) -> Result<Value, KernelError> {
+        let bad = |m: String| KernelError::Config(m);
+        let id: EventId = action.parse().map_err(|_| bad("not an action id".into()))?;
+        let a = self
+            .state
+            .actions
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| bad("no action with that id".into()))?;
+        if a.undone.is_some() {
+            return Err(bad("that action is already undone".into()));
+        }
+        let Some(executed) = a.executed else {
+            return Err(bad("that action was not executed".into()));
+        };
+        let Some(executed) = self.log.get(executed)? else {
+            return Err(bad("that action was not executed".into()));
+        };
+        if self.simulated(&executed) {
+            return Err(bad(
+                "that action ran on a simulator and changed nothing".into()
+            ));
+        }
+        let Some(decl) = self.registry.get(&a.tool).filter(|t| t.undo.is_some()) else {
+            return Err(bad(format!("`{}` cannot undo its actions", a.tool)));
+        };
+        let decl = decl.clone();
+        // A tool that declares no window can undo at any time.
+        let open = decl.undo_window_s.is_none()
+            || self
+                .state
+                .timer_for(executed.id, UNDO_WINDOW)
+                .is_some_and(|(_, t)| t.fired.is_none());
+        if !open {
+            return Err(bad("the undo window of that action has closed".into()));
+        }
+        if self.supervisor.is_engaged() {
+            return Err(bad("the kill switch is engaged; release it first".into()));
+        }
+        let result = match executed.payload["output"].as_str() {
+            Some(h) => self.log.get_json(h)?,
+            None => None,
+        };
+        let Some(adapter) = self.registry.adapter_of(&a.tool).cloned() else {
+            return Err(bad(format!("tool `{}` is no longer registered", a.tool)));
+        };
+        let reply = gateway::call_tool(
+            &adapter,
+            &ToolCall {
+                protocol: PROTOCOL_VERSION,
+                op: "undo".into(),
+                tool: a.tool.clone(),
+                arguments: a.arguments.clone(),
+                settings: self.tool_settings(&adapter.name),
+                approved_class: a.classified.as_ref().map(|c| c.1),
+                action: Some(id.to_string()),
+                project: self.project_of(&executed),
+                result,
+            },
+            &self.supervisor,
+            id,
+        );
+        match reply {
+            ToolReply::Executed { result } => {
+                let output = self.log.put_json(&result)?;
+                let mut new = NewEvent::new(
+                    "action.undone",
+                    executed.scope.clone(),
+                    Actor::Human,
+                    json!({ "action_event_id": id.to_string(), "output": output }),
+                )
+                .caused_by(executed.id);
+                new.goal = executed.goal;
+                let e = self.append(new)?;
+                Ok(json!({ "undone": e.id.to_string(), "result": result }))
+            }
+            ToolReply::Error { message } => {
+                Err(bad(format!("the tool could not undo it: {message}")))
+            }
+            other => Err(bad(format!("the tool gave no undo result ({other:?})"))),
+        }
+    }
+
     /// Log the kill switch as engaged, once, with the reason it was engaged for.
     fn log_kill_switch(&mut self) -> Result<(), KernelError> {
         if self.state.kill_switch.is_none() {
@@ -1697,8 +3076,11 @@ impl Kernel {
             if r.answered.is_some() {
                 return Err(bad("that review is already answered"));
             }
-            if answer != "approve" && answer != "reject" {
-                return Err(bad("answer a review with `approve` or `reject`"));
+            if !r.options.iter().any(|o| o == answer) {
+                return Err(KernelError::Config(format!(
+                    "answer this with one of: {}",
+                    r.options.join(", ")
+                )));
             }
             r.goal
         } else if let Some(a) = self
@@ -1804,11 +3186,15 @@ impl Kernel {
         if let Some(r) = self.state.reviews.get(&id) {
             return Ok(EscalationView {
                 id: id.to_string(),
-                kind: "review".into(),
+                kind: if r.failed_task.is_some() {
+                    "task_failed".into()
+                } else {
+                    "review".into()
+                },
                 goal: r.goal.map(|g| g.goal_id.to_string()),
                 role: "kernel".into(),
                 question: r.question.clone(),
-                options: vec!["approve".into(), "reject".into()],
+                options: r.options.clone(),
                 tool: None,
                 arguments: None,
                 class: None,
@@ -1884,6 +3270,14 @@ impl Kernel {
             _ => None,
         };
         Ok(Some((g.status.clone(), output)))
+    }
+}
+
+impl Drop for Kernel {
+    /// Stop every agent, model and tool process still running: none may
+    /// outlive the kernel that started it.
+    fn drop(&mut self) {
+        self.supervisor.stop_all();
     }
 }
 

@@ -22,12 +22,15 @@ macro_rules! kernel_schemas {
 pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     // Goals
     ("goal.submitted", 1),
+    ("goal.submitted", 2),
     ("goal.completed", 1),
     ("goal.failed", 1),
     ("goal.cancelled", 1),
     // Planning
     ("plan.created", 1),
     ("task.assigned", 1),
+    ("task.completed", 1),
+    ("task.failed", 1),
     ("task.blocked", 1),
     ("task.resumed", 1),
     ("task.timed_out", 1),
@@ -42,7 +45,9 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("check.failed", 1),
     // Actions
     ("action.proposed", 1),
+    ("action.proposed", 2),
     ("action.classified", 1),
+    ("action.classified", 2),
     ("action.approved", 1),
     ("action.rejected", 1),
     ("action.escalated", 1),

@@ -14,12 +14,12 @@ mod appcontainer;
 #[cfg(windows)]
 pub mod wfp;
 #[cfg(windows)]
-pub use appcontainer::{AgentProcess, ProcessKiller, Sandbox};
+pub use appcontainer::{AgentProcess, AgentReader, AgentWriter, ProcessKiller, Sandbox};
 
 #[cfg(not(windows))]
 mod unsupported;
 #[cfg(not(windows))]
-pub use unsupported::{AgentProcess, ProcessKiller, Sandbox};
+pub use unsupported::{AgentProcess, AgentReader, AgentWriter, ProcessKiller, Sandbox};
 
 pub use selftest::{Check, Report, run as self_test};
 
