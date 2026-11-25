@@ -11,6 +11,13 @@
 //!                "cost_estimate_micros": 0, "simulator": false } ] }
 //! ```
 //!
+//! `undo`: what undoing an action does, in a few words, or null if the
+//! adapter cannot. With it, the adapter takes the `undo` operation, which the
+//! human may ask for within `undo_window_s` of the action (FR-ACT-8).
+//! `simulator`: the adapter takes the `simulate` operation (FR-ACT-9).
+//! `args`, optional: arguments the adapter's command is started with, such
+//! as the script an interpreter runs (FR-TOOL-4).
+//!
 //! Every field must be present (null where it does not apply), except `class`:
 //! a tool without one is undeclared and always class 3 (FR-ACT-4). With
 //! `class_from_arguments`, the adapter is asked to classify each action, and
@@ -55,6 +62,10 @@ pub struct AdapterDecl {
     pub name: String,
     pub version: String,
     pub command: PathBuf,
+    /// Arguments the command is started with.
+    pub args: Vec<String>,
+    /// The folder of the declaration, where the command runs.
+    pub dir: PathBuf,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -115,6 +126,15 @@ impl Registry {
         let adapter = text("adapter")?;
         let version = text("version")?;
         let command = text("command")?;
+        let args = match &doc["args"] {
+            Value::Null => Vec::new(),
+            Value::Array(a) => a
+                .iter()
+                .map(|x| x.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+                .ok_or("`args` must be a list of strings")?,
+            _ => return Err("`args` must be a list of strings".into()),
+        };
         if self.adapters.contains_key(&adapter) {
             return Err(format!("adapter `{adapter}` is declared twice"));
         }
@@ -138,6 +158,8 @@ impl Registry {
                 name: adapter,
                 version,
                 command: resolve_command(base, adapter_dir, &command),
+                args,
+                dir: base.to_owned(),
             },
         );
         Ok(())
@@ -194,7 +216,7 @@ fn parse_tool(t: &Value, adapter: &str) -> Result<ToolDecl, String> {
             Value::Null => None,
             v => Some(
                 v.as_str()
-                    .ok_or(bad("undo", "a tool name or null"))?
+                    .ok_or(bad("undo", "a description of what undoing does, or null"))?
                     .to_owned(),
             ),
         },
@@ -223,8 +245,11 @@ pub fn resolve_command(base: &Path, adapter_dir: &Path, command: &str) -> PathBu
         p.to_path_buf()
     } else if p.components().count() > 1 {
         with_exe(base.join(p))
-    } else {
+    } else if with_exe(adapter_dir.join(p)).is_file() {
         with_exe(adapter_dir.join(p))
+    } else {
+        // Not one of Prospero's: a program on `PATH`, such as an interpreter.
+        p.to_path_buf()
     }
 }
 

@@ -13,14 +13,15 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::log::EventId;
 use crate::protocol::tool::{ToolCall, ToolReply};
 use crate::protocol::{AdapterCall, AdapterError, AdapterReply, MAX_LINE_BYTES};
 use crate::sandbox::ProcessKiller;
+use crate::tools::AdapterDecl;
 
 /// Environment variables an adapter process receives. Nothing else from the
 /// kernel's environment is passed on.
@@ -146,10 +147,21 @@ impl Supervisor {
     }
 
     /// Watch a sandboxed agent process until the returned guard is dropped.
-    pub fn watch_agent(&self, tag: EventId, killer: Option<ProcessKiller>) -> AgentGuard<'_> {
+    pub fn watch_agent(
+        self: &Arc<Self>,
+        tag: EventId,
+        killer: Option<ProcessKiller>,
+    ) -> AgentGuard {
         AgentGuard {
-            supervisor: self,
+            supervisor: self.clone(),
             id: killer.map(|k| self.register(Some(tag), Kind::Agent, Proc::Agent(k))),
+        }
+    }
+
+    /// Stop every process the kernel is waiting on: the kernel is stopping.
+    pub fn stop_all(&self) {
+        for e in self.running.lock().unwrap().iter_mut() {
+            e.proc.kill();
         }
     }
 
@@ -166,12 +178,12 @@ impl Supervisor {
 }
 
 /// Keeps an agent process under watch while it lives.
-pub struct AgentGuard<'a> {
-    supervisor: &'a Supervisor,
+pub struct AgentGuard {
+    supervisor: Arc<Supervisor>,
     id: Option<u64>,
 }
 
-impl Drop for AgentGuard<'_> {
+impl Drop for AgentGuard {
     fn drop(&mut self) {
         if let Some(id) = self.id {
             self.supervisor.unregister(id);
@@ -183,11 +195,17 @@ impl Drop for AgentGuard<'_> {
 /// runs, the process can be stopped through `watch`.
 fn exchange<Req: Serialize, Resp: DeserializeOwned>(
     program: &Path,
+    start: (&[String], Option<&Path>),
     request: &Req,
     watch: (&Supervisor, Option<EventId>, Kind),
 ) -> Result<Resp, String> {
     let (supervisor, tag, kind) = watch;
+    let (args, dir) = start;
     let mut cmd = Command::new(program);
+    cmd.args(args);
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
     cmd.env_clear()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -235,31 +253,39 @@ pub fn call(
     tag: EventId,
 ) -> AdapterReply {
     let started = Instant::now();
-    exchange(adapter, call, (supervisor, Some(tag), Kind::Model)).unwrap_or_else(|message| {
-        AdapterReply::Error {
-            error: AdapterError {
-                kind: "adapter".into(),
-                message,
-                provider_request: None,
-                provider_response: None,
-                latency_ms: started.elapsed().as_millis() as u64,
-            },
-        }
+    exchange(
+        adapter,
+        (&[], None),
+        call,
+        (supervisor, Some(tag), Kind::Model),
+    )
+    .unwrap_or_else(|message| AdapterReply::Error {
+        error: AdapterError {
+            kind: "adapter".into(),
+            message,
+            provider_request: None,
+            provider_response: None,
+            latency_ms: started.elapsed().as_millis() as u64,
+        },
     })
 }
 
-/// One request to a tool adapter, for the action `tag`.
+/// One request to a tool adapter, for `tag`. The adapter is started as its
+/// command and arguments, in the folder of its declaration, so a script it
+/// names by a relative path is found. Every operation but `classify` acts, so
+/// the kill switch stops it.
 pub fn call_tool(
-    adapter: &Path,
+    adapter: &AdapterDecl,
     call: &ToolCall,
     supervisor: &Supervisor,
     tag: EventId,
 ) -> ToolReply {
-    let kind = if call.op == "execute" {
-        Kind::Tool
-    } else {
+    let kind = if call.op == "classify" {
         Kind::Classify
+    } else {
+        Kind::Tool
     };
-    exchange(adapter, call, (supervisor, Some(tag), kind))
+    let start = (adapter.args.as_slice(), Some(adapter.dir.as_path()));
+    exchange(&adapter.command, start, call, (supervisor, Some(tag), kind))
         .unwrap_or_else(|message| ToolReply::Error { message })
 }

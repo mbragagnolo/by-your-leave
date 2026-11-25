@@ -356,8 +356,8 @@ fn a_role_that_never_returns_times_out_with_no_polling() {
     assert_eq!(fired.caused_by, Some(set.id));
     assert_eq!(timed_out.caused_by, Some(fired.id));
     assert_eq!(timed_out.payload["timer_id"], set.payload["timer_id"]);
-    // Nothing woke the dispatcher: it was stopped by the clock, not by asking.
-    assert_eq!(k.metrics().snapshot().2, 0);
+    // Nothing polled: the one wake-up from outside is the clock's timer.
+    assert_eq!(k.metrics().snapshot().2, 1);
     assert!(matches!(status(&k, goal), GoalStatus::Produced { .. }));
 }
 

@@ -184,6 +184,17 @@ pub struct GoalContext {
     pub task_id: Option<TaskId>,
 }
 
+impl GoalContext {
+    /// The line of work an event belongs to: its task, or its goal when it
+    /// is in no task. History, retries and checks are counted per thread.
+    pub fn thread(&self) -> Uuid {
+        match self.task_id {
+            Some(t) => t.0,
+            None => self.goal_id.0,
+        }
+    }
+}
+
 /// An event as submitted for appending. The log assigns the identifier,
 /// sequence, time, trust and previous hash.
 #[derive(Debug, Clone, PartialEq)]

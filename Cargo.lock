@@ -661,6 +661,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "prospero-handler-scripted"
+version = "0.1.0"
+dependencies = [
+ "prospero-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "prospero-kernel"
 version = "0.1.0"
 dependencies = [

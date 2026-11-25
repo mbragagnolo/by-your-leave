@@ -61,6 +61,7 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 
 - **Does:** holds the hook registry. When an event is appended, finds the hooks that match its type and pack, and invokes them.
 - **Guarantees:** at-least-once delivery. Handlers must tolerate a repeat.
+- **Runs work beside it.** Agent processes, model calls and tool runs each run on their own thread and report back to the dispatcher, which stays the only writer of the log. Several roles can therefore work at once, up to `max_parallel` (D-43, B-47).
 - **Never:** polls, or wakes anything without an event.
 
 ### 4.3 Clock  [FR-DSP-3]
@@ -72,7 +73,8 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 ### 4.4 Role runtime  [FR-ROLE]
 
 - **Does:** when a hook fires for a role, assembles the role's context, calls its model through the model gateway, and returns the role's proposal to the kernel.
-- **Context assembly:** the triggering event, the relevant projection of the log scoped to the role, the role's instructions, and any skills it loads.
+- **Context assembly:** the triggering event, the relevant projection of the log scoped to the role and its task (its own history, retries and checks), the role's instructions, the skills it has loaded, and in a planned goal the plan, its task's item and the work of the items it comes after.
+- **Handlers.** A role may be a deterministic program instead of a model (D-39). It runs in the same sandbox, receives the same invocation, returns the same kind of proposal, and makes no model call.
 - **Runs:** in a process isolated from the kernel.
 - **Never:** keeps state between invocations, holds credentials, or calls tools.
 
@@ -85,13 +87,16 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 ### 4.6 Action gateway  [FR-ACT]
 
 - **Does:** receives `action.proposed`, classifies it, asks the policy engine, then executes through the tool adapter, escalates to the human, or rejects. Records the result as an untrusted observation.
-- **Modes:** real, or simulator where the tool provides one.
+- **Classifying** also measures the action's amount in the tool's own unit, which cumulative limits add up (D-42).
+- **Modes:** real, or simulator where the tool provides one. The mode is chosen per goal when it is submitted; in simulator mode an action whose tool has no simulator is refused.
+- **Check criteria** are actions the kernel itself proposes on a role's work (FR-PACK-5). They take the same path.
 - **Never:** takes the class from the agent.
 
 ### 4.7 Policy engine  [FR-POL]
 
 - **Does:** given a classified action and current usage, returns execute, escalate or reject. Holds thresholds, budgets, rate limits, cumulative limits and the kill switch.
 - **Is:** deterministic code.
+- **Values:** what the human set, or else the pack's default, or else the kernel's. A pack's default may only be stricter than the kernel's.
 - **Changed by:** the human only. Every change is an event.
 
 ### 4.8 Projections  [FR-LOG-7]
@@ -102,29 +107,35 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 
 ### 4.9 Tool registry  [FR-TOOL]
 
-- **Does:** holds tool adapters, installed once and shared by all packs.
+- **Does:** holds tool adapters, installed once and shared by all packs. Declarations are files: a `tool.json` per adapter, in the tool folders and in skill folders (FR-TOOL-4).
 - **Each adapter declares:** name, input schema, base irreversibility class or the rule for deriving it from arguments, undo operation, undo window, cost estimate, simulator availability.
 - **Holds:** the credentials for its tool. Nothing else can read them.
 
 ### 4.10 Skill library  [FR-SKL]
 
 - **Does:** holds versioned skills. A skill is knowledge: instructions and reference material for doing a kind of work well.
+- **Format:** a folder with a `SKILL.md` (front matter with `name` and `description`, then the instructions) and any reference files. Its version is a hash of the folder (D-41).
+- **Loading:** on request. A role sees the name and description of each skill its pack lets it load and asks for one, or for one of its files. The kernel logs `skill.loaded` with the version and the exact text, then invokes the role again with it.
 - **A skill is not a tool.** A tool lets a role act. A skill changes what a role knows. A skill cannot grant a tool. A script inside a skill is a tool and must be registered as one.
 - **Written by:** humans, and by the learner after human acceptance.
 
 ### 4.11 Domain pack  [FR-PACK]
 
-A declarative bundle. It contains no tool code.
+A declarative bundle: a folder with a `pack.json` and the files it names, such as role instructions (D-38). It contains no tool code. The model bindings, adapters and the folders of tools and skills belong to the installation, not the pack.
 
 | Part | Content |
 |---|---|
 | Capability descriptor | What goals this pack can take, in terms an orchestrator can route on |
-| Roles | For each: subscribed events, model binding, instructions, output schema |
+| Roles | For each: subscribed events, model binding or handler, instructions, output schema. A role may be a planner, whose work is a plan, or a checker of another role |
 | Tool grants | Which registry tools each role may use, with any stricter conditions |
 | Skill references | Which library skills each role may load |
 | Domain events | Event types specific to the domain, each a subtype of a kernel type |
-| Check criteria | What "done" means, deterministic checks first |
-| Default limits | Budgets, threshold, rate and cumulative limits for this pack |
+| Check criteria | What "done" means, deterministic checks first: class 0 tool calls on the work, in order, then the checker role |
+| Default limits | Budgets, threshold, rate and cumulative limits for this pack, logged with `pack.loaded` |
+
+Domain event subtypes are not used yet: no pack has needed one. They are left for the second pack (M6).
+
+**Plans and tasks (D-43).** A planner's work is a list of items, each for one role, some after others. The kernel makes a task of each item, runs the items whose predecessors are done in parallel, checks each task's work on its own, and completes the goal when every task is completed, after a final human review if the pack asks for one. A task that fails does not fail the goal: the human is asked whether to retry it, skip it or stop, and a stopped goal's reason says what is missing for it to succeed. A goal may name a **project**, a versioned workspace of its own (D-40); tools receive it with every call.
 
 ### 4.12 Upward interface  [FR-UP]
 
@@ -164,7 +175,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 | Group | Types |
 |---|---|
 | Goals | `goal.submitted`, `goal.completed`, `goal.failed`, `goal.cancelled` |
-| Planning | `plan.created`, `task.assigned`, `task.blocked`, `task.resumed`, `task.timed_out` |
+| Planning | `plan.created`, `task.assigned`, `task.completed`, `task.failed`, `task.blocked`, `task.resumed`, `task.timed_out` |
 | Roles | `role.invoked`, `role.output_rejected`, `skill.loaded`, `model.called` |
 | Work | `work.produced`, `check.passed`, `check.failed` |
 | Actions | `action.proposed`, `action.classified`, `action.approved`, `action.rejected`, `action.escalated`, `action.executed`, `action.failed`, `action.undone`, `observation.recorded` |
@@ -179,7 +190,7 @@ Packs add subtypes, for example a content pack's `draft.produced` as a subtype o
 
 1. An event is appended. The dispatcher finds a role hooked on it.
 2. The role runtime assembles context and calls the model through the gateway. `role.invoked` and `model.called` are logged.
-3. The role returns a proposal: a plan, a work product, an action, a verdict, a knowledge update, a need, or an escalation.
+3. The role returns a proposal: a plan, a work product, an action, a verdict, a request for a skill, a knowledge update, a need, or an escalation.
 4. The kernel validates it against the output schema and the pack's grants.
 5. Invalid: `role.output_rejected`, bounded retry, then failure.
 6. Valid: the kernel appends the corresponding event. Only now can it trigger anything else.
@@ -194,7 +205,7 @@ Packs add subtypes, for example a content pack's `draft.produced` as a subtype o
    - `action.escalated`, the task waits, then `escalation.answered` leads to approval or rejection
    - `action.rejected`
 5. `observation.recorded`: the result, marked untrusted.
-6. If the tool declared an undo window, a timer is set. Until it fires, `action.undone` is possible.
+6. If the tool declared an undo window, a timer is set. Until it fires, the human may have the action undone through its tool, logged as `action.undone`.
 
 Reads follow the same path. They are class 0 and pass without delay, but they are still recorded.
 

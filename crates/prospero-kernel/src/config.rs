@@ -1,11 +1,15 @@
 //! Kernel configuration: roles, model bindings and model adapters, defined by
 //! configuration alone (FR-ROLE-1, FR-MOD-4). One JSON file.
 //!
-//! The pack format arrives in M5. Until then this file names the pack its
-//! roles run under, so every event still carries a pack (FR-PACK-3).
+//! The file names the pack the kernel runs. The pack's own part (its roles,
+//! check criteria, default limits) comes from a pack folder found in
+//! `pack_dirs` (`pack.rs`, D-38), or is written in this file directly, as the
+//! tests do. Model bindings, adapters, services and the folders of tools and
+//! skills belong to the installation, not to a pack, and stay here.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -15,6 +19,29 @@ use crate::log::{Catalogue, Scope};
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub pack: String,
+    /// What the pack is for: its capability descriptor (FR-PACK-1).
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Folders holding pack folders (D-38). Used when `roles` is not given
+    /// here. Relative paths are relative to the configuration file.
+    #[serde(default)]
+    pub pack_dirs: Vec<PathBuf>,
+    /// Folders holding skills (`skills.rs`, D-41).
+    #[serde(default)]
+    pub skill_dirs: Vec<PathBuf>,
+    /// Deterministic check criteria per role (FR-PACK-5): tool calls the
+    /// kernel makes on that role's work, in order, before any model checker.
+    #[serde(default)]
+    pub criteria: BTreeMap<String, Vec<Criterion>>,
+    /// The pack's default limits: policy keys and values (FR-POL-4). They may
+    /// only be stricter than the kernel's defaults; only the human loosens.
+    #[serde(default)]
+    pub limits: BTreeMap<String, Value>,
+    /// The folder the pack was loaded from, and its version. Set by the loader.
+    #[serde(skip)]
+    pub pack_dir: Option<PathBuf>,
+    #[serde(skip)]
+    pub pack_version: Option<String>,
     /// How many times a role is invoked for one trigger before the goal fails
     /// (FR-ROLE-4).
     #[serde(default = "default_max_attempts")]
@@ -29,6 +56,13 @@ pub struct Config {
     /// Failed checks before the work goes to the human (D-36).
     #[serde(default = "default_max_failed_checks")]
     pub max_failed_checks: u32,
+    /// Role invocations that may run at once (D-43). More wait their turn.
+    #[serde(default = "default_max_parallel")]
+    pub max_parallel: u32,
+    /// Pass a goal's finished result to the human for a last review before
+    /// it is completed.
+    #[serde(default)]
+    pub final_review: bool,
     /// Deadlines, in seconds. Each becomes a timer from the clock (FR-DSP-3).
     #[serde(default)]
     pub deadlines: Deadlines,
@@ -47,7 +81,24 @@ pub struct Config {
     /// credential: adapters hold their own (FR-TOOL-3).
     #[serde(default)]
     pub tool_settings: BTreeMap<String, Value>,
+    #[serde(default)]
     pub roles: Vec<RoleConfig>,
+}
+
+/// One deterministic check (FR-PACK-5): a class 0 tool, called through the
+/// action gateway with these arguments plus the work as `work`. It answers
+/// `{"passed": bool, "reasons": [...]}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Criterion {
+    pub name: String,
+    pub tool: String,
+    #[serde(default = "empty_object")]
+    pub arguments: Value,
+}
+
+fn empty_object() -> Value {
+    Value::Object(Default::default())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,7 +174,7 @@ impl Price {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleConfig {
     pub name: String,
@@ -134,9 +185,25 @@ pub struct RoleConfig {
     /// woken by that role's `work.produced`, and its work is a verdict.
     #[serde(default)]
     pub checks: Option<String>,
-    /// Name of a model binding.
+    /// Makes this role a planner (D-43): its work is a plan, whose items
+    /// become tasks for other roles. Its `output_schema`, if any, is what
+    /// each item adds to the kernel's fields.
+    #[serde(default)]
+    pub plans: bool,
+    /// Name of a model binding. Exactly one of `model` and `handler`.
+    #[serde(default)]
     pub model: String,
+    /// A deterministic program in place of a model (D-39): it receives the
+    /// same invocation in the agent sandbox and returns a proposal. A path,
+    /// relative to the pack, or a file name in the kernel's adapter folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handler: Option<String>,
+    #[serde(default)]
     pub instructions: String,
+    /// Instructions kept in a file, relative to the pack (or to this file).
+    /// Read into `instructions` when the configuration loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions_file: Option<PathBuf>,
     /// JSON Schema every work product must match. A checker's is fixed:
     /// `VERDICT_SCHEMA`.
     #[serde(default)]
@@ -145,7 +212,7 @@ pub struct RoleConfig {
     /// when the kernel opens.
     #[serde(default)]
     pub tools: Vec<String>,
-    /// Skill references. None exist before M5.
+    /// Skills this role may load (FR-SKL-1), by name. A skill grants no tool.
     #[serde(default)]
     pub skills: Vec<String>,
 }
@@ -166,6 +233,10 @@ fn default_max_failed_checks() -> u32 {
     3
 }
 
+fn default_max_parallel() -> u32 {
+    4
+}
+
 /// What a checker hands in.
 pub fn verdict_schema() -> Value {
     serde_json::json!({
@@ -179,11 +250,59 @@ pub fn verdict_schema() -> Value {
     })
 }
 
+/// What a planner hands in (D-43): items, each for one role, some after
+/// others. `fields` is the pack's schema for what an item adds.
+pub fn plan_schema(fields: &Value) -> Value {
+    let mut item = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "role": { "type": "string", "minLength": 1 },
+            "brief": { "type": "string", "minLength": 1 },
+            "after": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        },
+        "required": ["id", "role", "brief"]
+    });
+    // The pack's fields join the kernel's in one object schema, which model
+    // providers' structured output accepts more widely than `allOf`. Anything
+    // else in the pack's schema is kept with `allOf`.
+    let mergeable = fields.as_object().is_some_and(|f| {
+        f.keys()
+            .all(|k| ["type", "properties", "required"].contains(&k.as_str()))
+    });
+    if mergeable {
+        for (k, v) in fields["properties"].as_object().into_iter().flatten() {
+            if item["properties"].get(k).is_none() {
+                item["properties"][k] = v.clone();
+            }
+        }
+        for r in fields["required"].as_array().into_iter().flatten() {
+            if let Some(list) = item["required"].as_array_mut()
+                && !list.contains(r)
+            {
+                list.push(r.clone());
+            }
+        }
+    } else if !fields.is_null() {
+        item = serde_json::json!({ "allOf": [item, fields] });
+    }
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "items": { "type": "array", "minItems": 1, "items": item }
+        },
+        "required": ["items"],
+        "additionalProperties": false
+    })
+}
+
 impl RoleConfig {
     /// The schema this role's work must match.
     pub fn work_schema(&self) -> Value {
         if self.checks.is_some() {
             verdict_schema()
+        } else if self.plans {
+            plan_schema(&self.output_schema)
         } else {
             self.output_schema.clone()
         }
@@ -191,23 +310,56 @@ impl RoleConfig {
 }
 
 impl Config {
+    /// Read the configuration file and, unless it defines the roles itself,
+    /// the pack it names from `pack_dirs`.
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read config {}: {e}", path.display()))?;
-        let mut config = Self::parse(&text)?;
+        let mut config: Config = serde_json::from_str(&text).map_err(|e| format!("config: {e}"))?;
         let base = path.parent().unwrap_or(Path::new("."));
-        for dir in &mut config.tool_dirs {
+        for dir in config
+            .tool_dirs
+            .iter_mut()
+            .chain(config.pack_dirs.iter_mut())
+            .chain(config.skill_dirs.iter_mut())
+        {
             if dir.is_relative() {
                 *dir = base.join(&*dir);
             }
         }
+        if config.roles.is_empty() && !config.pack_dirs.is_empty() {
+            crate::pack::load_into(&mut config)?;
+        } else {
+            resolve_role_files(&mut config.roles, base)?;
+        }
+        config.check()?;
         Ok(config)
     }
 
+    /// A configuration given as text, with its roles in it. Instruction
+    /// files are relative to the working folder.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Config = serde_json::from_str(text).map_err(|e| format!("config: {e}"))?;
+        let mut config: Config = serde_json::from_str(text).map_err(|e| format!("config: {e}"))?;
+        resolve_role_files(&mut config.roles, Path::new("."))?;
         config.check()?;
         Ok(config)
+    }
+
+    /// The pack's version: the loader's for a pack folder; for roles written
+    /// in the configuration, a hash of what they define.
+    pub fn pack_version(&self) -> String {
+        if let Some(v) = &self.pack_version {
+            return v.clone();
+        }
+        let doc = serde_json::json!({
+            "roles": self.roles,
+            "criteria": self.criteria,
+            "limits": self.limits,
+            "final_review": self.final_review,
+        });
+        let digest = sha2::Sha256::digest(doc.to_string().as_bytes());
+        let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        format!("inline+{hex}")
     }
 
     pub fn scope(&self) -> Scope {
@@ -229,7 +381,7 @@ impl Config {
     /// role uses.
     pub fn needed_services(&self) -> BTreeMap<String, ServiceConfig> {
         let mut out = BTreeMap::new();
-        for role in &self.roles {
+        for role in self.roles.iter().filter(|r| r.handler.is_none()) {
             let adapter = &self.adapters[&self.models[&role.model].adapter];
             for s in &adapter.needs {
                 out.insert(s.clone(), self.services[s].clone());
@@ -253,9 +405,11 @@ impl Config {
             || self.max_model_calls_per_invocation == 0
             || self.max_invocations_per_goal == 0
             || self.max_failed_checks == 0
+            || self.max_parallel == 0
         {
             return Err("config: max_attempts, max_model_calls_per_invocation, \
-                        max_invocations_per_goal and max_failed_checks must be at least 1"
+                        max_invocations_per_goal, max_failed_checks and max_parallel must be \
+                        at least 1"
                 .into());
         }
         for (name, adapter) in &self.adapters {
@@ -283,11 +437,19 @@ impl Config {
             if !names.insert(r.as_str()) {
                 return Err(format!("config: role `{r}` is defined twice"));
             }
-            if !self.models.contains_key(&role.model) {
-                return Err(format!(
-                    "config: role `{r}` names unknown model `{}`",
-                    role.model
-                ));
+            match (&role.handler, role.model.is_empty()) {
+                (None, true) | (Some(_), false) => {
+                    return Err(format!(
+                        "config: role `{r}` needs exactly one of `model` and `handler`"
+                    ));
+                }
+                (None, false) if !self.models.contains_key(&role.model) => {
+                    return Err(format!(
+                        "config: role `{r}` names unknown model `{}`",
+                        role.model
+                    ));
+                }
+                _ => {}
             }
             match &role.checks {
                 Some(checked) => {
@@ -298,8 +460,8 @@ impl Config {
                     }
                     if self.checkers_of(checked).count() > 1 {
                         return Err(format!(
-                            "config: `{checked}` has more than one checker; one per role until \
-                             check criteria arrive (M5)"
+                            "config: `{checked}` has more than one checker role; further checks \
+                             of its work go in `criteria`"
                         ));
                     }
                     if !role.output_schema.is_null() {
@@ -309,10 +471,16 @@ impl Config {
                         ));
                     }
                 }
-                None if role.subscribes.is_empty() => {
+                // A role with no subscriptions is woken only by tasks.
+                None if role.subscribes.is_empty() && !self.roles.iter().any(|x| x.plans) => {
                     return Err(format!("config: role `{r}` subscribes to no events"));
                 }
                 None => {}
+            }
+            if role.plans && (role.checks.is_some() || role.subscribes.is_empty()) {
+                return Err(format!(
+                    "config: planner `{r}` must subscribe to an event and check nothing"
+                ));
             }
             for t in &role.subscribes {
                 if !known.contains(t.as_str()) {
@@ -321,11 +489,6 @@ impl Config {
                     ));
                 }
             }
-            if !role.skills.is_empty() {
-                return Err(format!(
-                    "config: role `{r}` references skills, which arrive in M5"
-                ));
-            }
             jsonschema::options()
                 .with_draft(jsonschema::Draft::Draft202012)
                 .build(&role.work_schema())
@@ -333,6 +496,55 @@ impl Config {
                     format!("config: role `{r}` output_schema is not a valid JSON Schema: {e}")
                 })?;
         }
+        for (role, list) in &self.criteria {
+            match self.role(role) {
+                Some(x) if !x.plans && x.checks.is_none() => {}
+                _ => {
+                    return Err(format!(
+                        "config: criteria for `{role}`, which is not a role that does work"
+                    ));
+                }
+            }
+            let mut seen = BTreeSet::new();
+            for c in list {
+                if c.name.is_empty() || !seen.insert(c.name.as_str()) || !c.arguments.is_object() {
+                    return Err(format!(
+                        "config: each criterion of `{role}` needs its own name and an \
+                         arguments object"
+                    ));
+                }
+            }
+        }
+        for (key, value) in &self.limits {
+            crate::policy::check_value(key, value).map_err(|e| format!("config: limits: {e}"))?;
+            crate::policy::check_tightens(key, value)
+                .map_err(|e| format!("config: limits: {e}"))?;
+        }
         Ok(())
     }
+}
+
+/// Read each role's `instructions_file`, relative to `base`, into its
+/// instructions, and place a handler given by a relative path there too.
+pub fn resolve_role_files(roles: &mut [RoleConfig], base: &Path) -> Result<(), String> {
+    for role in roles {
+        if let Some(file) = role.instructions_file.take() {
+            if !role.instructions.is_empty() {
+                return Err(format!(
+                    "config: role `{}` has both `instructions` and `instructions_file`",
+                    role.name
+                ));
+            }
+            let path = base.join(&file);
+            role.instructions = std::fs::read_to_string(&path)
+                .map_err(|e| format!("config: role `{}`: {}: {e}", role.name, path.display()))?;
+        }
+        if let Some(h) = &role.handler
+            && Path::new(h).components().count() > 1
+            && Path::new(h).is_relative()
+        {
+            role.handler = Some(base.join(h).to_string_lossy().into_owned());
+        }
+    }
+    Ok(())
 }

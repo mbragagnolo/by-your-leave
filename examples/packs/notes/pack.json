@@ -1,0 +1,58 @@
+{
+  "format": 1,
+  "name": "notes",
+  "version": "0.1.0",
+  "description": "Writes short notes in a project's workspace: a planner splits the goal into notes, writers write them in parallel, each is checked, and the human reviews the result.",
+  "roles": [
+    {
+      "name": "planner",
+      "plans": true,
+      "subscribes": ["goal.submitted"],
+      "model": "planner",
+      "instructions_file": "roles/planner.md",
+      "output_schema": {
+        "type": "object",
+        "properties": { "path": { "type": "string", "pattern": "^notes/[a-z0-9-]+[.]md$" } },
+        "required": ["path"]
+      }
+    },
+    {
+      "name": "writer",
+      "model": "writer",
+      "instructions_file": "roles/writer.md",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "summary": { "type": "string" },
+          "path": { "type": "string" },
+          "text": { "type": "string" }
+        },
+        "required": ["summary", "path", "text"],
+        "additionalProperties": false
+      },
+      "tools": ["workspace.read", "workspace.write"],
+      "skills": ["note-style"]
+    },
+    {
+      "name": "checker",
+      "checks": "writer",
+      "model": "checker",
+      "instructions_file": "roles/checker.md"
+    }
+  ],
+  "criteria": {
+    "writer": [
+      {
+        "name": "length",
+        "tool": "note-style.length",
+        "arguments": { "field": "text", "min_words": 20, "max_words": 200 }
+      }
+    ]
+  },
+  "limits": {
+    "budget.actions": 30,
+    "cumulative.workspace.write": 20000,
+    "rate.workspace.write": 20
+  },
+  "final_review": true
+}

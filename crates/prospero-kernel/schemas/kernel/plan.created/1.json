@@ -2,10 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "prospero:kernel/plan.created/1",
   "title": "plan.created",
-  "description": "A plan splits a goal into tasks.",
+  "description": "A planner's plan (D-43). Each item becomes a task, given the identifier `task_id`; `after` names the items it waits for, and `fields` holds what the pack adds to an item.",
   "type": "object",
   "properties": {
-    "tasks": {
+    "items": {
       "type": "array",
       "minItems": 1,
       "items": {
@@ -15,17 +15,34 @@
             "type": "string",
             "format": "uuid"
           },
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
           "role": {
             "type": "string",
             "minLength": 1
           },
-          "description": {
+          "brief": {
             "type": "string",
             "minLength": 1
+          },
+          "after": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "fields": {
+            "type": "object"
           }
         },
         "required": [
-          "description",
+          "after",
+          "brief",
+          "fields",
+          "id",
           "role",
           "task_id"
         ],
@@ -34,7 +51,7 @@
     }
   },
   "required": [
-    "tasks"
+    "items"
   ],
   "additionalProperties": false
 }

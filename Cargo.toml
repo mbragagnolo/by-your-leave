@@ -9,6 +9,7 @@ members = [
     "crates/prospero-model-chat",
     "crates/prospero-tool-workspace",
     "crates/prospero-tool-scripted",
+    "crates/prospero-handler-scripted",
 ]
 
 [workspace.package]

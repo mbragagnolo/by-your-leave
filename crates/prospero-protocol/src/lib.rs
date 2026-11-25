@@ -125,6 +125,23 @@ pub struct RoleSpec {
     /// Tools the role may propose actions with. Proposing one is not using it:
     /// the kernel classifies and decides every action (D-3).
     pub tools: Vec<ToolSpec>,
+    /// Skills the role may load (D-41): name and what each is for.
+    #[serde(default)]
+    pub skills: Vec<SkillSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkillSpec {
+    pub name: String,
+    pub description: String,
+}
+
+/// A skill, or one file of it, in a role's context.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoadedSkill {
+    pub skill: String,
+    pub file: Option<String>,
+    pub content: String,
 }
 
 /// A tool as a role sees it: what it is for and what arguments it takes. Never
@@ -150,6 +167,18 @@ pub struct Context {
     pub history: Vec<Step>,
     /// For a checker: the work it is to check.
     pub work: Option<Value>,
+    /// For a role working on a task (D-43): its item from the plan.
+    #[serde(default)]
+    pub task: Option<Value>,
+    /// The goal's whole plan: the manifest every task works from.
+    #[serde(default)]
+    pub plan: Option<Value>,
+    /// The work handed in for the items this task comes after, in plan order.
+    #[serde(default)]
+    pub inputs: Vec<Value>,
+    /// Skills the role has loaded so far on this line of work, oldest first.
+    #[serde(default)]
+    pub skills: Vec<LoadedSkill>,
 }
 
 /// One earlier step toward the goal: an action a role proposed, or a question
@@ -238,6 +267,8 @@ pub enum Probe {
     },
 }
 
+// One message per line, sent once: the size of `Invoke` costs nothing.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KernelToAgent {

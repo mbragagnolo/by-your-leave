@@ -72,3 +72,7 @@ Asking is cheaper than rebuilding. The event envelope and the process boundaries
 - Test isolation from the inside: run the attempt to reach the log **from an agent process** and assert that it fails.
 - Test crash recovery by killing the kernel at each step of a task.
 - Tests that need an environment use the simulator mode once it exists (M5), and a throwaway workspace before that.
+
+## Known issues
+
+- **Intermittent sandbox start failures in full test runs: issue #6.** A full `cargo test --workspace` sometimes fails one or two M2 to M4 tests with `CreateProcessW in AppContainer: The system cannot find the file specified`. It predates M5 and is not caused by the change you are making. Rerun the suite; if it then passes, carry on. Do not try to fix it outside issue #6, and do not add retries, waits or workarounds for it in the kernel or the tests. If you learn something new about it, add it to the issue.

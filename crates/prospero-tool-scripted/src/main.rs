@@ -6,6 +6,8 @@
 //! ```json
 //! { "results":  { "t.read": { "text": "..." } },   // what execute returns
 //!   "classes":  { "t.maybe": 0, "t.unsure": "error" }, // what classify answers
+//!   "amounts":  { "t.maybe": 120 },                  // the amount classify gives
+//!   "results_by_argument": { "t.check": "key" },     // execute returns arguments[key]
 //!   "fail":     { "t.broken": "simulated failure" },
 //!   "sleep_ms": { "t.slow": 30000 },
 //!   "crash":    { "t.crash": true },                 // exit with no reply
@@ -50,6 +52,7 @@ fn handle(call: &ToolCall) -> ToolReply {
             Value::Number(n) => ToolReply::Classified {
                 class: n.as_u64().unwrap_or(3) as u8,
                 basis: format!("scripted class for `{t}`"),
+                amount: s["amounts"][t].as_u64(),
             },
             _ => ToolReply::Error {
                 message: format!("cannot tell the class of `{t}`"),
@@ -67,9 +70,10 @@ fn handle(call: &ToolCall) -> ToolReply {
                     message: message.into(),
                 };
             }
-            let mut result = match &s["results"][t] {
-                Value::Null => json!({ "ok": true }),
-                v => v.clone(),
+            let mut result = match (&s["results"][t], s["results_by_argument"][t].as_str()) {
+                (_, Some(key)) => call.arguments[key].clone(),
+                (Value::Null, None) => json!({ "ok": true }),
+                (v, None) => v.clone(),
             };
             if let Some(target) = s["credential"].as_str() {
                 match read_credential(target) {
@@ -87,6 +91,14 @@ fn handle(call: &ToolCall) -> ToolReply {
             }
             ToolReply::Executed { result }
         }
+        // FR-ACT-9: the simulator reports instead of acting.
+        "simulate" => ToolReply::Executed {
+            result: json!({ "simulated": true, "tool": t, "arguments": call.arguments }),
+        },
+        // FR-ACT-8: undo the action whose execute returned `result`.
+        "undo" => ToolReply::Executed {
+            result: json!({ "undone": call.result }),
+        },
         other => ToolReply::Error {
             message: format!("unknown operation `{other}`"),
         },

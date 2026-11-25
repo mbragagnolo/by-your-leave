@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/goal.submitted/2",
+  "title": "goal.submitted",
+  "description": "A goal-setter submits a goal. Envelope goal ID is the new goal. `project` names the workspace it applies to (D-40); `simulate` runs it against simulators (FR-ACT-9).",
+  "type": "object",
+  "properties": {
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "simulate": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "description"
+  ],
+  "additionalProperties": false
+}

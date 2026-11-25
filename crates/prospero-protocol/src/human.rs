@@ -20,6 +20,17 @@ pub struct HumanRequestLine {
 pub enum HumanRequest {
     SubmitGoal {
         description: String,
+        /// The project the goal applies to (D-40).
+        #[serde(default)]
+        project: Option<String>,
+        /// Run the goal against simulators (FR-ACT-9).
+        #[serde(default)]
+        simulate: bool,
+    },
+    /// Undo an executed action through its tool, within its undo window
+    /// (FR-ACT-8). `action` is its `action.proposed` event.
+    Undo {
+        action: String,
     },
     /// Goals, waiting escalations, policy and the kill switch.
     Status,

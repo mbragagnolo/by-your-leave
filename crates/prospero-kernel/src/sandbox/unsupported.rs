@@ -1,7 +1,7 @@
 //! Placeholder for platforms without an agent sandbox yet. Linux arrives with
 //! Linux support (D-26). Until then the kernel refuses to start there.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::protocol::{AgentToKernel, KernelToAgent};
 
@@ -22,6 +22,28 @@ impl Sandbox {
     pub fn grant_read(&self, _path: &Path) -> Result<(), String> {
         Err(MESSAGE.into())
     }
+    pub fn install(&self, _name: &str, _src: &Path) -> Result<PathBuf, String> {
+        Err(MESSAGE.into())
+    }
+    pub fn spawn_program(&self, _exe: &Path) -> Result<AgentProcess, String> {
+        Err(MESSAGE.into())
+    }
+}
+
+pub struct AgentWriter(());
+pub struct AgentReader(());
+
+impl AgentWriter {
+    pub fn send(&mut self, _msg: &KernelToAgent) -> std::io::Result<()> {
+        unreachable!()
+    }
+    pub fn finish(self) {}
+}
+
+impl AgentReader {
+    pub fn recv(&mut self) -> Option<AgentToKernel> {
+        unreachable!()
+    }
 }
 
 pub struct AgentProcess(());
@@ -34,6 +56,10 @@ impl ProcessKiller {
 
 impl AgentProcess {
     pub fn finish(self) {}
+
+    pub fn split(self) -> (AgentWriter, AgentReader) {
+        unreachable!()
+    }
 
     pub fn killer(&self) -> Option<ProcessKiller> {
         None

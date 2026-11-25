@@ -155,13 +155,14 @@ fn goal_events(k: &Kernel, goal: GoalId) -> Vec<Event> {
         .collect()
 }
 
-/// Event types in order. Deadline timers (M4) are left out: each invocation
-/// and action sets one, and their own tests are in `m4_exit_criteria.rs`.
+/// Event types in order. Left out: deadline timers (M4: each invocation and
+/// action sets one) and the pack loaded at start (M5); their own tests are in
+/// `m4_exit_criteria.rs` and `m5_exit_criteria.rs`.
 fn types(events: &[Event]) -> Vec<&str> {
     events
         .iter()
         .map(|e| e.event_type.as_str())
-        .filter(|t| *t != "timer.set")
+        .filter(|t| *t != "timer.set" && *t != "pack.loaded")
         .collect()
 }
 
@@ -533,6 +534,8 @@ fn the_kill_switch_stops_execution_immediately() {
         &data,
         HumanRequest::SubmitGoal {
             description: "goal-slow".into(),
+            project: None,
+            simulate: false,
         },
     )
     .unwrap());

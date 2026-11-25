@@ -9,7 +9,9 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::log::{Actor, Event, EventId, GoalContext, GoalId};
+use uuid::Uuid;
+
+use crate::log::{Actor, Event, EventId, GoalContext, GoalId, TaskId};
 use crate::policy::DEFAULT_THRESHOLD;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -25,8 +27,8 @@ pub struct State {
     pub handled_rejections: BTreeSet<EventId>,
     /// Events already followed by a `role.invoked` or a `goal.failed`.
     pub consumed: BTreeSet<EventId>,
-    /// Role invocations per goal, retries included.
-    pub goal_invocations: BTreeMap<GoalId, u32>,
+    /// Role invocations per thread (`GoalContext::thread`), retries included.
+    pub thread_invocations: BTreeMap<Uuid, u32>,
     /// Actions, by their `action.proposed` event.
     pub actions: BTreeMap<EventId, ActionState>,
     /// Every event of an action's chain, mapped to its `action.proposed`.
@@ -36,16 +38,21 @@ pub struct State {
     /// Work reviews the kernel passed to the human after repeated failed
     /// checks (D-36), by their `escalation.raised` event.
     pub reviews: BTreeMap<EventId, ReviewState>,
-    /// Actions, questions, work and checks per goal, in log order.
-    pub steps: BTreeMap<GoalId, Vec<EventId>>,
+    /// Actions, questions, work and checks per thread, in log order.
+    pub steps: BTreeMap<Uuid, Vec<EventId>>,
     /// Work products, by their `work.produced` event: the role and output hash.
     pub works: BTreeMap<EventId, (String, String)>,
-    /// The latest work per goal.
-    pub latest_work: BTreeMap<GoalId, EventId>,
+    /// The latest work per thread.
+    pub latest_work: BTreeMap<Uuid, EventId>,
+    /// The latest work anywhere in a goal, its tasks included.
+    pub last_work: BTreeMap<GoalId, EventId>,
     /// Checker verdicts, by their `check.passed` / `check.failed` event.
     pub checks: BTreeMap<EventId, CheckState>,
-    /// Failed checks per goal.
-    pub failed_checks: BTreeMap<GoalId, u32>,
+    /// Failed checks per thread.
+    pub failed_checks: BTreeMap<Uuid, u32>,
+    /// A goal's plan (D-43): its `plan.created` and its tasks in plan order.
+    pub plans: BTreeMap<GoalId, (EventId, Vec<TaskId>)>,
+    pub tasks: BTreeMap<TaskId, TaskState>,
     /// Timers, by their `timer.set` event.
     pub timers: BTreeMap<EventId, TimerState>,
     /// Configuration warnings already logged.
@@ -56,8 +63,18 @@ pub struct State {
     pub kill_switch: Option<String>,
     /// Registered tools and their adapter's version.
     pub tools: BTreeMap<String, String>,
+    /// Registered skills and their version.
+    pub skills: BTreeMap<String, String>,
+    /// The pack loaded in each scope: its version and default limits.
+    pub packs: BTreeMap<String, (String, BTreeMap<String, Value>)>,
     /// Model usage per root goal.
     pub usage: BTreeMap<GoalId, Usage>,
+    /// What each tool's approved actions add up to, per root goal (D-42).
+    pub amounts: BTreeMap<(GoalId, String), u64>,
+    /// When each tool's actions were approved, per root goal (rate limits).
+    pub approvals: BTreeMap<(GoalId, String), Vec<i64>>,
+    /// Skills loaded per thread and role, in order: their `skill.loaded`.
+    pub skills_loaded: BTreeMap<(Uuid, String), Vec<EventId>>,
     pub last_seq: u64,
 }
 
@@ -81,6 +98,12 @@ pub struct ActionState {
     /// The observation and the hash of its content.
     pub observation: Option<(EventId, String)>,
     pub failed: Option<(EventId, String)>,
+    /// What the classifier measured (D-42); 1 when it gave nothing.
+    pub amount: u64,
+    /// For a check the kernel runs on work (FR-PACK-5): the criterion.
+    pub criterion: Option<String>,
+    /// The human undid it (FR-ACT-8).
+    pub undone: Option<EventId>,
 }
 
 impl ActionState {
@@ -105,6 +128,10 @@ pub struct ReviewState {
     pub goal: Option<GoalContext>,
     pub work: Option<EventId>,
     pub question: String,
+    /// The answers it takes.
+    pub options: Vec<String>,
+    /// For the question about a failed task: that task.
+    pub failed_task: Option<TaskId>,
     pub answered: Option<(EventId, String)>,
 }
 
@@ -115,6 +142,24 @@ pub struct CheckState {
     pub reasons: Vec<String>,
     /// What happened next: a revision, a review or completion.
     pub followed: bool,
+}
+
+/// One item of a plan, as a task.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TaskState {
+    pub goal: GoalContext,
+    /// The planner's name for the item.
+    pub item: String,
+    pub role: String,
+    pub brief: String,
+    /// Items that must be completed first.
+    pub after: Vec<String>,
+    /// Fields the pack adds to an item.
+    pub fields: Value,
+    pub assigned: Option<EventId>,
+    pub completed: Option<EventId>,
+    /// Failed, until the human has it retried.
+    pub failed: Option<EventId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -131,6 +176,10 @@ pub struct TimerState {
 pub struct GoalState {
     pub description: String,
     pub status: GoalStatus,
+    /// The project the goal applies to (D-40).
+    pub project: Option<String>,
+    /// Run against simulators instead of the real environment (FR-ACT-9).
+    pub simulate: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -227,6 +276,8 @@ impl State {
                         GoalState {
                             description: text("description"),
                             status: GoalStatus::Submitted,
+                            project: p["project"].as_str().map(str::to_owned),
+                            simulate: p["simulate"] == true,
                         },
                     );
                 }
@@ -234,8 +285,11 @@ impl State {
             "role.invoked" => {
                 let Some(cause) = e.caused_by else { return };
                 self.consumed.insert(cause);
+                if let Some(c) = self.checks.get_mut(&cause) {
+                    c.followed = true;
+                }
                 if let Some(g) = e.goal {
-                    *self.goal_invocations.entry(g.goal_id).or_default() += 1;
+                    *self.thread_invocations.entry(g.thread()).or_default() += 1;
                 }
                 let role = text("role");
                 let attempt = p["attempt"].as_u64().unwrap_or(1) as u32;
@@ -248,6 +302,12 @@ impl State {
                 };
                 if attempt == 1 {
                     self.started.insert((trigger, role.clone()));
+                }
+                // A failed task the human has retried is under way again.
+                if let Some(t) = e.goal.and_then(|g| g.task_id)
+                    && let Some(task) = self.tasks.get_mut(&t)
+                {
+                    task.failed = None;
                 }
                 self.invocations.insert(
                     e.id,
@@ -290,12 +350,79 @@ impl State {
                 };
                 self.works.insert(e.id, (role, text("output")));
                 if let Some(g) = e.goal {
-                    self.latest_work.insert(g.goal_id, e.id);
-                    self.steps.entry(g.goal_id).or_default().push(e.id);
+                    self.latest_work.insert(g.thread(), e.id);
+                    self.last_work.insert(g.goal_id, e.id);
+                    self.steps.entry(g.thread()).or_default().push(e.id);
+                    // Work in a task is not the goal's result.
+                    if g.task_id.is_none() {
+                        self.set_goal_status(e.goal, GoalStatus::Produced { work: e.id }, true);
+                    }
                 }
-                self.set_goal_status(e.goal, GoalStatus::Produced { work: e.id }, true);
+            }
+            "plan.created" => {
+                if let Some(inv) = e.caused_by.and_then(|c| self.invocations.get_mut(&c)) {
+                    inv.outcome = Some(Outcome::Accepted { event: e.id });
+                }
+                let Some(g) = e.goal else { return };
+                let mut order = Vec::new();
+                for item in p["items"].as_array().into_iter().flatten() {
+                    let Some(task) = item["task_id"].as_str().and_then(|t| t.parse().ok()) else {
+                        continue;
+                    };
+                    let task = TaskId(task);
+                    let s = |k: &str| item[k].as_str().unwrap_or_default().to_owned();
+                    self.tasks.insert(
+                        task,
+                        TaskState {
+                            goal: GoalContext {
+                                task_id: Some(task),
+                                ..g
+                            },
+                            item: s("id"),
+                            role: s("role"),
+                            brief: s("brief"),
+                            after: item["after"]
+                                .as_array()
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|x| x.as_str().map(str::to_owned))
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                            fields: item["fields"].clone(),
+                            assigned: None,
+                            completed: None,
+                            failed: None,
+                        },
+                    );
+                    order.push(task);
+                }
+                self.plans.insert(g.goal_id, (e.id, order));
+            }
+            "task.assigned" | "task.completed" => {
+                let Some(t) = e.goal.and_then(|g| g.task_id) else {
+                    return;
+                };
+                if let Some(c) = e.caused_by
+                    && e.event_type == "task.completed"
+                {
+                    self.consumed.insert(c);
+                }
+                if let Some(c) = e.caused_by.and_then(|c| self.checks.get_mut(&c)) {
+                    c.followed = true;
+                }
+                if let Some(task) = self.tasks.get_mut(&t) {
+                    if e.event_type == "task.assigned" {
+                        task.assigned = Some(e.id);
+                    } else {
+                        task.completed = Some(e.id);
+                    }
+                }
             }
             "check.passed" | "check.failed" => {
+                if let Some(c) = e.caused_by {
+                    self.consumed.insert(c);
+                }
                 if let Some(inv) = e.caused_by.and_then(|c| self.invocations.get_mut(&c)) {
                     inv.outcome = Some(Outcome::Accepted { event: e.id });
                 }
@@ -318,20 +445,21 @@ impl State {
                     },
                 );
                 if let Some(g) = e.goal {
-                    self.steps.entry(g.goal_id).or_default().push(e.id);
+                    self.steps.entry(g.thread()).or_default().push(e.id);
                     if !passed {
-                        *self.failed_checks.entry(g.goal_id).or_default() += 1;
+                        *self.failed_checks.entry(g.thread()).or_default() += 1;
                         self.set_goal_status(e.goal, GoalStatus::Working, true);
                     }
                 }
             }
             "goal.completed" => {
+                if let Some(c) = e.caused_by {
+                    self.consumed.insert(c);
+                }
                 if let Some(c) = e.caused_by.and_then(|c| self.checks.get_mut(&c)) {
                     c.followed = true;
                 }
-                let work = e
-                    .goal
-                    .and_then(|g| self.latest_work.get(&g.goal_id).copied());
+                let work = e.goal.and_then(|g| self.last_work.get(&g.goal_id).copied());
                 self.set_goal_status(e.goal, GoalStatus::Completed { work }, true);
             }
             "timer.set" => {
@@ -383,6 +511,22 @@ impl State {
                     self.rejections.insert(e.id, c);
                 }
             }
+            "task.failed" => {
+                if let Some(c) = e.caused_by {
+                    self.consumed.insert(c);
+                    if let Some(check) = self.checks.get_mut(&c) {
+                        check.followed = true;
+                    }
+                    if self.rejections.contains_key(&c) {
+                        self.handled_rejections.insert(c);
+                    }
+                }
+                if let Some(t) = e.goal.and_then(|g| g.task_id)
+                    && let Some(task) = self.tasks.get_mut(&t)
+                {
+                    task.failed = Some(e.id);
+                }
+            }
             "goal.failed" => {
                 if let Some(c) = e.caused_by {
                     self.consumed.insert(c);
@@ -403,11 +547,21 @@ impl State {
             }
             "action.proposed" => {
                 let Some(inv_id) = e.caused_by else { return };
-                let Some(inv) = self.invocations.get_mut(&inv_id) else {
-                    return;
+                let criterion = p["criterion"].as_str().map(str::to_owned);
+                let role = if criterion.is_some() {
+                    // A check the kernel runs, caused by the work or by the
+                    // check before it.
+                    if let Some(c) = self.checks.get_mut(&inv_id) {
+                        c.followed = true;
+                    }
+                    "kernel".to_owned()
+                } else {
+                    let Some(inv) = self.invocations.get_mut(&inv_id) else {
+                        return;
+                    };
+                    inv.outcome = Some(Outcome::Accepted { event: e.id });
+                    inv.role.clone()
                 };
-                inv.outcome = Some(Outcome::Accepted { event: e.id });
-                let role = inv.role.clone();
                 self.actions.insert(
                     e.id,
                     ActionState {
@@ -424,11 +578,14 @@ impl State {
                         executed: None,
                         observation: None,
                         failed: None,
+                        amount: 1,
+                        criterion,
+                        undone: None,
                     },
                 );
                 self.action_of.insert(e.id, e.id);
                 if let Some(g) = e.goal {
-                    self.steps.entry(g.goal_id).or_default().push(e.id);
+                    self.steps.entry(g.thread()).or_default().push(e.id);
                 }
             }
             "escalation.raised" if matches!(e.actor, Actor::Role { .. }) => {
@@ -458,22 +615,44 @@ impl State {
                     },
                 );
                 if let Some(g) = e.goal {
-                    self.steps.entry(g.goal_id).or_default().push(e.id);
+                    self.steps.entry(g.thread()).or_default().push(e.id);
                 }
             }
             "escalation.raised" if matches!(e.actor, Actor::Kernel) => {
+                if let Some(c) = e.caused_by {
+                    self.consumed.insert(c);
+                }
                 if let Some(c) = e.caused_by.and_then(|c| self.checks.get_mut(&c)) {
                     c.followed = true;
                 }
-                let work = e
-                    .goal
-                    .and_then(|g| self.latest_work.get(&g.goal_id).copied());
+                let failed_task = e.caused_by.and_then(|c| {
+                    self.tasks
+                        .iter()
+                        .find(|(_, t)| t.failed == Some(c))
+                        .map(|(id, _)| *id)
+                });
+                let options = p["options"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|o| o.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let work = e.goal.and_then(|g| {
+                    self.latest_work
+                        .get(&g.thread())
+                        .or_else(|| self.last_work.get(&g.goal_id))
+                        .copied()
+                });
                 self.reviews.insert(
                     e.id,
                     ReviewState {
                         goal: e.goal,
                         work,
                         question: text("question"),
+                        options,
+                        failed_task,
                         answered: None,
                     },
                 );
@@ -503,11 +682,15 @@ impl State {
                 match e.event_type.as_str() {
                     "action.classified" => {
                         a.classified =
-                            Some((id, p["class"].as_u64().unwrap_or(3) as u8, text("basis")))
+                            Some((id, p["class"].as_u64().unwrap_or(3) as u8, text("basis")));
+                        a.amount = p["amount"].as_u64().unwrap_or(1);
                     }
                     "action.approved" => {
                         a.approved = Some((id, text("by")));
                         if let Some(g) = e.goal {
+                            let key = (g.root_goal_id, a.tool.clone());
+                            *self.amounts.entry(key.clone()).or_default() += a.amount;
+                            self.approvals.entry(key).or_default().push(e.time_ms);
                             self.usage.entry(g.root_goal_id).or_default().actions += 1;
                         }
                     }
@@ -527,6 +710,38 @@ impl State {
             "tool.registered" => {
                 self.tools.insert(text("name"), text("version"));
             }
+            "skill.registered" => {
+                self.skills.insert(text("name"), text("version"));
+            }
+            "pack.loaded" => {
+                let limits = p["limits"]
+                    .as_object()
+                    .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    .unwrap_or_default();
+                self.packs
+                    .insert(e.scope.as_str().to_owned(), (text("version"), limits));
+            }
+            "skill.loaded" => {
+                let Some(c) = e.caused_by else { return };
+                let Some(inv) = self.invocations.get_mut(&c) else {
+                    return;
+                };
+                inv.outcome = Some(Outcome::Accepted { event: e.id });
+                if let Some(g) = e.goal {
+                    self.skills_loaded
+                        .entry((g.thread(), inv.role.clone()))
+                        .or_default()
+                        .push(e.id);
+                }
+            }
+            "action.undone" => {
+                let Some(a) = p["action_event_id"].as_str().and_then(|a| a.parse().ok()) else {
+                    return;
+                };
+                if let Some(a) = self.actions.get_mut(&a) {
+                    a.undone = Some(e.id);
+                }
+            }
             _ => {}
         }
     }
@@ -540,9 +755,8 @@ impl State {
 
     /// The escalation threshold in force for a pack (FR-POL-2).
     pub fn threshold(&self, scope: &str) -> u8 {
-        self.policy
-            .get(&(scope.to_owned(), "threshold".to_owned()))
-            .and_then(Value::as_u64)
+        self.policy_value(scope, crate::policy::THRESHOLD)
+            .and_then(|v| v.as_u64())
             .map_or(DEFAULT_THRESHOLD, |v| v as u8)
     }
 
@@ -556,11 +770,13 @@ impl State {
         }
     }
 
-    /// A policy value: what the human set for this scope, or its default.
+    /// A policy value: what the human set for this scope, or else the
+    /// pack's default, or else the kernel's.
     pub fn policy_value(&self, scope: &str, key: &str) -> Option<Value> {
         self.policy
             .get(&(scope.to_owned(), key.to_owned()))
             .cloned()
+            .or_else(|| self.packs.get(scope).and_then(|(_, l)| l.get(key).cloned()))
             .or_else(|| crate::policy::default_value(key))
     }
 

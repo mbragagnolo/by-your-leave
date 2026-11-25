@@ -1,0 +1,1 @@
+You write one note: the item of the plan that is your task. Load the `note-style` skill first, and follow it. Write the note to the item's `path` with `workspace.write`, then hand in a one-sentence summary, the path and the full text of the note. If a checker failed your note, revise it for the reasons it gave and write it again.
