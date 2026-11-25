@@ -1,4 +1,5 @@
-//! The kernel: hook registry, dispatcher, role runtime host and model gateway.
+//! The kernel: hook registry, dispatcher, role runtime host, model gateway,
+//! action gateway and the human channel's operations.
 //!
 //! Everything the kernel does is decided from the log. Each hook has a test,
 //! "has this event already been handled?", answered from the projection. So
@@ -10,6 +11,12 @@
 //! The dispatcher runs a hook only when a matching event has been appended. When
 //! the queue is empty it blocks on its command channel, so an idle kernel does
 //! nothing at all (FR-DSP-1, NFR-COST-1).
+//!
+//! An action goes: `action.proposed` (by a role) -> `action.classified` ->
+//! `action.approved` | `action.escalated` | `action.rejected`; an escalation
+//! -> `escalation.answered` (by the human) -> approved or rejected; approved ->
+//! `action.executed` -> `observation.recorded` (untrusted), or
+//! `action.failed`. The outcome wakes the proposing role again.
 
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -18,15 +25,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
+use std::time::Instant;
 
 use crate::config::{Config, RoleConfig};
-use crate::gateway;
-use crate::log::{Actor, Event, EventId, EventLog, GoalId, LogError, NewEvent, Scope};
+use crate::gateway::{self, KillSwitch};
+use crate::human;
+use crate::log::{Actor, Event, EventId, EventLog, GoalId, LogError, LogReader, NewEvent, Scope};
+use crate::policy::{self, ActionFacts, Decision};
+use crate::protocol::human::{
+    EscalationView, GoalView, HumanRequest, HumanResponse, PolicyView, StatusView,
+};
+use crate::protocol::proposal::Proposal;
+use crate::protocol::tool::{ToolCall, ToolReply};
 use crate::protocol::{
-    AdapterCall, AdapterReply, AgentToKernel, Context, KernelToAgent, ModelRequest, RoleSpec,
+    ActionOutcome, AdapterCall, AdapterReply, AgentToKernel, Context, KernelToAgent, ModelRequest,
+    PROTOCOL_VERSION, RoleSpec, Step, ToolSpec,
 };
 use crate::sandbox::{self, Sandbox};
 use crate::state::{GoalStatus, State};
+use crate::tools::Registry;
 
 #[derive(Debug, thiserror::Error)]
 pub enum KernelError {
@@ -40,6 +57,8 @@ pub enum KernelError {
     SandboxLeak(Vec<String>),
     #[error("another kernel is already running on {0}")]
     Locked(PathBuf),
+    #[error("human channel: {0}")]
+    Channel(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
@@ -121,13 +140,15 @@ impl Metrics {
     }
 }
 
-/// Commands from outside the kernel. The upward interface (M7) and the
-/// console (M3) will send these.
+/// Commands to the dispatcher, from the human channel or from code in the
+/// same process.
 pub enum Command {
-    Submit {
-        description: String,
-        reply: Sender<Result<GoalId, String>>,
+    Human {
+        request: HumanRequest,
+        reply: Sender<HumanResponse>,
     },
+    /// Return from `serve`.
+    Shutdown,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -138,26 +159,49 @@ enum Hook {
     RunInvocation,
     /// Retry or give up after a rejected proposal (on `role.output_rejected`).
     Retry,
+    /// Classify a proposed action (on `action.proposed`).
+    Classify,
+    /// Ask the policy engine (on `action.classified`).
+    Decide,
+    /// Run an approved action through its tool (on `action.approved`).
+    Execute,
+    /// Record what the tool returned as an untrusted observation (on `action.executed`).
+    Observe,
+    /// Turn the human's answer into approval or rejection (on `escalation.answered`).
+    Answer,
+    /// Wake the role whose action or question was resolved.
+    Continue,
 }
 
 pub struct Kernel {
+    // Declared first, so it is dropped first: stop taking requests before
+    // anything else goes.
+    _channel: Option<human::Server>,
     log: EventLog,
     config: Config,
     scope: Scope,
     state: State,
+    registry: Registry,
     hooks: Vec<(String, Hook)>,
     queue: VecDeque<(EventId, usize)>,
     sandbox: Sandbox,
     options: KernelOptions,
     metrics: Metrics,
+    kill: Arc<KillSwitch>,
+    commands_tx: Sender<Command>,
+    commands_rx: Receiver<Command>,
+    /// Event streams to front ends. Shared with the channel, which adds to
+    /// it without waiting for the dispatcher.
+    subscribers: Subscribers,
     appended: std::collections::HashMap<String, u32>,
     _lock: File,
 }
 
 impl Kernel {
     /// Open the kernel on `data_dir`: lock it, open the log, prepare and
-    /// verify the agent sandbox, rebuild state by replay, and queue every
-    /// event whose handling was not finished.
+    /// verify the agent sandbox, load the tool registry, open the human
+    /// channel, rebuild state by replay, and queue every event whose handling
+    /// was not finished.
     pub fn open(
         data_dir: &Path,
         config: Config,
@@ -180,34 +224,110 @@ impl Kernel {
             return Err(KernelError::SandboxLeak(open));
         }
 
+        let registry = Registry::load(&config.tool_dirs, &options.adapter_dir)
+            .map_err(|e| KernelError::Config(format!("tools: {e}")))?;
+        for role in &config.roles {
+            for t in &role.tools {
+                if registry.get(t).is_none() {
+                    return Err(KernelError::Config(format!(
+                        "config: role `{}` is granted tool `{t}`, which is not registered",
+                        role.name
+                    )));
+                }
+            }
+        }
+
         let mut hooks: Vec<(String, Hook)> = Vec::new();
         for role in &config.roles {
             for t in &role.subscribes {
                 hooks.push((t.clone(), Hook::Role(role.name.clone())));
             }
         }
-        hooks.push(("role.invoked".into(), Hook::RunInvocation));
-        hooks.push(("role.output_rejected".into(), Hook::Retry));
+        for (t, h) in [
+            ("role.invoked", Hook::RunInvocation),
+            ("role.output_rejected", Hook::Retry),
+            ("action.proposed", Hook::Classify),
+            ("action.classified", Hook::Decide),
+            ("action.approved", Hook::Execute),
+            ("action.executed", Hook::Observe),
+            ("escalation.answered", Hook::Answer),
+            ("observation.recorded", Hook::Continue),
+            ("action.failed", Hook::Continue),
+            ("action.rejected", Hook::Continue),
+            ("escalation.answered", Hook::Continue),
+        ] {
+            hooks.push((t.into(), h));
+        }
 
         let events = log.read_all()?;
         let state = State::replay(&events);
+        let kill = Arc::new(KillSwitch::default());
+        if let Some(reason) = &state.kill_switch {
+            kill.engage(reason);
+        }
+        let (commands_tx, commands_rx) = std::sync::mpsc::channel();
+        let subscribers = Subscribers::default();
+        let channel = human::Server::start(
+            &human::pipe_name(data_dir).map_err(KernelError::Channel)?,
+            channel_handler(
+                commands_tx.clone(),
+                kill.clone(),
+                subscribers.clone(),
+                log_path.clone(),
+            ),
+        )
+        .map_err(KernelError::Channel)?;
+
         let mut kernel = Kernel {
+            _channel: Some(channel),
             scope: config.scope(),
             log,
             config,
             state,
+            registry,
             hooks,
             queue: VecDeque::new(),
             sandbox,
             options,
             metrics: Metrics::default(),
+            kill,
+            commands_tx,
+            commands_rx,
+            subscribers,
             appended: Default::default(),
             _lock: lock,
         };
+        kernel.register_tools()?;
         for e in &events {
             kernel.enqueue(e);
         }
         Ok(kernel)
+    }
+
+    /// Log each registered tool once per adapter version.
+    fn register_tools(&mut self) -> Result<(), KernelError> {
+        let tools: Vec<(String, String)> = self
+            .registry
+            .tools
+            .values()
+            .map(|t| {
+                (
+                    t.name.clone(),
+                    self.registry.adapters[&t.adapter].version.clone(),
+                )
+            })
+            .collect();
+        for (name, version) in tools {
+            if self.state.tools.get(&name) != Some(&version) {
+                self.append(NewEvent::new(
+                    "tool.registered",
+                    Scope::Kernel,
+                    Actor::Kernel,
+                    json!({ "name": name, "version": version }),
+                ))?;
+            }
+        }
+        Ok(())
     }
 
     pub fn state(&self) -> &State {
@@ -224,6 +344,11 @@ impl Kernel {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// A sender for commands to this kernel, for code in the same process.
+    pub fn commands(&self) -> Sender<Command> {
+        self.commands_tx.clone()
     }
 
     /// Append a goal from the goal-setter.
@@ -255,25 +380,35 @@ impl Kernel {
                 Hook::Role(name) => self.start_role(&name, &event)?,
                 Hook::RunInvocation => self.run_invocation(&event)?,
                 Hook::Retry => self.retry(&event)?,
+                Hook::Classify => self.classify(&event)?,
+                Hook::Decide => self.decide(&event)?,
+                Hook::Execute => self.execute(&event)?,
+                Hook::Observe => self.observe(&event)?,
+                Hook::Answer => self.apply_answer(&event)?,
+                Hook::Continue => self.continue_role(&event)?,
             }
         }
         Ok(())
     }
 
-    /// Process work, then block until a command arrives. Returns when every
-    /// sender has been dropped. Nothing here wakes on a timer.
-    pub fn serve(&mut self, commands: Receiver<Command>) -> Result<(), KernelError> {
+    /// Process work, then block until a command arrives. After each round of
+    /// work, `stop` decides whether to return. Nothing here wakes on a timer.
+    pub fn serve(&mut self, mut stop: impl FnMut(&Kernel) -> bool) -> Result<(), KernelError> {
         loop {
             self.run_until_idle()?;
-            let Ok(command) = commands.recv() else {
+            if stop(self) {
+                return Ok(());
+            }
+            let Ok(command) = self.commands_rx.recv() else {
                 return Ok(());
             };
             self.metrics.wakeups.fetch_add(1, Ordering::SeqCst);
             match command {
-                Command::Submit { description, reply } => {
-                    let result = self.submit_goal(&description).map_err(|e| e.to_string());
-                    let _ = reply.send(result);
+                Command::Human { request, reply } => {
+                    let response = self.handle_human(request);
+                    let _ = reply.send(response);
                 }
+                Command::Shutdown => return Ok(()),
             }
         }
     }
@@ -289,6 +424,7 @@ impl Kernel {
         self.state.apply(&event);
         self.maybe_crash(false, &event.event_type, n);
         self.enqueue(&event);
+        self.subscribers.publish(&event);
         Ok(event)
     }
 
@@ -315,18 +451,45 @@ impl Kernel {
 
     /// Whether `hook` has already handled `event`, judged from the log alone.
     fn handled(&self, hook: &Hook, event: &Event) -> bool {
+        let s = &self.state;
+        let action = || s.action_of.get(&event.id).and_then(|a| s.actions.get(a));
         match hook {
-            Hook::Role(name) => self.state.started.contains(&(event.id, name.clone())),
-            Hook::RunInvocation => self
-                .state
+            Hook::Role(name) => s.started.contains(&(event.id, name.clone())),
+            Hook::RunInvocation => s
                 .invocations
                 .get(&event.id)
                 .is_none_or(|i| i.outcome.is_some()),
-            Hook::Retry => self.state.handled_rejections.contains(&event.id),
+            Hook::Retry => s.handled_rejections.contains(&event.id),
+            Hook::Classify => action().is_none_or(|a| a.classified.is_some()),
+            Hook::Decide => action().is_none_or(|a| {
+                a.approved.is_some() || a.rejected.is_some() || a.escalated.is_some()
+            }),
+            // While the kill switch is engaged an approved action waits; it is
+            // queued again on release.
+            Hook::Execute => {
+                self.kill.is_engaged()
+                    || action().is_none_or(|a| a.executed.is_some() || a.failed.is_some())
+            }
+            Hook::Observe => action().is_none_or(|a| a.observation.is_some()),
+            Hook::Answer => action().is_none_or(|a| a.approved.is_some() || a.rejected.is_some()),
+            Hook::Continue => {
+                s.consumed.contains(&event.id)
+                    || (event.event_type == "escalation.answered"
+                        && !event
+                            .caused_by
+                            .is_some_and(|c| s.questions.contains_key(&c)))
+            }
         }
     }
 
-    // -- handlers ----------------------------------------------------------
+    fn hook_index(&self, hook: &Hook) -> usize {
+        self.hooks
+            .iter()
+            .position(|(_, h)| h == hook)
+            .expect("kernel hook is registered")
+    }
+
+    // -- roles -------------------------------------------------------------
 
     fn start_role(&mut self, role: &str, trigger: &Event) -> Result<(), KernelError> {
         self.append(kernel_event(
@@ -374,6 +537,49 @@ impl Kernel {
         Ok(())
     }
 
+    /// Wake the role whose action or question has been resolved, unless the
+    /// goal is finished or has used up its invocations.
+    fn continue_role(&mut self, event: &Event) -> Result<(), KernelError> {
+        let s = &self.state;
+        let (role, goal) = if event.event_type == "escalation.answered" {
+            match event.caused_by.and_then(|c| s.questions.get(&c)) {
+                Some(q) => (q.role.clone(), q.goal),
+                None => return Ok(()),
+            }
+        } else {
+            match s.action_of.get(&event.id).and_then(|a| s.actions.get(a)) {
+                Some(a) => (a.role.clone(), a.goal),
+                None => return Ok(()),
+            }
+        };
+        let Some(goal) = goal else { return Ok(()) };
+        if matches!(
+            s.goals.get(&goal.goal_id).map(|g| &g.status),
+            Some(GoalStatus::Produced { .. } | GoalStatus::Failed { .. })
+        ) {
+            return Ok(());
+        }
+        let used = s.goal_invocations.get(&goal.goal_id).copied().unwrap_or(0);
+        if used >= self.config.max_invocations_per_goal {
+            let reason = format!(
+                "the goal used its {} role invocations without producing work",
+                self.config.max_invocations_per_goal
+            );
+            self.append(kernel_event(
+                event,
+                "goal.failed",
+                json!({ "reason": reason }),
+            ))?;
+        } else {
+            self.append(kernel_event(
+                event,
+                "role.invoked",
+                json!({ "role": role, "attempt": 1 }),
+            ))?;
+        }
+        Ok(())
+    }
+
     /// Run one role invocation in a fresh sandboxed agent process.
     fn run_invocation(&mut self, invoked: &Event) -> Result<(), KernelError> {
         let inv = self.state.invocations[&invoked.id].clone();
@@ -397,11 +603,23 @@ impl Kernel {
                 );
             }
         };
+        let tools = role
+            .tools
+            .iter()
+            .filter_map(|t| self.registry.get(t))
+            .map(|t| ToolSpec {
+                name: t.name.clone(),
+                description: t.description.clone(),
+                input_schema: t.input_schema.clone(),
+            })
+            .collect();
         let invoke = KernelToAgent::Invoke {
+            protocol: PROTOCOL_VERSION,
             role: RoleSpec {
                 name: role.name.clone(),
                 instructions: role.instructions.clone(),
                 output_schema: role.output_schema.clone(),
+                tools,
             },
             context,
         };
@@ -443,9 +661,49 @@ impl Kernel {
         };
         agent.finish();
 
-        match outcome.and_then(|output| validate(&role.output_schema, &output).map(|()| output)) {
-            Ok(output) => self.accept(invoked, &role, &model_version, &output),
+        let proposal = outcome.and_then(|o| Proposal::parse(&o).map_err(|e| vec![e]));
+        let actor = self.role_actor(&role, &model_version);
+        match proposal {
+            Ok(Proposal::Work(output)) => match validate(&role.output_schema, &output) {
+                Ok(()) => self.accept(invoked, actor, &output),
+                Err(reasons) => self.reject(invoked, &role.name, inv.attempt, reasons),
+            },
+            Ok(Proposal::Action { tool, arguments }) => {
+                self.append(role_event(
+                    invoked,
+                    actor,
+                    "action.proposed",
+                    json!({ "tool": tool, "arguments": arguments }),
+                ))?;
+                Ok(())
+            }
+            Ok(Proposal::Question { text, options }) => {
+                self.append(role_event(
+                    invoked,
+                    actor,
+                    "escalation.raised",
+                    json!({ "question": text, "options": options }),
+                ))?;
+                Ok(())
+            }
             Err(reasons) => self.reject(invoked, &role.name, inv.attempt, reasons),
+        }
+    }
+
+    fn role_actor(&self, role: &RoleConfig, model_version: &str) -> Actor {
+        let model = self.config.models[&role.model].settings["model"]
+            .as_str()
+            .unwrap_or(&role.model)
+            .to_owned();
+        Actor::Role {
+            name: role.name.clone(),
+            model,
+            model_version: if model_version.is_empty() {
+                "none".into()
+            } else {
+                model_version.into()
+            },
+            skills: vec![],
         }
     }
 
@@ -458,6 +716,43 @@ impl Kernel {
             .goal
             .and_then(|g| self.state.goals.get(&g.goal_id))
             .map(|g| g.description.clone());
+        let mut history = Vec::new();
+        let steps = inv
+            .goal
+            .and_then(|g| self.state.steps.get(&g.goal_id))
+            .cloned()
+            .unwrap_or_default();
+        for id in steps {
+            if let Some(a) = self.state.actions.get(&id) {
+                let outcome = if let Some((_, hash)) = &a.observation {
+                    ActionOutcome::Executed {
+                        result: self.log.get_json(hash)?.unwrap_or(Value::Null),
+                    }
+                } else if let Some((_, error)) = &a.failed {
+                    ActionOutcome::Failed {
+                        error: error.clone(),
+                    }
+                } else if let Some((_, by, reason)) = &a.rejected {
+                    ActionOutcome::Rejected {
+                        by: by.clone(),
+                        reason: reason.clone(),
+                    }
+                } else {
+                    ActionOutcome::Waiting
+                };
+                history.push(Step::Action {
+                    tool: a.tool.clone(),
+                    arguments: a.arguments.clone(),
+                    outcome,
+                });
+            } else if let Some(q) = self.state.questions.get(&id) {
+                history.push(Step::Question {
+                    text: q.text.clone(),
+                    options: q.options.clone(),
+                    answer: q.answered.as_ref().map(|(_, a)| a.clone()),
+                });
+            }
+        }
         Ok(Context {
             goal,
             trigger_type: trigger
@@ -466,6 +761,7 @@ impl Kernel {
                 .unwrap_or_default(),
             trigger_payload: trigger.map(|t| t.payload).unwrap_or(Value::Null),
             previous_rejections: self.state.previous_rejections(invocation),
+            history,
         })
     }
 
@@ -504,6 +800,7 @@ impl Kernel {
         let reply = gateway::call(
             &command,
             &AdapterCall {
+                protocol: PROTOCOL_VERSION,
                 settings: binding.settings.clone(),
                 request,
             },
@@ -556,36 +853,13 @@ impl Kernel {
         Ok((reply_from_response_doc(&response_doc), version))
     }
 
-    fn accept(
-        &mut self,
-        invoked: &Event,
-        role: &RoleConfig,
-        model_version: &str,
-        output: &Value,
-    ) -> Result<(), KernelError> {
+    fn accept(&mut self, invoked: &Event, actor: Actor, output: &Value) -> Result<(), KernelError> {
         let hash = self.log.put_json(output)?;
         let mut payload = json!({ "output": hash });
         if let Some(summary) = output["summary"].as_str().filter(|s| !s.is_empty()) {
             payload["summary"] = json!(summary);
         }
-        let model = self.config.models[&role.model].settings["model"]
-            .as_str()
-            .unwrap_or(&role.model)
-            .to_owned();
-        let actor = Actor::Role {
-            name: role.name.clone(),
-            model,
-            model_version: if model_version.is_empty() {
-                "none".into()
-            } else {
-                model_version.into()
-            },
-            skills: vec![],
-        };
-        let mut new = NewEvent::new("work.produced", invoked.scope.clone(), actor, payload)
-            .caused_by(invoked.id);
-        new.goal = invoked.goal;
-        self.append(new)?;
+        self.append(role_event(invoked, actor, "work.produced", payload))?;
         Ok(())
     }
 
@@ -602,6 +876,506 @@ impl Kernel {
             json!({ "role": role, "attempt": attempt, "reasons": reasons }),
         ))?;
         Ok(())
+    }
+
+    // -- the action gateway --------------------------------------------------
+
+    /// Assign the class (FR-ACT-2 to FR-ACT-5). It comes from the tool's
+    /// declaration and, where the declaration says so, from the adapter's
+    /// reading of the arguments. Never from the role (invariant 7).
+    fn classify(&mut self, proposed: &Event) -> Result<(), KernelError> {
+        let a = self.state.actions[&proposed.id].clone();
+        let (class, basis) = match self.registry.get(&a.tool) {
+            None => (3, format!("there is no tool `{}`", a.tool)),
+            Some(t) => {
+                let errors = argument_errors(&t.input_schema, &a.arguments);
+                match t.class {
+                    None => (
+                        3,
+                        format!(
+                            "`{}` declares no class, so it is class 3 (FR-ACT-4)",
+                            t.name
+                        ),
+                    ),
+                    Some(base) if !errors.is_empty() => (
+                        (base + 1).min(3),
+                        format!(
+                            "the arguments do not match the input schema, so one class above \
+                             the declared class {base} (FR-ACT-5)"
+                        ),
+                    ),
+                    Some(base) if !t.class_from_arguments => {
+                        (base, format!("declared class of `{}`", t.name))
+                    }
+                    Some(base) => {
+                        let adapter = self.registry.adapters[&t.adapter].clone();
+                        let reply = gateway::call_tool(
+                            &adapter.command,
+                            &ToolCall {
+                                protocol: PROTOCOL_VERSION,
+                                op: "classify".into(),
+                                tool: t.name.clone(),
+                                arguments: a.arguments.clone(),
+                                settings: self.tool_settings(&adapter.name),
+                                approved_class: None,
+                                action: None,
+                            },
+                            None,
+                        );
+                        match reply {
+                            ToolReply::Classified { class, basis } if class <= 3 => {
+                                if class >= base {
+                                    (class, basis)
+                                } else {
+                                    (
+                                        base,
+                                        format!("{basis}; raised to the declared class {base}"),
+                                    )
+                                }
+                            }
+                            ToolReply::Error { message } => (
+                                (base + 1).min(3),
+                                format!(
+                                    "the class could not be determined ({message}), so one \
+                                     class above the declared class {base} (FR-ACT-5)"
+                                ),
+                            ),
+                            other => (
+                                (base + 1).min(3),
+                                format!(
+                                    "the adapter gave no usable class ({other:?}), so one class \
+                                     above the declared class {base} (FR-ACT-5)"
+                                ),
+                            ),
+                        }
+                    }
+                }
+            }
+        };
+        self.append(kernel_event(
+            proposed,
+            "action.classified",
+            json!({ "class": class, "basis": basis }),
+        ))?;
+        Ok(())
+    }
+
+    /// Ask the policy engine (FR-ACT-6).
+    fn decide(&mut self, classified: &Event) -> Result<(), KernelError> {
+        let id = self.state.action_of[&classified.id];
+        let a = self.state.actions[&id].clone();
+        let tool = self.registry.get(&a.tool);
+        let facts = ActionFacts {
+            tool: &a.tool,
+            role: &a.role,
+            tool_known: tool.is_some(),
+            granted: self
+                .config
+                .role(&a.role)
+                .is_some_and(|r| r.tools.contains(&a.tool)),
+            argument_errors: tool
+                .map(|t| argument_errors(&t.input_schema, &a.arguments))
+                .unwrap_or_default(),
+            class: a.classified.as_ref().map_or(3, |c| c.1),
+        };
+        let (event_type, payload) =
+            match policy::decide(&facts, self.state.threshold(self.scope.as_str())) {
+                Decision::Execute => ("action.approved", json!({ "by": "policy" })),
+                Decision::Escalate(reason) => ("action.escalated", json!({ "reason": reason })),
+                Decision::Reject(reason) => (
+                    "action.rejected",
+                    json!({ "by": "policy", "reason": reason }),
+                ),
+            };
+        self.append(kernel_event(classified, event_type, payload))?;
+        Ok(())
+    }
+
+    /// Run an approved action through its tool adapter. Waits while the kill
+    /// switch is engaged.
+    fn execute(&mut self, approved: &Event) -> Result<(), KernelError> {
+        let id = self.state.action_of[&approved.id];
+        let a = self.state.actions[&id].clone();
+        let Some(adapter) = self.registry.adapter_of(&a.tool).cloned() else {
+            self.append(kernel_event(
+                approved,
+                "action.failed",
+                json!({ "error": format!("tool `{}` is no longer registered", a.tool) }),
+            ))?;
+            return Ok(());
+        };
+        let started = Instant::now();
+        let reply = gateway::call_tool(
+            &adapter.command,
+            &ToolCall {
+                protocol: PROTOCOL_VERSION,
+                op: "execute".into(),
+                tool: a.tool.clone(),
+                arguments: a.arguments.clone(),
+                settings: self.tool_settings(&adapter.name),
+                approved_class: a.classified.as_ref().map(|c| c.1),
+                action: Some(id.to_string()),
+            },
+            Some(&self.kill),
+        );
+        let duration_ms = started.elapsed().as_millis() as u64;
+        match reply {
+            ToolReply::Executed { result } => {
+                let output = self.log.put_json(&result)?;
+                self.append(kernel_event(
+                    approved,
+                    "action.executed",
+                    json!({ "duration_ms": duration_ms, "output": output }),
+                ))?;
+            }
+            ToolReply::Error { message } => {
+                if self.kill.is_engaged() {
+                    self.log_kill_switch()?;
+                }
+                self.append(kernel_event(
+                    approved,
+                    "action.failed",
+                    json!({ "error": message }),
+                ))?;
+            }
+            ToolReply::Classified { .. } => {
+                self.append(kernel_event(
+                    approved,
+                    "action.failed",
+                    json!({ "error": "the adapter answered an execute request with a class" }),
+                ))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What the tool returned enters the log as an untrusted observation, from
+    /// the tool (FR-ACT-7, invariant 10).
+    fn observe(&mut self, executed: &Event) -> Result<(), KernelError> {
+        let id = self.state.action_of[&executed.id];
+        let tool = self.state.actions[&id].tool.clone();
+        let mut new = NewEvent::new(
+            "observation.recorded",
+            executed.scope.clone(),
+            Actor::Tool { name: tool },
+            json!({ "content": executed.payload["output"] }),
+        )
+        .caused_by(executed.id);
+        new.goal = executed.goal;
+        self.append(new)?;
+        Ok(())
+    }
+
+    fn apply_answer(&mut self, answered: &Event) -> Result<(), KernelError> {
+        let (event_type, payload) = match answered.payload["answer"].as_str() {
+            Some("approve") => ("action.approved", json!({ "by": "human" })),
+            _ => (
+                "action.rejected",
+                json!({
+                    "by": "human",
+                    "reason": answered.payload["note"].as_str().unwrap_or("the human rejected it"),
+                }),
+            ),
+        };
+        self.append(kernel_event(answered, event_type, payload))?;
+        Ok(())
+    }
+
+    fn tool_settings(&self, adapter: &str) -> Value {
+        self.config
+            .tool_settings
+            .get(adapter)
+            .cloned()
+            .unwrap_or_else(|| json!({}))
+    }
+
+    // -- the human channel's operations (D-32) ------------------------------
+
+    /// One human request. Every human event is appended here, by the kernel.
+    pub fn handle_human(&mut self, request: HumanRequest) -> HumanResponse {
+        match self.human_op(request) {
+            Ok(result) => HumanResponse::Ok { result },
+            Err(message) => HumanResponse::Error { message },
+        }
+    }
+
+    fn human_op(&mut self, request: HumanRequest) -> Result<Value, String> {
+        let err = |e: KernelError| e.to_string();
+        match request {
+            HumanRequest::SubmitGoal { description } => {
+                if description.trim().is_empty() {
+                    return Err("a goal needs a description".into());
+                }
+                let goal = self.submit_goal(&description).map_err(err)?;
+                Ok(json!({ "goal": goal.to_string() }))
+            }
+            HumanRequest::Status => Ok(to_value(self.status().map_err(err)?)),
+            HumanRequest::Escalations => {
+                let views = self
+                    .state
+                    .pending_escalations()
+                    .into_iter()
+                    .map(|id| self.escalation_view(id))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(err)?;
+                Ok(to_value(views))
+            }
+            HumanRequest::Answer {
+                escalation,
+                answer,
+                note,
+            } => self.answer(&escalation, &answer, note).map_err(err),
+            HumanRequest::Policy => Ok(to_value(self.policy_view())),
+            HumanRequest::SetPolicy { key, value } => {
+                policy::check_value(&key, &value)?;
+                let old = self
+                    .state
+                    .policy
+                    .get(&(self.scope.as_str().to_owned(), key.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| json!(policy::DEFAULT_THRESHOLD));
+                if old == value {
+                    return Ok(json!({ "changed": false }));
+                }
+                self.append(NewEvent::new(
+                    "policy.changed",
+                    self.scope.clone(),
+                    Actor::Human,
+                    json!({ "key": key, "old": old, "new": value }),
+                ))
+                .map_err(err)?;
+                Ok(json!({ "changed": true }))
+            }
+            HumanRequest::EngageKillSwitch { reason } => {
+                if reason.trim().is_empty() {
+                    return Err("give a reason".into());
+                }
+                self.kill.engage(&reason);
+                self.log_kill_switch().map_err(err)?;
+                Ok(json!({ "engaged": true }))
+            }
+            HumanRequest::ReleaseKillSwitch { reason } => {
+                if reason.trim().is_empty() {
+                    return Err("give a reason".into());
+                }
+                if self.state.kill_switch.is_none() {
+                    self.kill.release();
+                    return Ok(json!({ "engaged": false }));
+                }
+                self.append(NewEvent::new(
+                    "killswitch.released",
+                    Scope::Kernel,
+                    Actor::Human,
+                    json!({ "reason": reason }),
+                ))
+                .map_err(err)?;
+                self.kill.release();
+                // Approved actions held by the switch run now.
+                let execute = self.hook_index(&Hook::Execute);
+                let held: Vec<EventId> = self
+                    .state
+                    .actions
+                    .values()
+                    .filter(|a| a.executed.is_none() && a.failed.is_none())
+                    .filter_map(|a| a.approved.as_ref().map(|(id, _)| *id))
+                    .collect();
+                for id in held {
+                    self.queue.push_back((id, execute));
+                }
+                Ok(json!({ "engaged": false }))
+            }
+            HumanRequest::GoalEvents { goal } => {
+                let goal: GoalId = goal.parse().map_err(|_| "not a goal id".to_owned())?;
+                let events = self.log.read_all().map_err(|e| e.to_string())?;
+                Ok(Value::Array(
+                    events
+                        .iter()
+                        .filter(|e| e.goal.is_some_and(|g| g.goal_id == goal))
+                        .map(event_json)
+                        .collect(),
+                ))
+            }
+            HumanRequest::Subscribe { .. } => {
+                Err("subscribe through the channel, not as a single request".into())
+            }
+        }
+    }
+
+    /// Log the kill switch as engaged, once, with the reason it was engaged for.
+    fn log_kill_switch(&mut self) -> Result<(), KernelError> {
+        if self.state.kill_switch.is_none() {
+            let reason = self
+                .kill
+                .reason()
+                .unwrap_or_else(|| "engaged by the human".into());
+            self.append(NewEvent::new(
+                "killswitch.engaged",
+                Scope::Kernel,
+                Actor::Human,
+                json!({ "reason": reason }),
+            ))?;
+        }
+        Ok(())
+    }
+
+    fn answer(
+        &mut self,
+        escalation: &str,
+        answer: &str,
+        note: Option<String>,
+    ) -> Result<Value, KernelError> {
+        let bad = |m: &str| KernelError::Config(m.to_owned());
+        let id: EventId = escalation
+            .parse()
+            .map_err(|_| bad("not an escalation id"))?;
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Err(bad("the answer is empty"));
+        }
+        let goal = if let Some(q) = self.state.questions.get(&id) {
+            if q.answered.is_some() {
+                return Err(bad("that question is already answered"));
+            }
+            q.goal
+        } else if let Some(a) = self
+            .state
+            .actions
+            .values()
+            .find(|a| a.escalated == Some(id))
+        {
+            if a.answered.is_some() || a.rejected.is_some() {
+                return Err(bad("that escalation is already answered"));
+            }
+            if answer != "approve" && answer != "reject" {
+                return Err(bad("answer an action with `approve` or `reject`"));
+            }
+            a.goal
+        } else {
+            return Err(bad("no escalation with that id is waiting"));
+        };
+        let mut payload = json!({ "answer": answer });
+        if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
+            payload["note"] = json!(n);
+        }
+        let mut new = NewEvent::new(
+            "escalation.answered",
+            self.scope.clone(),
+            Actor::Human,
+            payload,
+        )
+        .caused_by(id);
+        new.goal = goal;
+        let e = self.append(new)?;
+        Ok(json!({ "answered": e.id.to_string() }))
+    }
+
+    fn policy_view(&self) -> PolicyView {
+        PolicyView {
+            pack: self.scope.as_str().to_owned(),
+            threshold: self.state.threshold(self.scope.as_str()),
+        }
+    }
+
+    pub fn status(&self) -> Result<StatusView, KernelError> {
+        let goals = self
+            .state
+            .goals
+            .iter()
+            .map(|(id, g)| {
+                let (status, detail) = match &g.status {
+                    GoalStatus::Submitted => ("submitted", None),
+                    GoalStatus::Working => ("working", None),
+                    GoalStatus::Produced { work } => ("produced", Some(work.to_string())),
+                    GoalStatus::Failed { reason } => ("failed", Some(reason.clone())),
+                };
+                GoalView {
+                    id: id.to_string(),
+                    description: g.description.clone(),
+                    status: status.into(),
+                    detail,
+                }
+            })
+            .collect();
+        let escalations = self
+            .state
+            .pending_escalations()
+            .into_iter()
+            .map(|id| self.escalation_view(id))
+            .collect::<Result<_, _>>()?;
+        Ok(StatusView {
+            goals,
+            escalations,
+            policy: self.policy_view(),
+            kill_switch: self.state.kill_switch.clone(),
+        })
+    }
+
+    /// An escalation with what it rests on: the proposed action, its class
+    /// and basis, and the raw events from the goal to it (FR-HUM-1).
+    pub fn escalation_view(&self, id: EventId) -> Result<EscalationView, KernelError> {
+        let mut events = Vec::new();
+        let mut cursor = Some(id);
+        while let Some(c) = cursor {
+            let Some(e) = self.log.get(c)? else { break };
+            cursor = e.caused_by;
+            if e.event_type == "role.invoked"
+                && let Some(inv) = self.state.invocations.get(&e.id)
+            {
+                for call in &inv.model_calls {
+                    if let Some(m) = self.log.get(call.event)? {
+                        events.push(m);
+                    }
+                }
+            }
+            events.push(e);
+        }
+        events.sort_by_key(|e| e.seq);
+        let events: Vec<Value> = events.iter().map(event_json).collect();
+
+        if let Some(q) = self.state.questions.get(&id) {
+            return Ok(EscalationView {
+                id: id.to_string(),
+                kind: "question".into(),
+                goal: q.goal.map(|g| g.goal_id.to_string()),
+                role: q.role.clone(),
+                question: q.text.clone(),
+                options: q.options.clone(),
+                tool: None,
+                arguments: None,
+                class: None,
+                basis: None,
+                events,
+            });
+        }
+        let a = self
+            .state
+            .actions
+            .values()
+            .find(|a| a.escalated == Some(id))
+            .ok_or_else(|| KernelError::Config("no such escalation".into()))?;
+        let (class, basis) = a
+            .classified
+            .as_ref()
+            .map(|(_, c, b)| (Some(*c), Some(b.clone())))
+            .unwrap_or((None, None));
+        Ok(EscalationView {
+            id: id.to_string(),
+            kind: "action".into(),
+            goal: a.goal.map(|g| g.goal_id.to_string()),
+            role: a.role.clone(),
+            question: format!(
+                "Role `{}` asks to use `{}` (class {}). Approve?",
+                a.role,
+                a.tool,
+                class.unwrap_or(3)
+            ),
+            options: vec!["approve".into(), "reject".into()],
+            tool: Some(a.tool.clone()),
+            arguments: Some(a.arguments.clone()),
+            class,
+            basis,
+            events,
+        })
     }
 
     /// The goal's status and, if produced, the work output.
@@ -626,11 +1400,118 @@ impl Kernel {
     }
 }
 
+/// Live event streams, one sender per subscribed front end.
+#[derive(Clone, Default)]
+struct Subscribers(Arc<std::sync::Mutex<Vec<Sender<Event>>>>);
+
+impl Subscribers {
+    fn add(&self) -> Receiver<Event> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.0.lock().unwrap().push(tx);
+        rx
+    }
+
+    fn publish(&self, event: &Event) {
+        let mut subs = self.0.lock().unwrap();
+        if !subs.is_empty() {
+            subs.retain(|s| s.send(event.clone()).is_ok());
+        }
+    }
+}
+
+/// How the human channel's threads reach the kernel. Two requests do not wait
+/// for the dispatcher, which may be busy with a long model call or tool run:
+/// the kill switch is engaged right here, so it takes effect at once
+/// (FR-POL-7), and an event stream reads the log through its own read-only
+/// connection.
+fn channel_handler(
+    commands: Sender<Command>,
+    kill: Arc<KillSwitch>,
+    subscribers: Subscribers,
+    log_path: PathBuf,
+) -> Arc<human::Handler> {
+    let commands = std::sync::Mutex::new(commands);
+    Arc::new(
+        move |request: HumanRequest, send: &mut dyn FnMut(&HumanResponse) -> bool| {
+            let tx = commands.lock().unwrap().clone();
+            if let HumanRequest::EngageKillSwitch { reason } = &request
+                && !reason.trim().is_empty()
+            {
+                kill.engage(reason);
+            }
+            let stopped = || HumanResponse::Error {
+                message: "the kernel has stopped".into(),
+            };
+            match request {
+                HumanRequest::Subscribe { after_seq } => {
+                    // Listen first, then read what is already there, so no
+                    // event falls in between; skip what was read twice.
+                    let live = subscribers.add();
+                    let backlog = match LogReader::open(&log_path)
+                        .and_then(|r| r.read_after(after_seq, usize::MAX))
+                    {
+                        Ok(b) => b,
+                        Err(e) => {
+                            send(&HumanResponse::Error {
+                                message: e.to_string(),
+                            });
+                            return;
+                        }
+                    };
+                    let mut last = after_seq;
+                    for e in &backlog {
+                        last = e.seq;
+                        if !send(&HumanResponse::Event {
+                            event: event_json(e),
+                        }) {
+                            return;
+                        }
+                    }
+                    for e in live {
+                        if e.seq > last
+                            && !send(&HumanResponse::Event {
+                                event: event_json(&e),
+                            })
+                        {
+                            return;
+                        }
+                    }
+                }
+                request => {
+                    let (reply, response) = std::sync::mpsc::channel();
+                    let r = if tx.send(Command::Human { request, reply }).is_ok() {
+                        response.recv().unwrap_or_else(|_| stopped())
+                    } else {
+                        stopped()
+                    };
+                    send(&r);
+                }
+            }
+        },
+    )
+}
+
+fn to_value(v: impl serde::Serialize) -> Value {
+    serde_json::to_value(v).expect("serialize view")
+}
+
+fn event_json(e: &Event) -> Value {
+    serde_json::to_value(e).expect("serialize event")
+}
+
 /// An authoritative kernel event caused by `cause`, in the same goal and pack.
 fn kernel_event(cause: &Event, event_type: &str, payload: Value) -> NewEvent {
     let mut new =
         NewEvent::new(event_type, cause.scope.clone(), Actor::Kernel, payload).caused_by(cause.id);
     new.goal = cause.goal;
+    new
+}
+
+/// A role's accepted proposal, caused by its invocation.
+fn role_event(invoked: &Event, actor: Actor, event_type: &str, payload: Value) -> NewEvent {
+    let mut new =
+        NewEvent::new(event_type, invoked.scope.clone(), actor, payload).caused_by(invoked.id);
+    new.goal = invoked.goal;
     new
 }
 
@@ -648,18 +1529,25 @@ fn reply_from_response_doc(doc: &Value) -> KernelToAgent {
 
 /// Validate a proposal against the role's output schema (FR-ROLE-4).
 fn validate(schema: &Value, output: &Value) -> Result<(), Vec<String>> {
-    let validator = jsonschema::options()
-        .with_draft(jsonschema::Draft::Draft202012)
-        .build(schema)
-        .map_err(|e| vec![format!("output schema is invalid: {e}")])?;
-    let errors: Vec<String> = validator
-        .iter_errors(output)
-        .map(|e| format!("{}: {e}", e.instance_path()))
-        .collect();
+    let errors = argument_errors(schema, output);
     if errors.is_empty() {
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+/// Every way `value` fails `schema`.
+fn argument_errors(schema: &Value, value: &Value) -> Vec<String> {
+    match jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(schema)
+    {
+        Ok(v) => v
+            .iter_errors(value)
+            .map(|e| format!("{}: {e}", e.instance_path()))
+            .collect(),
+        Err(e) => vec![format!("the schema is invalid: {e}")],
     }
 }
 

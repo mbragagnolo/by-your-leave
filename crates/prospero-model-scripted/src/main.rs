@@ -11,7 +11,9 @@
 //! The first rule whose `when_contains` occurs in the request (system prompt
 //! and messages) wins; a rule without `when_contains` always matches.
 
-use prospero_protocol::{AdapterCall, AdapterError, AdapterReply, Exchange, ModelResponse};
+use prospero_protocol::{
+    AdapterCall, AdapterError, AdapterReply, Exchange, ModelResponse, check_protocol,
+};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
@@ -19,7 +21,10 @@ fn main() {
     let mut line = String::new();
     let _ = io::stdin().lock().read_line(&mut line);
     let reply = match serde_json::from_str::<AdapterCall>(&line) {
-        Ok(call) => answer(&call),
+        Ok(call) => match check_protocol(call.protocol) {
+            Ok(()) => answer(&call),
+            Err(e) => error("protocol", e, None),
+        },
         Err(e) => error("settings", format!("bad call: {e}"), None),
     };
     let mut out = io::stdout().lock();

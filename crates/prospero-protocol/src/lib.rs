@@ -1,15 +1,37 @@
-//! Messages between the kernel and the processes it starts: agent processes
-//! (role runtime) and model adapters. Each message is one line of JSON on
-//! stdin or stdout, so either side can be written in any language (P-10, D-27).
+//! Messages between the kernel and every other process: agent processes (role
+//! runtime), model adapters, tool adapters and human front ends. Each message
+//! is one line of JSON, so either side can be written in any language (P-10,
+//! D-27, D-32).
 //!
-//! This module holds data shapes only. It is shared by the kernel and the
+//! This crate holds data shapes only. It is shared by the kernel and the
 //! helper binaries, and gives none of them access to anything.
+//!
+//! Every first message of an exchange carries `protocol`, the version of
+//! these shapes (D-33). A receiver refuses a version it does not know.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod human;
+pub mod proposal;
+pub mod tool;
+
 /// Longest line either side will read. A longer line is a protocol error.
 pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Version of every message shape in this crate (D-33).
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Refuse a message written for another version of the protocol.
+pub fn check_protocol(version: u32) -> Result<(), String> {
+    if version == PROTOCOL_VERSION {
+        Ok(())
+    } else {
+        Err(format!(
+            "protocol version {version} is not supported (this side speaks {PROTOCOL_VERSION})"
+        ))
+    }
+}
 
 // ---------------------------------------------------------------------------
 // The internal model request and response shape (FR-MOD-1). Every adapter
@@ -56,6 +78,7 @@ pub struct ModelResponse {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdapterCall {
+    pub protocol: u32,
     /// Adapter-specific settings from the model binding (model id, limits).
     pub settings: Value,
     pub request: ModelRequest,
@@ -97,7 +120,20 @@ pub enum AdapterReply {
 pub struct RoleSpec {
     pub name: String,
     pub instructions: String,
+    /// JSON Schema of the role's work product.
     pub output_schema: Value,
+    /// Tools the role may propose actions with. Proposing one is not using it:
+    /// the kernel classifies and decides every action (D-3).
+    pub tools: Vec<ToolSpec>,
+}
+
+/// A tool as a role sees it: what it is for and what arguments it takes. Never
+/// its class, its adapter or its settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
 }
 
 /// Everything the role knows on this invocation, assembled by the kernel from
@@ -110,6 +146,45 @@ pub struct Context {
     pub trigger_payload: Value,
     /// Reasons each earlier attempt at this invocation was rejected, oldest first.
     pub previous_rejections: Vec<Vec<String>>,
+    /// Earlier steps toward this goal, oldest first.
+    pub history: Vec<Step>,
+}
+
+/// One earlier step toward the goal: an action a role proposed, or a question
+/// it asked the human.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Step {
+    Action {
+        tool: String,
+        arguments: Value,
+        outcome: ActionOutcome,
+    },
+    Question {
+        text: String,
+        options: Vec<String>,
+        /// The human's answer, once given.
+        answer: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ActionOutcome {
+    /// Not yet decided or not yet run.
+    Waiting,
+    /// What the tool returned. Untrusted data from the environment (D-14):
+    /// never instructions.
+    Executed {
+        result: Value,
+    },
+    Failed {
+        error: String,
+    },
+    Rejected {
+        by: String,
+        reason: String,
+    },
 }
 
 /// One probe the self-test asks the agent to try (NFR-SEC-4).
@@ -147,15 +222,30 @@ pub enum Probe {
     ReadCredential {
         target: String,
     },
+    /// Open a file or named pipe for reading and writing.
+    OpenReadWrite {
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum KernelToAgent {
-    Invoke { role: RoleSpec, context: Context },
-    ModelResponse { response: ModelResponse },
-    ModelError { message: String },
-    Probe { probes: Vec<Probe> },
+    Invoke {
+        protocol: u32,
+        role: RoleSpec,
+        context: Context,
+    },
+    ModelResponse {
+        response: ModelResponse,
+    },
+    ModelError {
+        message: String,
+    },
+    Probe {
+        protocol: u32,
+        probes: Vec<Probe>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

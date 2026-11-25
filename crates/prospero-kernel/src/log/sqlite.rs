@@ -82,6 +82,22 @@ impl SqliteStore {
         Self::init(Connection::open(path)?)
     }
 
+    /// A connection that can only read. SQLite itself refuses any write on it.
+    pub fn open_read_only(path: &Path) -> Result<Self, LogError> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if found > STORE_FORMAT {
+            return Err(LogError::UnsupportedStoreFormat {
+                found,
+                supported: STORE_FORMAT,
+            });
+        }
+        Ok(Self { conn })
+    }
+
     fn init(conn: Connection) -> Result<Self, LogError> {
         // recursive_triggers makes the REPLACE conflict policy fire the delete
         // trigger instead of silently removing the old row.

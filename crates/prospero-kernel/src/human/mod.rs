@@ -1,0 +1,96 @@
+//! The human channel (D-32). Every human operation reaches the kernel through
+//! one local channel: a named pipe, one JSON line each way, that only the
+//! user's own account can open. No TCP port (D-25). Every front end is a
+//! client of it; the kernel knows nothing about front ends.
+//!
+//! The channel is one of the routes the sandbox self-test proves closed to
+//! agents (NFR-SEC-4), since a human event carries authority.
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+use crate::protocol::human::{HumanRequest, HumanRequestLine, HumanResponse};
+use crate::protocol::{MAX_LINE_BYTES, PROTOCOL_VERSION};
+
+#[cfg(windows)]
+mod pipe;
+#[cfg(windows)]
+pub use pipe::{Server, connect, create_instance};
+
+#[cfg(not(windows))]
+mod unsupported;
+#[cfg(not(windows))]
+pub use unsupported::{Server, connect};
+
+/// Handles one request. Calls `send` once, or for a subscription once per
+/// event until `send` returns false (the client has gone).
+pub type Handler = dyn Fn(HumanRequest, &mut dyn FnMut(&HumanResponse) -> bool) + Send + Sync;
+
+/// The channel's name for a data folder: one kernel per folder (B-20), so one
+/// channel per folder.
+pub fn pipe_name(data_dir: &Path) -> Result<String, String> {
+    let canonical = std::fs::canonicalize(data_dir)
+        .map_err(|e| format!("data folder {}: {e}", data_dir.display()))?;
+    let digest = Sha256::digest(canonical.to_string_lossy().to_lowercase().as_bytes());
+    let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!(r"\\.\pipe\prospero-{hex}"))
+}
+
+fn line(request: HumanRequest) -> String {
+    serde_json::to_string(&HumanRequestLine {
+        protocol: PROTOCOL_VERSION,
+        request,
+    })
+    .expect("serialize request")
+}
+
+fn read_response(reader: &mut impl std::io::BufRead) -> Result<Option<HumanResponse>, String> {
+    use std::io::{BufRead, Read};
+    let mut text = String::new();
+    let n = reader
+        .take(MAX_LINE_BYTES as u64)
+        .read_line(&mut text)
+        .map_err(|e| format!("read from the kernel: {e}"))?;
+    if n == 0 {
+        return Ok(None);
+    }
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|e| format!("the kernel sent something unreadable: {e}"))
+}
+
+/// Send one request to the kernel running on `data_dir` and wait for its answer.
+pub fn request(data_dir: &Path, request: HumanRequest) -> Result<HumanResponse, String> {
+    use std::io::Write;
+    let mut pipe = connect(data_dir)?;
+    writeln!(pipe, "{}", line(request)).map_err(|e| format!("send to the kernel: {e}"))?;
+    let mut reader = std::io::BufReader::new(pipe);
+    read_response(&mut reader)?.ok_or_else(|| "the kernel closed the channel".into())
+}
+
+/// Every event after `after_seq`, then each new one as it is appended, until
+/// `on_event` returns false or the kernel stops.
+pub fn subscribe(
+    data_dir: &Path,
+    after_seq: u64,
+    mut on_event: impl FnMut(Value) -> bool,
+) -> Result<(), String> {
+    use std::io::Write;
+    let mut pipe = connect(data_dir)?;
+    writeln!(pipe, "{}", line(HumanRequest::Subscribe { after_seq }))
+        .map_err(|e| format!("send to the kernel: {e}"))?;
+    let mut reader = std::io::BufReader::new(pipe);
+    while let Some(response) = read_response(&mut reader)? {
+        match response {
+            HumanResponse::Event { event } => {
+                if !on_event(event) {
+                    return Ok(());
+                }
+            }
+            HumanResponse::Error { message } => return Err(message),
+            HumanResponse::Ok { .. } => {}
+        }
+    }
+    Ok(())
+}
