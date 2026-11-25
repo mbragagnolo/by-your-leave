@@ -43,7 +43,7 @@ fn bin(name: &str) -> PathBuf {
     dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// The test image, built once per run.
+/// The test image, built once per run, by the tests that start containers.
 fn image() -> &'static str {
     static BUILT: std::sync::Once = std::sync::Once::new();
     BUILT.call_once(|| {
@@ -133,7 +133,7 @@ fn config(projects: &Path, steps: Value, extra: Value) -> Value {
                     "instructions": "DOER", "tools": ["boxed.run"],
                     "output_schema": { "type": "object" } }],
         "tool_dirs": [tool_dir()],
-        "tool_sandbox": { "boxed": { "image": image() } },
+        "tool_sandbox": { "boxed": { "image": IMAGE } },
         "projects": projects
     });
     for (k, v) in extra.as_object().unwrap() {
@@ -223,6 +223,7 @@ fn step_results(result: &Value) -> Vec<(bool, String)> {
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn writing_outside_the_project_fails_and_a_commit_inside_it_lands_in_the_project() {
+    image();
     let dir = tempfile::tempdir().unwrap();
     let projects = projects(dir.path());
     let steps = json!([
@@ -294,6 +295,7 @@ fn writing_outside_the_project_fails_and_a_commit_inside_it_lands_in_the_project
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn a_sandboxed_tool_sees_nothing_of_the_host() {
+    image();
     let dir = tempfile::tempdir().unwrap();
     let projects = projects(dir.path());
     let profile = std::env::var("USERPROFILE").unwrap();
@@ -385,6 +387,7 @@ fn a_sandboxed_tool_sees_nothing_of_the_host() {
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn a_sandboxed_tool_reaches_neither_the_network_nor_the_host() {
+    image();
     let dir = tempfile::tempdir().unwrap();
     let projects = projects(dir.path());
     // A listener on the host, on every interface.
@@ -426,6 +429,7 @@ fn a_sandboxed_tool_reaches_neither_the_network_nor_the_host() {
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn undo_reverts_a_sandboxed_tools_commit_in_the_project() {
+    image();
     let dir = tempfile::tempdir().unwrap();
     let projects = projects(dir.path());
     let steps = json!([{ "write": "/project/a.txt", "text": "a\n" }, { "commit": "add a" }]);
@@ -462,6 +466,7 @@ fn undo_reverts_a_sandboxed_tools_commit_in_the_project() {
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn work_left_uncommitted_fails_the_action_and_keeps_nothing() {
+    image();
     let dir = tempfile::tempdir().unwrap();
     let projects = projects(dir.path());
     let alpha = projects.join("alpha");
@@ -493,6 +498,7 @@ fn work_left_uncommitted_fails_the_action_and_keeps_nothing() {
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn a_simulated_run_changes_nothing_in_the_project() {
+    image();
     let dir = tempfile::tempdir().unwrap();
     let projects = projects(dir.path());
     let alpha = projects.join("alpha");
@@ -519,6 +525,7 @@ fn a_simulated_run_changes_nothing_in_the_project() {
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn the_kernel_refuses_to_start_when_the_tool_sandbox_leaks() {
+    image();
     let dir = tempfile::tempdir().unwrap();
     let projects = projects(dir.path());
     let leak = dir.path().join("leak");
@@ -553,6 +560,7 @@ fn the_kernel_refuses_to_start_when_the_tool_sandbox_leaks() {
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn a_sandboxed_tool_past_its_deadline_is_stopped_with_its_container() {
+    image();
     let dir = tempfile::tempdir().unwrap();
     let projects = projects(dir.path());
     let steps = json!([{ "sleep": 120 }]);
