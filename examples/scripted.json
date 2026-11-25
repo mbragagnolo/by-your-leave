@@ -1,0 +1,35 @@
+{
+  "pack": "hello",
+  "adapters": {
+    "scripted": { "command": "prospero-model-scripted" }
+  },
+  "models": {
+    "scripted": {
+      "adapter": "scripted",
+      "settings": {
+        "model": "scripted",
+        "rules": [
+          { "text": "{\"summary\": \"A canned answer.\", \"result\": \"No model was called.\"}" }
+        ]
+      },
+      "price": { "input_micros_per_mtok": 0, "output_micros_per_mtok": 0 }
+    }
+  },
+  "roles": [
+    {
+      "name": "doer",
+      "subscribes": ["goal.submitted"],
+      "model": "scripted",
+      "instructions": "You complete the goal you are given.",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "summary": { "type": "string" },
+          "result": { "type": "string" }
+        },
+        "required": ["summary", "result"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

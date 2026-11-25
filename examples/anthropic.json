@@ -1,0 +1,35 @@
+{
+  "pack": "hello",
+  "adapters": {
+    "anthropic": { "command": "prospero-model-anthropic" }
+  },
+  "models": {
+    "opus": {
+      "adapter": "anthropic",
+      "settings": {
+        "model": "claude-opus-5-5",
+        "max_tokens": 16000,
+        "effort": "high",
+        "fallbacks": "default"
+      },
+      "price": { "input_micros_per_mtok": 4000000, "output_micros_per_mtok": 20000000 }
+    }
+  },
+  "roles": [
+    {
+      "name": "doer",
+      "subscribes": ["goal.submitted"],
+      "model": "opus",
+      "instructions": "You complete the goal you are given. Give a one-sentence summary and the full result.",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "summary": { "type": "string" },
+          "result": { "type": "string" }
+        },
+        "required": ["summary", "result"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}

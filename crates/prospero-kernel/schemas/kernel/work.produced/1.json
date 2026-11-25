@@ -2,24 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "prospero:kernel/work.produced/1",
   "title": "work.produced",
-  "description": "A role produced a work product.",
+  "description": "A role's accepted output, stored by content hash. `summary` is copied from the output when it has one.",
   "type": "object",
   "properties": {
+    "output": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
     "summary": {
       "type": "string",
       "minLength": 1
-    },
-    "artifacts": {
-      "type": "array",
-      "items": {
-        "type": "string",
-        "pattern": "^[0-9a-f]{64}$"
-      }
     }
   },
   "required": [
-    "artifacts",
-    "summary"
+    "output"
   ],
   "additionalProperties": false
 }

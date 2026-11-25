@@ -79,7 +79,7 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 ### 4.5 Model gateway  [FR-MOD]
 
 - **Does:** presents one request and response shape to the kernel and translates it for each provider through an adapter. Logs every call in full. Meters cost.
-- **Adapters:** at least one hosted API and one local runtime.
+- **Adapters:** at least one hosted API and one local runtime. Each adapter is a separate process holding its own credential. The gateway starts it for a call and exchanges one JSON line each way (D-27).
 - **Validates:** that the model's output parses against the role's schema, and retries a bounded number of times.
 
 ### 4.6 Action gateway  [FR-ACT]
@@ -238,11 +238,20 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 |---|---|---|---|---|
 | Kernel | Dispatcher, log, policy, gateways, clock, projections | Yes | No | Only via tool adapters |
 | Tool adapters | One per tool | No | Yes, its own only | Yes, its own tool only |
+| Model adapters | One per model provider | No | Yes, its own only | Yes, its provider only |
 | Agent sandbox | Role runtime | No | No | No |
 | Orchestrator | Orchestrator LLM | No | No | No |
 | Console | Human interface | Only as human events through the kernel | Human's own login | No |
 
 An agent with a route to the log's storage breaks auditability whatever its instructions say. This boundary must exist from the first day a role runs.
+
+**How the agent sandbox is enforced (D-25).** On Windows, each role invocation is a process in a Prospero AppContainer with no capabilities. The OS denies it every file, the registry and the network, except:
+
+- read and execute on the folder holding the agent binary;
+- the two pipe ends it uses to talk to the kernel;
+- a minimal environment of four variables.
+
+AppContainer alone does not reliably block localhost; that depends on which firewall owns the machine. So Prospero installs its own Windows Filtering Platform block on the container, once, with admin rights. The kernel checks the whole boundary at startup and refuses to run if any route is open (NFR-SEC-4). No Prospero component listens on a TCP port, so even a failed block exposes no Prospero service. The Linux backend arrives with Linux support (D-26).
 
 ## 11. Replay
 

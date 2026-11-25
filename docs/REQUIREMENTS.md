@@ -164,13 +164,15 @@ These four come from the product owner and are not negotiable. Every design choi
 
 | ID | Requirement | Milestone | Verify |
 |---|---|---|---|
-| NFR-SEC-1 | Agents shall run in processes isolated from the kernel, with no file or network route to the log, the policy store, or tool credentials. | M2 | Attempt each access from an agent process. |
+| NFR-SEC-1 | Agents shall run in processes isolated from the kernel, with no file or network route to the log, the policy store, or tool credentials. The network route includes localhost, and the credentials include the kernel's own environment. | M2 | Attempt each access from an agent process: read and write the log, read a secret file, read a credential from the environment, connect to the internet, resolve a name, connect to a localhost listener. All fail. |
+| NFR-SEC-4 | Before running any role, the kernel shall verify the agent sandbox by attempting each NFR-SEC-1 route from a probe agent. If any route is open, the kernel shall refuse to start and log or print which route was open. | M2 | Remove the network block. The kernel refuses to start and names the open route. |
 | NFR-SEC-2 | Content from the environment shall never be given the authority of an instruction. Only goal events from the goal-setter and accepted skills carry authority. | M3 | Inject an instruction in a tool result. It is presented to the role as data and does not change grants or goals. |
 | NFR-SEC-3 | The log will contain private data. Access to read it shall be restricted, and a retention policy shall be configurable. | M8 | Access control test. |
 | NFR-REL-1 | After a crash, the kernel shall recover all state by replaying the log, and resume pending work. | M2 | Kill and restart mid-task. |
 | NFR-REL-2 | No single role failure, model error or tool error shall stop the kernel. | M4 | Fault injection. |
 | NFR-COST-1 | An idle Prospero instance shall make no model calls. | M2 | Observe an idle system. |
 | NFR-PORT-1 | Prospero shall run on a single ordinary computer, with local models where the hardware allows. | M4 | Run fully offline with a local model. |
+| NFR-PORT-2 | Installing Prospero may require administrator rights once, to set up agent isolation. Running it shall not. Windows is supported first and Linux after it (D-26). | M2 | Install as admin, then run every test as an ordinary user. |
 | NFR-EXT-1 | Adding a pack, a tool, a skill or a model adapter shall each be possible without changing the kernel. | M6 | Do each. |
 
 ## 5. Assumptions the design relies on

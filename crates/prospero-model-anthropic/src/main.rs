@@ -1,0 +1,257 @@
+//! Model adapter for Anthropic's Messages API (P-5). Runs as its own process
+//! and holds its own credential (D-27): the API key is read from the Windows
+//! Credential Manager entry `prospero/anthropic`, never from the kernel.
+//!
+//! - `prospero-model-anthropic` reads one `AdapterCall` line on stdin and writes
+//!   one `AdapterReply` line on stdout.
+//! - `prospero-model-anthropic set-key` reads a key on stdin and stores it.
+//!
+//! Settings (from the model binding):
+//! `{ "model": "claude-opus-5-5", "max_tokens": 16000, "effort": "high", "fallbacks": "default" }`
+//! `effort` and `fallbacks` are optional. The key is sent only as a header and
+//! never appears in the request or response bodies returned to the kernel.
+
+use prospero_protocol::{
+    AdapterCall, AdapterError, AdapterReply, Exchange, ModelResponse, Speaker,
+};
+use serde_json::{Value, json};
+use std::io::{self, BufRead, Read, Write};
+use std::time::{Duration, Instant};
+
+const URL: &str = "https://api.anthropic.com/v1/messages";
+const API_VERSION: &str = "2026-10-21";
+const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+const CREDENTIAL: &str = "prospero/anthropic";
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("set-key") {
+        let mut key = String::new();
+        io::stdin().read_to_string(&mut key).expect("read key");
+        match credential::write(CREDENTIAL, key.trim()) {
+            Ok(()) => println!("stored in Windows Credential Manager as `{CREDENTIAL}`"),
+            Err(e) => {
+                eprintln!("could not store the key: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    let mut line = String::new();
+    let _ = io::stdin().lock().read_line(&mut line);
+    let reply = match serde_json::from_str::<AdapterCall>(&line) {
+        Ok(call) => call_api(&call),
+        Err(e) => fail("settings", format!("bad call: {e}"), None, None, 0),
+    };
+    let _ = writeln!(
+        io::stdout().lock(),
+        "{}",
+        serde_json::to_string(&reply).unwrap()
+    );
+}
+
+fn fail(
+    kind: &str,
+    message: String,
+    provider_request: Option<Value>,
+    provider_response: Option<Value>,
+    latency_ms: u64,
+) -> AdapterReply {
+    AdapterReply::Error {
+        error: AdapterError {
+            kind: kind.into(),
+            message,
+            provider_request,
+            provider_response,
+            latency_ms,
+        },
+    }
+}
+
+/// The request body, built only from the settings and the internal request.
+fn build_body(call: &AdapterCall) -> Result<(Value, bool), String> {
+    let s = &call.settings;
+    let model = s["model"].as_str().ok_or("settings.model is required")?;
+    let max_tokens = s["max_tokens"]
+        .as_u64()
+        .ok_or("settings.max_tokens is required")?;
+    let messages: Vec<Value> = call
+        .request
+        .messages
+        .iter()
+        .map(|m| {
+            let role = match m.role {
+                Speaker::User => "user",
+                Speaker::Assistant => "assistant",
+            };
+            json!({ "role": role, "content": m.content })
+        })
+        .collect();
+    let mut body = json!({
+        "model": model,
+        "max_tokens": max_tokens,
+        "system": call.request.system,
+        "messages": messages,
+    });
+    let mut output_config = serde_json::Map::new();
+    if let Some(effort) = s["effort"].as_str() {
+        output_config.insert("effort".into(), json!(effort));
+    }
+    if let Some(schema) = &call.request.output_schema {
+        output_config.insert(
+            "format".into(),
+            json!({ "type": "json_schema", "schema": schema }),
+        );
+    }
+    if !output_config.is_empty() {
+        body["output_config"] = Value::Object(output_config);
+    }
+    let fallbacks = !s["fallbacks"].is_null();
+    if fallbacks {
+        body["fallbacks"] = s["fallbacks"].clone();
+    }
+    Ok((body, fallbacks))
+}
+
+fn call_api(call: &AdapterCall) -> AdapterReply {
+    let (body, fallbacks) = match build_body(call) {
+        Ok(b) => b,
+        Err(e) => return fail("settings", e, None, None, 0),
+    };
+    let key = match credential::read(CREDENTIAL) {
+        Ok(k) => k,
+        Err(e) => {
+            return fail(
+                "credential",
+                format!(
+                    "no API key in Windows Credential Manager entry `{CREDENTIAL}` ({e}). \
+                     Store one with: prospero-model-anthropic set-key"
+                ),
+                Some(body),
+                None,
+                0,
+            );
+        }
+    };
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(600)))
+        .build()
+        .into();
+    let mut req = agent
+        .post(URL)
+        .header("content-type", "application/json")
+        .header("x-api-key", key.as_str())
+        .header("anthropic-version", API_VERSION);
+    if fallbacks {
+        req = req.header("anthropic-beta", FALLBACK_BETA);
+    }
+    let started = Instant::now();
+    let sent = req.send(body.to_string());
+    let latency_ms = started.elapsed().as_millis() as u64;
+    drop(key);
+
+    let mut response = match sent {
+        Ok(r) => r,
+        Err(e) => return fail("transport", e.to_string(), Some(body), None, latency_ms),
+    };
+    let status = response.status().as_u16();
+    let text = match response.body_mut().read_to_string() {
+        Ok(t) => t,
+        Err(e) => return fail("transport", e.to_string(), Some(body), None, latency_ms),
+    };
+    let raw: Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| json!({ "unparsed_body": text }));
+    if status != 200 {
+        let message = format!(
+            "HTTP {status}: {} {}",
+            raw["error"]["type"].as_str().unwrap_or("error"),
+            raw["error"]["message"].as_str().unwrap_or("")
+        );
+        return fail("http_status", message, Some(body), Some(raw), latency_ms);
+    }
+    let stop_reason = raw["stop_reason"].as_str().unwrap_or("").to_owned();
+    if stop_reason == "refusal" {
+        let category = raw["stop_details"]["category"]
+            .as_str()
+            .unwrap_or("unspecified");
+        return fail(
+            "refusal",
+            format!("the model declined the request (category: {category})"),
+            Some(body),
+            Some(raw),
+            latency_ms,
+        );
+    }
+    let text: String = raw["content"]
+        .as_array()
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default();
+    let response = ModelResponse {
+        text,
+        stop_reason,
+        model_version: raw["model"].as_str().unwrap_or("").to_owned(),
+        input_tokens: raw["usage"]["input_tokens"].as_u64().unwrap_or(0),
+        output_tokens: raw["usage"]["output_tokens"].as_u64().unwrap_or(0),
+    };
+    AdapterReply::Ok {
+        exchange: Exchange {
+            provider_request: body,
+            provider_response: raw,
+            response,
+            latency_ms,
+        },
+    }
+}
+
+#[cfg(windows)]
+mod credential {
+    use windows::Win32::Security::Credentials::{
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
+    };
+    use windows::core::{HSTRING, PWSTR};
+
+    pub fn read(target: &str) -> Result<String, String> {
+        unsafe {
+            let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
+            CredReadW(&HSTRING::from(target), CRED_TYPE_GENERIC, None, &mut cred)
+                .map_err(|e| e.message())?;
+            let c = &*cred;
+            let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
+            let key = String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string());
+            CredFree(cred as *const _);
+            key
+        }
+    }
+
+    pub fn write(target: &str, secret: &str) -> Result<(), String> {
+        let mut name: Vec<u16> = target.encode_utf16().chain([0]).collect();
+        let mut blob = secret.as_bytes().to_vec();
+        let cred = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(name.as_mut_ptr()),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            ..Default::default()
+        };
+        unsafe { CredWriteW(&cred, 0).map_err(|e| e.message()) }
+    }
+}
+
+#[cfg(not(windows))]
+mod credential {
+    pub fn read(_target: &str) -> Result<String, String> {
+        Err("credential storage is only implemented on Windows so far (D-26)".into())
+    }
+    pub fn write(_target: &str, _secret: &str) -> Result<(), String> {
+        Err("credential storage is only implemented on Windows so far (D-26)".into())
+    }
+}
