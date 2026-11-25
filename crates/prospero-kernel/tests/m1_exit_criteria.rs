@@ -280,6 +280,7 @@ fn every_catalogue_type_accepts_a_valid_payload() {
         ("pack.removed", json!({ "name": "p" })),
         ("tool.registered", json!({ "name": "t", "version": "1" })),
         ("skill.registered", json!({ "name": "s", "version": "1" })),
+        ("config.warning", json!({ "code": "c", "message": "m" })),
     ]);
     let types: Vec<(String, u32)> = t
         .log

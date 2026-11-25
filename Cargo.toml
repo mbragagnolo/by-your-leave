@@ -6,6 +6,7 @@ members = [
     "crates/prospero-agent",
     "crates/prospero-model-scripted",
     "crates/prospero-model-anthropic",
+    "crates/prospero-model-chat",
     "crates/prospero-tool-workspace",
     "crates/prospero-tool-scripted",
 ]

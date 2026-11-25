@@ -16,7 +16,7 @@ use crate::log::{Catalogue, Scope};
 pub struct Config {
     pub pack: String,
     /// How many times a role is invoked for one trigger before the goal fails
-    /// (FR-ROLE-4). Provisional default until Q-6 is answered (M4).
+    /// (FR-ROLE-4).
     #[serde(default = "default_max_attempts")]
     pub max_attempts: u32,
     /// Model calls one invocation may make.
@@ -26,9 +26,18 @@ pub struct Config {
     /// before it fails. Provisional until budgets exist (M4, B-28).
     #[serde(default = "default_max_invocations_per_goal")]
     pub max_invocations_per_goal: u32,
+    /// Failed checks before the work goes to the human (D-36).
+    #[serde(default = "default_max_failed_checks")]
+    pub max_failed_checks: u32,
+    /// Deadlines, in seconds. Each becomes a timer from the clock (FR-DSP-3).
+    #[serde(default)]
+    pub deadlines: Deadlines,
     /// Model adapters by name. `command` is a path, or a file name looked up
     /// in the kernel's adapter directory.
     pub adapters: BTreeMap<String, AdapterConfig>,
+    /// Background services adapters may need (D-37).
+    #[serde(default)]
+    pub services: BTreeMap<String, ServiceConfig>,
     pub models: BTreeMap<String, ModelBinding>,
     /// Folders holding tool declarations (`tools.rs`). Relative paths are
     /// relative to the configuration file.
@@ -42,9 +51,51 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Deadlines {
+    /// A role invocation, model calls included, must end within this.
+    pub invocation_s: u64,
+    /// A tool must finish an action within this.
+    pub action_s: u64,
+    /// An escalation not answered within this is rejected (D-36).
+    pub escalation_s: u64,
+}
+
+impl Default for Deadlines {
+    fn default() -> Self {
+        Self {
+            invocation_s: 15 * 60,
+            action_s: 10 * 60,
+            escalation_s: 24 * 60 * 60,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdapterConfig {
     pub command: String,
+    /// Services this adapter needs running (D-37), by name.
+    #[serde(default)]
+    pub needs: Vec<String>,
+}
+
+/// A background program an adapter needs, such as a local model server
+/// (D-37). Started with the kernel when a role uses it, stopped with it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceConfig {
+    /// A path, or a program name found on `PATH`.
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment variables to set for it.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Variables to pass on from the kernel's own environment, beyond the
+    /// basic set every service gets.
+    #[serde(default)]
+    pub pass_env: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -77,11 +128,18 @@ impl Price {
 pub struct RoleConfig {
     pub name: String,
     /// Event types that wake this role.
+    #[serde(default)]
     pub subscribes: Vec<String>,
+    /// Makes this role a checker of the named role's work (FR-ROLE-7): it is
+    /// woken by that role's `work.produced`, and its work is a verdict.
+    #[serde(default)]
+    pub checks: Option<String>,
     /// Name of a model binding.
     pub model: String,
     pub instructions: String,
-    /// JSON Schema every proposal must match.
+    /// JSON Schema every work product must match. A checker's is fixed:
+    /// `VERDICT_SCHEMA`.
+    #[serde(default)]
     pub output_schema: Value,
     /// Tools this role may propose actions with. Checked against the registry
     /// when the kernel opens.
@@ -102,6 +160,34 @@ fn default_max_model_calls() -> u32 {
 
 fn default_max_invocations_per_goal() -> u32 {
     16
+}
+
+fn default_max_failed_checks() -> u32 {
+    3
+}
+
+/// What a checker hands in.
+pub fn verdict_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "passed": { "type": "boolean" },
+            "reasons": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        },
+        "required": ["passed", "reasons"],
+        "additionalProperties": false
+    })
+}
+
+impl RoleConfig {
+    /// The schema this role's work must match.
+    pub fn work_schema(&self) -> Value {
+        if self.checks.is_some() {
+            verdict_schema()
+        } else {
+            self.output_schema.clone()
+        }
+    }
 }
 
 impl Config {
@@ -132,15 +218,54 @@ impl Config {
         self.roles.iter().find(|r| r.name == name)
     }
 
+    /// The roles that check `role`'s work.
+    pub fn checkers_of(&self, role: &str) -> impl Iterator<Item = &RoleConfig> {
+        self.roles
+            .iter()
+            .filter(move |r| r.checks.as_deref() == Some(role))
+    }
+
+    /// The services to start: those needed by the adapter of a model some
+    /// role uses.
+    pub fn needed_services(&self) -> BTreeMap<String, ServiceConfig> {
+        let mut out = BTreeMap::new();
+        for role in &self.roles {
+            let adapter = &self.adapters[&self.models[&role.model].adapter];
+            for s in &adapter.needs {
+                out.insert(s.clone(), self.services[s].clone());
+            }
+        }
+        out
+    }
+
+    /// The model a binding runs: its adapter and model id.
+    pub fn model_identity(&self, binding: &str) -> (String, String) {
+        let b = &self.models[binding];
+        (
+            b.adapter.clone(),
+            b.settings["model"].as_str().unwrap_or(binding).to_owned(),
+        )
+    }
+
     fn check(&self) -> Result<(), String> {
         Scope::pack(&self.pack).map_err(|e| format!("config: {e}"))?;
         if self.max_attempts == 0
             || self.max_model_calls_per_invocation == 0
             || self.max_invocations_per_goal == 0
+            || self.max_failed_checks == 0
         {
-            return Err("config: max_attempts, max_model_calls_per_invocation and \
-                        max_invocations_per_goal must be at least 1"
+            return Err("config: max_attempts, max_model_calls_per_invocation, \
+                        max_invocations_per_goal and max_failed_checks must be at least 1"
                 .into());
+        }
+        for (name, adapter) in &self.adapters {
+            for s in &adapter.needs {
+                if !self.services.contains_key(s) {
+                    return Err(format!(
+                        "config: adapter `{name}` needs service `{s}`, which is not declared"
+                    ));
+                }
+            }
         }
         for (name, binding) in &self.models {
             if !self.adapters.contains_key(&binding.adapter) {
@@ -164,8 +289,30 @@ impl Config {
                     role.model
                 ));
             }
-            if role.subscribes.is_empty() {
-                return Err(format!("config: role `{r}` subscribes to no events"));
+            match &role.checks {
+                Some(checked) => {
+                    if checked == r || !self.roles.iter().any(|x| &x.name == checked) {
+                        return Err(format!(
+                            "config: role `{r}` checks `{checked}`, which is not another role"
+                        ));
+                    }
+                    if self.checkers_of(checked).count() > 1 {
+                        return Err(format!(
+                            "config: `{checked}` has more than one checker; one per role until \
+                             check criteria arrive (M5)"
+                        ));
+                    }
+                    if !role.output_schema.is_null() {
+                        return Err(format!(
+                            "config: role `{r}` is a checker; its output is a verdict, so it \
+                             takes no output_schema"
+                        ));
+                    }
+                }
+                None if role.subscribes.is_empty() => {
+                    return Err(format!("config: role `{r}` subscribes to no events"));
+                }
+                None => {}
             }
             for t in &role.subscribes {
                 if !known.contains(t.as_str()) {
@@ -181,7 +328,7 @@ impl Config {
             }
             jsonschema::options()
                 .with_draft(jsonschema::Draft::Draft202012)
-                .build(&role.output_schema)
+                .build(&role.work_schema())
                 .map_err(|e| {
                     format!("config: role `{r}` output_schema is not a valid JSON Schema: {e}")
                 })?;

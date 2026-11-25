@@ -687,6 +687,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "prospero-model-chat"
+version = "0.1.0"
+dependencies = [
+ "prospero-protocol",
+ "serde_json",
+ "ureq",
+ "windows",
+]
+
+[[package]]
 name = "prospero-model-scripted"
 version = "0.1.0"
 dependencies = [

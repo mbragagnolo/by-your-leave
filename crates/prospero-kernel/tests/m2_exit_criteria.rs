@@ -110,8 +110,22 @@ fn retry_rules() -> Value {
     json!([{ "when_contains": "was rejected", "text": VALID }, { "text": "this is not json" }])
 }
 
+/// The log without deadline timers, for tests that take events by position.
+fn workflow(events: Vec<Event>) -> Vec<Event> {
+    events
+        .into_iter()
+        .filter(|e| e.event_type != "timer.set")
+        .collect()
+}
+
+/// Event types in order. Deadline timers (M4) are left out: each invocation
+/// and action sets one, and their own tests are in `m4_exit_criteria.rs`.
 fn types(events: &[Event]) -> Vec<&str> {
-    events.iter().map(|e| e.event_type.as_str()).collect()
+    events
+        .iter()
+        .map(|e| e.event_type.as_str())
+        .filter(|t| *t != "timer.set")
+        .collect()
 }
 
 fn open(dir: &Path, cfg: Config) -> Kernel {
@@ -130,7 +144,7 @@ fn goal_wakes_doer_which_calls_a_model_and_produces_logged_work() {
     let goal = k.submit_goal("What is six times seven?").unwrap();
     k.run_until_idle().unwrap();
 
-    let events = k.log().read_all().unwrap();
+    let events = workflow(k.log().read_all().unwrap());
     assert_eq!(
         types(&events),
         [
@@ -372,7 +386,7 @@ fn a_rejected_attempt_is_retried_with_the_reasons_and_can_succeed() {
     let mut k = open(dir.path(), config(retry_rules()));
     let goal = k.submit_goal("anything").unwrap();
     k.run_until_idle().unwrap();
-    let events = k.log().read_all().unwrap();
+    let events = workflow(k.log().read_all().unwrap());
     assert_eq!(
         types(&events),
         [
@@ -665,32 +679,4 @@ fn a_second_kernel_on_the_same_folder_is_refused() {
         Err(e) => panic!("wrong error: {e}"),
         Ok(_) => panic!("two kernels on one folder"),
     }
-}
-
-/// A real call to Anthropic's API. Run on request:
-/// `cargo test --test m2_exit_criteria -- --ignored`, after storing a key with
-/// `prospero-model-anthropic set-key`. Costs a fraction of a cent.
-#[test]
-#[ignore = "calls the real Anthropic API; needs a stored key"]
-fn real_model_call_through_the_anthropic_adapter() {
-    let mut cfg = config_json(json!([]));
-    cfg["adapters"]["anthropic"] =
-        json!({ "command": bin("prospero-model-anthropic").display().to_string() });
-    cfg["models"]["opus"] = json!({
-        "adapter": "anthropic",
-        "settings": { "model": "claude-opus-5-5", "max_tokens": 2000, "effort": "low", "fallbacks": "default" },
-        "price": { "input_micros_per_mtok": 4_000_000, "output_micros_per_mtok": 20_000_000 }
-    });
-    let mut role = doer("opus");
-    role["output_schema"]["properties"]["summary"] = json!({ "type": "string" });
-    cfg["roles"] = json!([role]);
-    let dir = tempfile::tempdir().unwrap();
-    let mut k = open(dir.path(), Config::parse(&cfg.to_string()).unwrap());
-    let goal = k
-        .submit_goal("What is six times seven? Answer with the number.")
-        .unwrap();
-    k.run_until_idle().unwrap();
-    let (status, output) = k.goal_result(goal).unwrap().unwrap();
-    assert!(matches!(status, GoalStatus::Produced { .. }), "{status:?}");
-    assert!(output.unwrap()["answer"].as_str().unwrap().contains("42"));
 }

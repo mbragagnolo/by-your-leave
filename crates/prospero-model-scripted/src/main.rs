@@ -9,7 +9,9 @@
 //!     { "when_contains": "boom", "error": "simulated failure" } ] }
 //! ```
 //! The first rule whose `when_contains` occurs in the request (system prompt
-//! and messages) wins; a rule without `when_contains` always matches.
+//! and messages) wins; a rule without `when_contains` always matches. For
+//! fault injection a rule may also `sleep_ms` before answering, or `crash`
+//! (exit with no reply).
 
 use prospero_protocol::{
     AdapterCall, AdapterError, AdapterReply, Exchange, ModelResponse, check_protocol,
@@ -64,6 +66,13 @@ fn answer(call: &AdapterCall) -> AdapterReply {
     }) else {
         return error("settings", "no rule matched".into(), Some(provider_request));
     };
+    // Fault injection for the tests (NFR-REL-2, FR-DSP-3).
+    if let Some(ms) = rule["sleep_ms"].as_u64() {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    if rule["crash"] == true {
+        std::process::exit(3);
+    }
     if let Some(message) = rule["error"].as_str() {
         return error("http_status", message.into(), Some(provider_request));
     }

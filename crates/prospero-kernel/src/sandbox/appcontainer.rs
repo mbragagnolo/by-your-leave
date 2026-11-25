@@ -311,9 +311,52 @@ pub struct AgentProcess {
     _job: OwnedHandle,
 }
 
+/// A handle that can end one process from another thread: the clock uses it
+/// when a role invocation times out.
+pub struct ProcessKiller(HANDLE);
+
+// The handle is owned by this value alone and only used to terminate.
+unsafe impl Send for ProcessKiller {}
+unsafe impl Sync for ProcessKiller {}
+
+impl ProcessKiller {
+    pub fn kill(&self) {
+        unsafe {
+            let _ = TerminateProcess(self.0, 1);
+        }
+    }
+}
+
+impl Drop for ProcessKiller {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 impl AgentProcess {
     /// End the process now: closing the job kills it.
     pub fn finish(self) {}
+
+    /// A separate handle able to end this process.
+    pub fn killer(&self) -> Option<ProcessKiller> {
+        unsafe {
+            let me = GetCurrentProcess();
+            let mut dup = HANDLE::default();
+            DuplicateHandle(
+                me,
+                self._process.0,
+                me,
+                &mut dup,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            )
+            .ok()?;
+            Some(ProcessKiller(dup))
+        }
+    }
 
     pub fn send(&mut self, msg: &KernelToAgent) -> io::Result<()> {
         let stdin = self

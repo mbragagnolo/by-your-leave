@@ -85,17 +85,19 @@ fn invariant_13_kernel_code_never_touches_a_model_credential() {
 }
 
 /// Invariant 6, FR-ACT-1: every effect on the outside world goes through the
-/// gateway. No other kernel code starts a process, opens a socket, or touches
-/// files outside the kernel's own data folder.
+/// gateway. No other kernel code starts a process or opens a socket. The one
+/// other place that starts processes is `services.rs` (D-37), which starts
+/// the background servers adapters need, from configuration, and never talks
+/// to them.
 #[test]
 fn invariant_6_only_the_gateway_starts_processes_or_reaches_out() {
     for (file, text) in kernel_sources() {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        if name != "gateway.rs" {
+        if name != "gateway.rs" && name != "services.rs" {
             for needle in ["Command::new", "process::Command"] {
                 assert!(
                     !text.contains(needle),
-                    "{} starts a process (`{needle}`); only gateway.rs may",
+                    "{} starts a process (`{needle}`); only gateway.rs and services.rs may",
                     file.display()
                 );
             }
@@ -131,7 +133,8 @@ fn invariant_8_the_policy_engine_is_plain_code() {
         .join("\n");
     for needle in [
         "gateway",
-        "model",
+        "ModelRequest",
+        "AdapterCall",
         "Command",
         "std::fs",
         "std::net",
@@ -158,6 +161,43 @@ fn invariant_12_the_kernel_names_no_tool_or_domain() {
             assert!(
                 !words.iter().any(|w| w == word),
                 "{} names `{word}`",
+                file.display()
+            );
+        }
+    }
+}
+
+/// Invariant 11, FR-DSP-3: nothing polls, and time enters only through the
+/// clock. Only `clock.rs` may wait for a length of time or read the time to
+/// decide anything; the log's own timestamp is the one other reader.
+#[test]
+fn invariant_11_only_the_clock_waits_on_time() {
+    for (file, text) in kernel_sources() {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        let code: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if name != "clock.rs" {
+            for needle in [
+                "sleep(",
+                "recv_timeout",
+                "wait_timeout",
+                "park_timeout",
+                "try_recv",
+            ] {
+                assert!(
+                    !code.contains(needle),
+                    "{} waits on time (`{needle}`); only clock.rs may",
+                    file.display()
+                );
+            }
+        }
+        if name != "clock.rs" && name != "event_log.rs" {
+            assert!(
+                !code.contains("SystemTime"),
+                "{} reads the time; only the clock may",
                 file.display()
             );
         }

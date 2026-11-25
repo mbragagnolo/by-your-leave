@@ -1,3 +1,4 @@
+pub mod clock;
 pub mod config;
 pub mod gateway;
 pub mod human;
@@ -6,5 +7,6 @@ pub mod log;
 pub mod policy;
 pub use prospero_protocol as protocol;
 pub mod sandbox;
+pub mod services;
 pub mod state;
 pub mod tools;

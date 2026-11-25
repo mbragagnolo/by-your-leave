@@ -1,0 +1,83 @@
+{
+  "pack": "local",
+  "adapters": {
+    "chat": {
+      "command": "prospero-model-chat",
+      "needs": [
+        "ollama"
+      ]
+    }
+  },
+  "services": {
+    "ollama": {
+      "command": "ollama",
+      "args": [
+        "serve"
+      ],
+      "env": {
+        "OLLAMA_MAX_LOADED_MODELS": "1"
+      },
+      "pass_env": [
+        "OLLAMA_MODELS"
+      ]
+    }
+  },
+  "models": {
+    "qwen3": {
+      "adapter": "chat",
+      "settings": {
+        "base_url": "http://localhost:11434/v1",
+        "model": "qwen3:14b",
+        "max_tokens": 4000
+      },
+      "price": {
+        "input_micros_per_mtok": 0,
+        "output_micros_per_mtok": 0
+      }
+    },
+    "llama3": {
+      "adapter": "chat",
+      "settings": {
+        "base_url": "http://localhost:11434/v1",
+        "model": "llama3.1",
+        "max_tokens": 4000
+      },
+      "price": {
+        "input_micros_per_mtok": 0,
+        "output_micros_per_mtok": 0
+      }
+    }
+  },
+  "roles": [
+    {
+      "name": "writer",
+      "subscribes": [
+        "goal.submitted"
+      ],
+      "model": "qwen3",
+      "instructions": "Write what the goal asks for. Give a one-sentence summary and the full text.",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "summary": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "reviewer",
+      "checks": "writer",
+      "model": "llama3",
+      "instructions": "Check that the work does exactly what the goal asks. Pass it if it does. Otherwise fail it and say precisely what to fix."
+    }
+  ]
+}

@@ -68,6 +68,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("pack.removed", 1),
     ("tool.registered", 1),
     ("skill.registered", 1),
+    ("config.warning", 1),
 ];
 
 /// The known event types and a compiled validator for each schema version.
