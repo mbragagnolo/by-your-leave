@@ -9,6 +9,7 @@
 use prospero_kernel::config::Config;
 use prospero_kernel::kernel::{Kernel, KernelError, KernelOptions};
 use prospero_kernel::log::{Actor, Event, EventLog, Trust};
+use prospero_kernel::protocol::human::{HumanRequest, HumanResponse};
 use prospero_kernel::sandbox::{self, Sandbox};
 use prospero_kernel::state::{GoalStatus, State};
 use serde_json::{Value, json};
@@ -18,7 +19,10 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
-const VALID: &str = r#"{"summary": "a plan", "answer": "42"}"#;
+/// The work product a valid run produces.
+const OUTPUT: &str = r#"{"summary": "a plan", "answer": "42"}"#;
+/// What the scripted model says for it: a proposal of work.
+const VALID: &str = r#"{"work": {"summary": "a plan", "answer": "42"}}"#;
 
 /// A binary from another workspace crate. They are built once per test run,
 /// so a test never runs against a stale agent or adapter.
@@ -159,7 +163,7 @@ fn goal_wakes_doer_which_calls_a_model_and_produces_logged_work() {
         .get_json(work.payload["output"].as_str().unwrap())
         .unwrap()
         .unwrap();
-    assert_eq!(output, serde_json::from_str::<Value>(VALID).unwrap());
+    assert_eq!(output, serde_json::from_str::<Value>(OUTPUT).unwrap());
     assert_eq!(work.payload["summary"], "a plan");
 
     // The model call is logged in full: request, response, tokens, cost, latency.
@@ -210,9 +214,9 @@ fn idle_kernel_makes_no_model_calls_and_invokes_no_hooks() {
     let dir = tempfile::tempdir().unwrap();
     let mut k = open(dir.path(), config(json!([{ "text": VALID }])));
     let m = k.metrics();
-    let (tx, rx) = mpsc::channel();
+    let tx = k.commands();
     let worker = std::thread::spawn(move || {
-        k.serve(rx).unwrap();
+        k.serve(|_| false).unwrap();
         k
     });
 
@@ -220,20 +224,26 @@ fn idle_kernel_makes_no_model_calls_and_invokes_no_hooks() {
     assert_eq!(m.snapshot(), (0, 0, 0), "idle kernel did something");
 
     let (reply_tx, reply_rx) = mpsc::channel();
-    tx.send(prospero_kernel::kernel::Command::Submit {
-        description: "wake up".into(),
+    tx.send(prospero_kernel::kernel::Command::Human {
+        request: HumanRequest::SubmitGoal {
+            description: "wake up".into(),
+        },
         reply: reply_tx,
     })
     .unwrap();
-    let goal = reply_rx.recv().unwrap().unwrap();
-    drop(tx);
+    let HumanResponse::Ok { result } = reply_rx.recv().unwrap() else {
+        panic!("submit failed")
+    };
+    let goal = result["goal"].as_str().unwrap().parse().unwrap();
+    tx.send(prospero_kernel::kernel::Command::Shutdown).unwrap();
     let k = worker.join().unwrap();
     assert!(matches!(
         k.goal_result(goal).unwrap().unwrap().0,
         GoalStatus::Produced { .. }
     ));
     let (hooks, calls, wakeups) = m.snapshot();
-    assert_eq!((calls, wakeups), (1, 1));
+    // Two wakeups: the goal, then the shutdown. Nothing in between.
+    assert_eq!((calls, wakeups), (1, 2));
     assert!(hooks > 0);
     drop(k);
 
@@ -257,7 +267,7 @@ fn agent_process_has_no_route_to_the_log_or_anything_else() {
     drop(EventLog::open(&log_path).unwrap());
     let sb = Sandbox::prepare(&bin("prospero-agent"), &dir.path().join("bin")).unwrap();
     let report = sandbox::self_test(&sb, &log_path, dir.path()).unwrap();
-    assert_eq!(report.checks.len(), 12);
+    assert_eq!(report.checks.len(), 13);
     let open = report.open_routes();
     assert!(
         open.is_empty(),
@@ -311,7 +321,8 @@ fn leaking_sandbox_stops_the_kernel_and_names_the_route() {
 fn malformed_output_is_retried_a_bounded_number_of_times_then_fails() {
     for (bad, expect) in [
         ("this is not json", "not valid JSON"),
-        (r#"{"summary": ""}"#, "answer"), // valid JSON, fails the role's schema
+        (r#"{"work": {"summary": ""}}"#, "answer"), // valid JSON, fails the role's schema
+        (r#"{"summary": "x", "answer": "y"}"#, "exactly one of"), // not a proposal
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut k = open(dir.path(), config(json!([{ "text": bad }])));
@@ -416,7 +427,8 @@ fn prospero(
         .arg("--data")
         .arg(dir)
         .arg("--config")
-        .arg(config);
+        .arg(config)
+        .arg("--until-idle");
     if let Some(g) = goal {
         cmd.arg("--goal").arg(g);
     }

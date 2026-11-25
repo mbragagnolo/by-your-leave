@@ -12,7 +12,7 @@
 //! never appears in the request or response bodies returned to the kernel.
 
 use prospero_protocol::{
-    AdapterCall, AdapterError, AdapterReply, Exchange, ModelResponse, Speaker,
+    AdapterCall, AdapterError, AdapterReply, Exchange, ModelResponse, Speaker, check_protocol,
 };
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
@@ -39,7 +39,10 @@ fn main() {
     let mut line = String::new();
     let _ = io::stdin().lock().read_line(&mut line);
     let reply = match serde_json::from_str::<AdapterCall>(&line) {
-        Ok(call) => call_api(&call),
+        Ok(call) => match check_protocol(call.protocol) {
+            Ok(()) => call_api(&call),
+            Err(e) => fail("protocol", e, None, None, 0),
+        },
         Err(e) => fail("settings", format!("bad call: {e}"), None, None, 0),
     };
     let _ = writeln!(

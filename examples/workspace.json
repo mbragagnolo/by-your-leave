@@ -1,0 +1,40 @@
+{
+  "pack": "notes",
+  "adapters": {
+    "anthropic": { "command": "prospero-model-anthropic" }
+  },
+  "models": {
+    "opus": {
+      "adapter": "anthropic",
+      "settings": {
+        "model": "claude-opus-5-5",
+        "max_tokens": 16000,
+        "effort": "medium",
+        "fallbacks": "default"
+      },
+      "price": { "input_micros_per_mtok": 4000000, "output_micros_per_mtok": 20000000 }
+    }
+  },
+  "tool_dirs": ["../tools"],
+  "tool_settings": {
+    "workspace": { "root": "CHANGE-ME: the absolute path of a folder under git" }
+  },
+  "roles": [
+    {
+      "name": "writer",
+      "subscribes": ["goal.submitted"],
+      "model": "opus",
+      "instructions": "You complete the goal by reading and writing files in the workspace, one action at a time. When the goal is done, give a one-sentence summary and list the files you changed. If the goal leaves a choice open that only the person who set it can make, ask them.",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "summary": { "type": "string" },
+          "files_changed": { "type": "array", "items": { "type": "string" } }
+        },
+        "required": ["summary", "files_changed"],
+        "additionalProperties": false
+      },
+      "tools": ["workspace.list", "workspace.read", "workspace.write"]
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "format": 1,
+  "adapter": "workspace",
+  "version": "0.1.0",
+  "command": "prospero-tool-workspace",
+  "tools": [
+    {
+      "name": "workspace.read",
+      "description": "Read a text file in the workspace. `path` is relative to the workspace folder.",
+      "input_schema": {
+        "type": "object",
+        "properties": { "path": { "type": "string", "minLength": 1 } },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "class": 0,
+      "class_from_arguments": false,
+      "undo": null,
+      "undo_window_s": null,
+      "cost_estimate_micros": 0,
+      "simulator": false
+    },
+    {
+      "name": "workspace.list",
+      "description": "List the files and folders in a workspace folder. `path` is relative to the workspace folder; leave it out for the top.",
+      "input_schema": {
+        "type": "object",
+        "properties": { "path": { "type": "string" } },
+        "additionalProperties": false
+      },
+      "class": 0,
+      "class_from_arguments": false,
+      "undo": null,
+      "undo_window_s": null,
+      "cost_estimate_micros": 0,
+      "simulator": false
+    },
+    {
+      "name": "workspace.write",
+      "description": "Create or replace a text file in the workspace and commit it to git. `path` is relative to the workspace folder.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "content": { "type": "string" }
+        },
+        "required": ["path", "content"],
+        "additionalProperties": false
+      },
+      "class": 1,
+      "class_from_arguments": true,
+      "undo": null,
+      "undo_window_s": null,
+      "cost_estimate_micros": 0,
+      "simulator": false
+    },
+    {
+      "name": "workspace.delete",
+      "description": "Delete a file from the workspace and commit the deletion to git. `path` is relative to the workspace folder.",
+      "input_schema": {
+        "type": "object",
+        "properties": { "path": { "type": "string", "minLength": 1 } },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "class": 1,
+      "class_from_arguments": true,
+      "undo": null,
+      "undo_window_s": null,
+      "cost_estimate_micros": 0,
+      "simulator": false
+    }
+  ]
+}

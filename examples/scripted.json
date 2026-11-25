@@ -9,7 +9,7 @@
       "settings": {
         "model": "scripted",
         "rules": [
-          { "text": "{\"summary\": \"A canned answer.\", \"result\": \"No model was called.\"}" }
+          { "text": "{\"work\": {\"summary\": \"A canned answer.\", \"result\": \"No model was called.\"}}" }
         ]
       },
       "price": { "input_micros_per_mtok": 0, "output_micros_per_mtok": 0 }

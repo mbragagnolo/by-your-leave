@@ -703,6 +703,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "prospero-tool-scripted"
+version = "0.1.0"
+dependencies = [
+ "prospero-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "prospero-tool-workspace"
+version = "0.1.0"
+dependencies = [
+ "prospero-protocol",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"

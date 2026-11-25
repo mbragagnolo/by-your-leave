@@ -123,6 +123,26 @@ impl EventLog {
     }
 }
 
+/// A second, read-only view of the log, for readers on other threads (the
+/// human channel's event stream). It cannot append: it has no method to, and
+/// its connection is opened read-only.
+pub struct LogReader {
+    store: SqliteStore,
+}
+
+impl LogReader {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, LogError> {
+        Ok(Self {
+            store: SqliteStore::open_read_only(path.as_ref())?,
+        })
+    }
+
+    /// Up to `limit` events with sequence greater than `after_seq`, in order.
+    pub fn read_after(&self, after_seq: u64, limit: usize) -> Result<Vec<Event>, LogError> {
+        self.store.read_after(after_seq, limit)
+    }
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

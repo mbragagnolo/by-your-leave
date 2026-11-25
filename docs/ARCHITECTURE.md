@@ -128,11 +128,11 @@ A declarative bundle. It contains no tool code.
 
 ### 4.12 Upward interface  [FR-UP]
 
-Four operations, the same for every pack: submit a goal, read status, answer an escalation, fetch the result. The orchestrator sees each pack as one capability behind one contract.
+Four operations, the same for every pack: submit a goal, read status, answer an escalation, fetch the result. The orchestrator sees each pack as one capability behind one contract. They are a subset of the human channel's operations (D-32), so the orchestrator can be served over the same channel.
 
 ### 4.13 Human console  [FR-HUM]
 
-Answer escalations, change policy, engage the kill switch, read and search the log, review sampled actions and proposed knowledge updates. Starts as a command line.
+Answer escalations, change policy, engage the kill switch, read and search the log, review sampled actions and proposed knowledge updates. The kernel exposes these as typed operations over one local channel, a named pipe only the user's account can open (D-32). Every front end is a separate client of that channel: first a command line, later whatever shape is chosen (Q-18), with no kernel change.
 
 ## 5. Event model
 
@@ -241,7 +241,7 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 | Model adapters | One per model provider | No | Yes, its own only | Yes, its provider only |
 | Agent sandbox | Role runtime | No | No | No |
 | Orchestrator | Orchestrator LLM | No | No | No |
-| Console | Human interface | Only as human events through the kernel | Human's own login | No |
+| Console | Human interface, a client of the human channel (D-32) | Only as human events through the kernel | Human's own login | No |
 
 An agent with a route to the log's storage breaks auditability whatever its instructions say. This boundary must exist from the first day a role runs.
 
@@ -251,7 +251,7 @@ An agent with a route to the log's storage breaks auditability whatever its inst
 - the two pipe ends it uses to talk to the kernel;
 - a minimal environment of four variables.
 
-AppContainer alone does not reliably block localhost; that depends on which firewall owns the machine. So Prospero installs its own Windows Filtering Platform block on the container, once, with admin rights. The kernel checks the whole boundary at startup and refuses to run if any route is open (NFR-SEC-4). No Prospero component listens on a TCP port, so even a failed block exposes no Prospero service. The Linux backend arrives with Linux support (D-26).
+AppContainer alone does not reliably block localhost; that depends on which firewall owns the machine. So Prospero installs its own Windows Filtering Platform block on the container, once, with admin rights. The kernel checks the whole boundary at startup and refuses to run if any route is open (NFR-SEC-4). No Prospero component listens on a TCP port, so even a failed block exposes no Prospero service. The human channel (D-32) is a named pipe that only the user's account can open; an agent runs as that user but inside the container, and the self-test proves it is refused. The Linux backend arrives with Linux support (D-26).
 
 ## 11. Replay
 

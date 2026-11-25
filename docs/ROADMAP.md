@@ -45,7 +45,7 @@ These three are cheap now and very hard to add later. They apply from the milest
 
 ## M3. Action gateway, one tool, command-line approval
 
-**Build:** tool adapter contract, one real tool, irreversibility classification, policy engine with a class threshold, escalation and answer through a command-line console, kill switch, policy-change events, untrusted observations, role-raised questions.
+**Build:** tool adapter contract, one real tool (workspace files through git, D-31), irreversibility classification, policy engine with a class threshold (D-30), escalation and answer through the human channel and a command-line client (D-32), kill switch, policy-change events, untrusted observations, role-raised questions. Tool declarations are read from folders named in configuration, and every message format between processes carries a version (D-33).
 
 **Exit criteria**
 - An action below the threshold executes. One above it waits for the human. One that breaks policy is rejected.
@@ -78,6 +78,8 @@ These three are cheap now and very hard to add later. They apply from the milest
 ## M5. First pack, end to end
 
 **Build:** the pack format, the skill library, on-demand skill loading, planner role, check criteria with deterministic checks first, rate and cumulative limits, undo, simulator mode. Then the first reference pack.
+
+**Before anything else:** create the private repository for the product owner's own packs, skills and tools, and move the kiln documents into it (D-33). This milestone's kiln work happens there, against a pinned version of this repository. This repository keeps a small example pack for its own tests.
 
 **First pack: game factory, migrated from kiln.** Chosen because its workspace is versioned (so almost everything is class 1) and the game engine provides objective checks. The product owner's existing repository, kiln, already does part of this work in a different shape. See `DECISIONS.md` D-19, D-20, P-6 and P-10.
 
@@ -125,6 +127,8 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 **Requirements:** FR-DSP-4, FR-POL-6, FR-TOOL-1, FR-PACK-2, FR-PACK-3, NFR-EXT-1
 
+**After this milestone:** the repository can be published (D-33), once Q-19 (license) is answered and the name is checked (D-23).
+
 ## M7. Upward interface and orchestrator
 
 **Build:** the four-operation interface, capability descriptors, the waiting state for needs, resume, parent and root goal links, depth and spend bounds per root goal, pack-level and global budgets, the orchestrator itself.
@@ -160,4 +164,4 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 | Hash chain enforcement | M8 | Append-only with restricted writes is enough while the builder is the only user |
 | Cross-pack limits | M7 | Meaningless with one pack |
 | Orchestrator | M7 | The human can play goal-setter by hand. Its contract should survive two packs first |
-| Graphical console | M8 | A command line is enough to approve and inspect |
+| Graphical console | M8 | A command line is enough to approve and inspect. Its shape is open (Q-18); any shape is a client of the human channel (D-32) |

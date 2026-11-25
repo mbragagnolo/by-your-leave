@@ -1,26 +1,48 @@
-//! The `prospero` command line.
+//! The `prospero` command line: the kernel, and the first client of its human
+//! channel (D-32).
 //!
 //! ```text
-//! prospero sandbox install            Install the agent network block (admin, once)
-//! prospero sandbox remove             Remove it (admin)
-//! prospero sandbox check --data DIR   Run the sandbox self-test and show each route
-//! prospero run --data DIR --config FILE [--goal TEXT]
-//!                                     Start the kernel, finish pending work, submit
-//!                                     the goal if given, run until idle, report.
+//! prospero sandbox install | remove          Agent network block (admin, once)
+//! prospero sandbox check --data DIR          Self-test, showing each route
+//! prospero run --data DIR --config FILE [--goal TEXT] [--until-idle]
+//!     Start the kernel and serve its channel. With --goal, submit it and stop
+//!     when it is produced or failed. With --until-idle, stop when there is
+//!     nothing left to do (an escalation waiting counts as nothing to do).
+//!
+//! The following talk to a running kernel:
+//! prospero submit --data DIR TEXT
+//! prospero status --data DIR
+//! prospero escalations --data DIR [--raw]
+//! prospero answer --data DIR ID ANSWER [--note TEXT]
+//!     ANSWER is `approve` or `reject` for an action, any text for a question.
+//! prospero policy --data DIR [set KEY VALUE]
+//! prospero kill --data DIR --reason TEXT
+//! prospero release --data DIR --reason TEXT
+//! prospero events --data DIR --goal ID
+//! prospero watch --data DIR [--after SEQ]
 //! ```
 
 use prospero_kernel::config::Config;
+use prospero_kernel::human;
 use prospero_kernel::kernel::{CrashPoint, Kernel, KernelOptions};
+use prospero_kernel::protocol::human::{EscalationView, HumanRequest, HumanResponse, StatusView};
 use prospero_kernel::sandbox::{self, Sandbox};
 use prospero_kernel::state::GoalStatus;
-use std::path::PathBuf;
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
-        Some("sandbox") => sandbox_cmd(&args[1..]),
-        Some("run") => run(&args[1..]),
+        Some("sandbox") => sandbox_cmd(rest),
+        Some("run") => run(rest),
+        Some(
+            cmd @ ("submit" | "status" | "escalations" | "answer" | "policy" | "kill" | "release"
+            | "events" | "watch"),
+        ) => client(cmd, rest),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -35,12 +57,52 @@ fn main() -> ExitCode {
 const USAGE: &str = "usage:
   prospero sandbox install | remove
   prospero sandbox check --data DIR
-  prospero run --data DIR --config FILE [--goal TEXT]";
+  prospero run --data DIR --config FILE [--goal TEXT] [--until-idle]
+  prospero submit --data DIR TEXT
+  prospero status --data DIR
+  prospero escalations --data DIR [--raw]
+  prospero answer --data DIR ID ANSWER [--note TEXT]
+  prospero policy --data DIR [set KEY VALUE]
+  prospero kill --data DIR --reason TEXT
+  prospero release --data DIR --reason TEXT
+  prospero events --data DIR --goal ID
+  prospero watch --data DIR [--after SEQ]";
+
+/// Flags that take a value.
+const VALUED: [&str; 6] = [
+    "--data", "--config", "--goal", "--note", "--reason", "--after",
+];
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
         .position(|a| a == name)
         .and_then(|i| args.get(i + 1).cloned())
+}
+
+fn has(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+/// Arguments that are not flags or flag values.
+fn positionals(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+        } else if VALUED.contains(&a.as_str()) {
+            skip = true;
+        } else if !a.starts_with("--") {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
+fn data_dir(args: &[String]) -> Result<PathBuf, String> {
+    flag(args, "--data")
+        .map(PathBuf::from)
+        .ok_or_else(|| USAGE.into())
 }
 
 fn sandbox_cmd(args: &[String]) -> Result<(), String> {
@@ -65,7 +127,7 @@ fn sandbox_cmd(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("check") => {
-            let data = PathBuf::from(flag(args, "--data").ok_or(USAGE)?);
+            let data = data_dir(args)?;
             std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
             // The log must exist, or "cannot read the log" would prove nothing.
             drop(
@@ -95,7 +157,7 @@ fn sandbox_cmd(args: &[String]) -> Result<(), String> {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    let data = PathBuf::from(flag(args, "--data").ok_or(USAGE)?);
+    let data = data_dir(args)?;
     let config = Config::load(&PathBuf::from(flag(args, "--config").ok_or(USAGE)?))?;
     #[allow(unused_mut)]
     let mut options = KernelOptions::beside_current_exe().map_err(|e| e.to_string())?;
@@ -111,10 +173,40 @@ fn run(args: &[String]) -> Result<(), String> {
         Some(text) => Some(kernel.submit_goal(&text).map_err(|e| e.to_string())?),
         None => None,
     };
-    kernel.run_until_idle().map_err(|e| e.to_string())?;
 
+    if has(args, "--until-idle") {
+        kernel.run_until_idle().map_err(|e| e.to_string())?;
+    } else {
+        if goal.is_none() {
+            println!("Kernel running on {}. Stop it with Ctrl+C.", data.display());
+        }
+        let mut shown = BTreeSet::new();
+        kernel
+            .serve(|k| {
+                for id in k.state().pending_escalations() {
+                    if shown.insert(id) {
+                        println!(
+                            "waiting for you: escalation {id}\n  see it with `prospero escalations --data {}`",
+                            data.display()
+                        );
+                    }
+                }
+                goal.is_some_and(|g| {
+                    matches!(
+                        k.state().goals.get(&g).map(|s| &s.status),
+                        Some(GoalStatus::Produced { .. } | GoalStatus::Failed { .. })
+                    )
+                })
+            })
+            .map_err(|e| e.to_string())?;
+    }
+    report(&kernel, goal);
+    Ok(())
+}
+
+fn report(kernel: &Kernel, only: Option<prospero_kernel::log::GoalId>) {
     for (id, g) in &kernel.state().goals {
-        if goal.is_some_and(|x| x != *id) {
+        if only.is_some_and(|x| x != *id) {
             continue;
         }
         let status = match &g.status {
@@ -140,5 +232,198 @@ fn run(args: &[String]) -> Result<(), String> {
             );
         }
     }
+}
+
+// -- the human channel's command-line client ----------------------------------
+
+fn ask(data: &Path, request: HumanRequest) -> Result<Value, String> {
+    match human::request(data, request)? {
+        HumanResponse::Ok { result } => Ok(result),
+        HumanResponse::Error { message } => Err(message),
+        HumanResponse::Event { .. } => Err("unexpected event from the kernel".into()),
+    }
+}
+
+fn client(cmd: &str, args: &[String]) -> Result<(), String> {
+    let data = data_dir(args)?;
+    let pos = positionals(args);
+    let need = |name: &str| flag(args, name).ok_or_else(|| format!("{cmd} needs {name}"));
+    match cmd {
+        "submit" => {
+            let text = pos.join(" ");
+            let r = ask(&data, HumanRequest::SubmitGoal { description: text })?;
+            println!("goal {}", r["goal"].as_str().unwrap_or("?"));
+        }
+        "status" => {
+            let v: StatusView = parse(ask(&data, HumanRequest::Status)?)?;
+            for g in &v.goals {
+                let detail = g
+                    .detail
+                    .as_deref()
+                    .map(|d| format!(" ({d})"))
+                    .unwrap_or_default();
+                println!("goal {}  {}{detail}\n  {}", g.id, g.status, g.description);
+            }
+            println!(
+                "\npack `{}`: actions of class {} and above wait for you",
+                v.policy.pack, v.policy.threshold
+            );
+            match &v.kill_switch {
+                Some(reason) => println!("kill switch ENGAGED: {reason}"),
+                None => println!("kill switch released"),
+            }
+            println!("{} escalation(s) waiting", v.escalations.len());
+        }
+        "escalations" => {
+            let views: Vec<EscalationView> = parse(ask(&data, HumanRequest::Escalations)?)?;
+            if views.is_empty() {
+                println!("Nothing is waiting for you.");
+            }
+            for v in &views {
+                print_escalation(v, has(args, "--raw"));
+            }
+        }
+        "answer" => {
+            let [id, answer, ..] = pos.as_slice() else {
+                return Err("usage: prospero answer --data DIR ID ANSWER [--note TEXT]".into());
+            };
+            ask(
+                &data,
+                HumanRequest::Answer {
+                    escalation: id.clone(),
+                    answer: answer.clone(),
+                    note: flag(args, "--note"),
+                },
+            )?;
+            println!("answered");
+        }
+        "policy" => match pos.as_slice() {
+            [] => {
+                let v = ask(&data, HumanRequest::Policy)?;
+                println!(
+                    "pack `{}`: threshold {} (actions of that class and above wait for you)",
+                    v["pack"].as_str().unwrap_or("?"),
+                    v["threshold"]
+                );
+            }
+            [set, key, value] if set == "set" => {
+                let value: Value =
+                    serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.clone()));
+                let r = ask(
+                    &data,
+                    HumanRequest::SetPolicy {
+                        key: key.clone(),
+                        value,
+                    },
+                )?;
+                if r["changed"] == true {
+                    println!("policy changed and logged");
+                } else {
+                    println!("already set to that value");
+                }
+            }
+            _ => return Err("usage: prospero policy --data DIR [set KEY VALUE]".into()),
+        },
+        "kill" => {
+            ask(
+                &data,
+                HumanRequest::EngageKillSwitch {
+                    reason: need("--reason")?,
+                },
+            )?;
+            println!("kill switch engaged: no action will execute until it is released");
+        }
+        "release" => {
+            ask(
+                &data,
+                HumanRequest::ReleaseKillSwitch {
+                    reason: need("--reason")?,
+                },
+            )?;
+            println!("kill switch released");
+        }
+        "events" => {
+            let events = ask(
+                &data,
+                HumanRequest::GoalEvents {
+                    goal: need("--goal")?,
+                },
+            )?;
+            for e in events.as_array().into_iter().flatten() {
+                println!("{}", event_line(e));
+            }
+        }
+        "watch" => {
+            let after = flag(args, "--after")
+                .and_then(|a| a.parse().ok())
+                .unwrap_or(0);
+            human::subscribe(&data, after, |e| {
+                println!("{}", event_line(&e));
+                true
+            })?;
+        }
+        _ => return Err(USAGE.into()),
+    }
     Ok(())
+}
+
+fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, String> {
+    serde_json::from_value(v).map_err(|e| format!("the kernel sent an unexpected answer: {e}"))
+}
+
+fn actor_name(actor: &Value) -> String {
+    match actor["kind"].as_str().or_else(|| actor.as_str()) {
+        Some(k) => match actor["name"].as_str() {
+            Some(n) => format!("{k}:{n}"),
+            None => k.to_owned(),
+        },
+        None => actor.to_string(),
+    }
+}
+
+fn event_line(e: &Value) -> String {
+    format!(
+        "{:>5}  {:<22} {:<22} {:<13} {}",
+        e["seq"],
+        e["event_type"].as_str().unwrap_or("?"),
+        actor_name(&e["actor"]),
+        e["trust"].as_str().unwrap_or("?"),
+        serde_json::to_string(&e["payload"]).unwrap_or_default()
+    )
+}
+
+fn print_escalation(v: &EscalationView, raw: bool) {
+    println!("escalation {} ({})", v.id, v.kind);
+    println!("  {}", v.question);
+    if let Some(tool) = &v.tool {
+        println!("  tool: {tool}");
+    }
+    if let Some(args) = &v.arguments {
+        println!(
+            "  arguments: {}",
+            serde_json::to_string_pretty(args)
+                .unwrap_or_default()
+                .replace('\n', "\n  ")
+        );
+    }
+    if let (Some(c), Some(b)) = (v.class, &v.basis) {
+        println!("  class {c}: {b}");
+    }
+    if !v.options.is_empty() {
+        println!("  options: {}", v.options.join(" | "));
+    }
+    println!("  events behind it:");
+    for e in &v.events {
+        if raw {
+            println!(
+                "    {}",
+                serde_json::to_string_pretty(e)
+                    .unwrap_or_default()
+                    .replace('\n', "\n    ")
+            );
+        } else {
+            println!("    {}", event_line(e));
+        }
+    }
+    println!();
 }

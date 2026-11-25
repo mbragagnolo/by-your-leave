@@ -84,6 +84,86 @@ fn invariant_13_kernel_code_never_touches_a_model_credential() {
     }
 }
 
+/// Invariant 6, FR-ACT-1: every effect on the outside world goes through the
+/// gateway. No other kernel code starts a process, opens a socket, or touches
+/// files outside the kernel's own data folder.
+#[test]
+fn invariant_6_only_the_gateway_starts_processes_or_reaches_out() {
+    for (file, text) in kernel_sources() {
+        let name = file.file_name().unwrap().to_string_lossy().into_owned();
+        if name != "gateway.rs" {
+            for needle in ["Command::new", "process::Command"] {
+                assert!(
+                    !text.contains(needle),
+                    "{} starts a process (`{needle}`); only gateway.rs may",
+                    file.display()
+                );
+            }
+        }
+        // The self-test's localhost listener is the one, temporary exception
+        // (B-22); it only ever talks to the probe agent.
+        if name != "selftest.rs" {
+            for needle in ["TcpStream", "TcpListener", "UdpSocket"] {
+                assert!(
+                    !text.contains(needle),
+                    "{} opens a socket (`{needle}`)",
+                    file.display()
+                );
+            }
+        }
+    }
+}
+
+/// Invariant 8, FR-POL-1: policy decisions are deterministic code. The policy
+/// engine calls no model, no tool, no process, no file and no clock.
+#[test]
+fn invariant_8_the_policy_engine_is_plain_code() {
+    let source = kernel_sources()
+        .into_iter()
+        .find(|(f, _)| f.file_name().is_some_and(|n| n == "policy.rs"))
+        .expect("policy.rs")
+        .1;
+    // Code only: the comments may describe what the engine does not do.
+    let policy: String = source
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for needle in [
+        "gateway",
+        "model",
+        "Command",
+        "std::fs",
+        "std::net",
+        "std::time",
+        "SystemTime",
+        "Instant",
+        "rand",
+        "crate::",
+    ] {
+        assert!(!policy.contains(needle), "policy.rs uses `{needle}`");
+    }
+}
+
+/// Invariant 12: the kernel knows no domain. No kernel code names a pack, a
+/// tool or a domain concept; tools are data in `tools/`, read at start.
+#[test]
+fn invariant_12_the_kernel_names_no_tool_or_domain() {
+    for (file, text) in kernel_sources() {
+        let words: Vec<String> = text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .map(str::to_lowercase)
+            .collect();
+        for word in ["workspace", "git", "kiln", "godot", "calendar", "game"] {
+            assert!(
+                !words.iter().any(|w| w == word),
+                "{} names `{word}`",
+                file.display()
+            );
+        }
+    }
+}
+
 /// Invariant 5, FR-MOD-1: no kernel code calls a model or the network
 /// directly. Model calls go through an adapter process via the gateway.
 #[test]

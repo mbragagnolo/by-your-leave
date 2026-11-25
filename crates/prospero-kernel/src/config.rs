@@ -7,7 +7,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::log::{Catalogue, Scope};
 
@@ -22,10 +22,22 @@ pub struct Config {
     /// Model calls one invocation may make.
     #[serde(default = "default_max_model_calls")]
     pub max_model_calls_per_invocation: u32,
+    /// Role invocations one goal may take, counting every step and retry,
+    /// before it fails. Provisional until budgets exist (M4, B-28).
+    #[serde(default = "default_max_invocations_per_goal")]
+    pub max_invocations_per_goal: u32,
     /// Model adapters by name. `command` is a path, or a file name looked up
     /// in the kernel's adapter directory.
     pub adapters: BTreeMap<String, AdapterConfig>,
     pub models: BTreeMap<String, ModelBinding>,
+    /// Folders holding tool declarations (`tools.rs`). Relative paths are
+    /// relative to the configuration file.
+    #[serde(default)]
+    pub tool_dirs: Vec<PathBuf>,
+    /// Settings passed to each tool adapter, by adapter name. Never a
+    /// credential: adapters hold their own (FR-TOOL-3).
+    #[serde(default)]
+    pub tool_settings: BTreeMap<String, Value>,
     pub roles: Vec<RoleConfig>,
 }
 
@@ -71,7 +83,8 @@ pub struct RoleConfig {
     pub instructions: String,
     /// JSON Schema every proposal must match.
     pub output_schema: Value,
-    /// Tool grants. None exist before M3.
+    /// Tools this role may propose actions with. Checked against the registry
+    /// when the kernel opens.
     #[serde(default)]
     pub tools: Vec<String>,
     /// Skill references. None exist before M5.
@@ -87,11 +100,22 @@ fn default_max_model_calls() -> u32 {
     4
 }
 
+fn default_max_invocations_per_goal() -> u32 {
+    16
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read config {}: {e}", path.display()))?;
-        Self::parse(&text)
+        let mut config = Self::parse(&text)?;
+        let base = path.parent().unwrap_or(Path::new("."));
+        for dir in &mut config.tool_dirs {
+            if dir.is_relative() {
+                *dir = base.join(&*dir);
+            }
+        }
+        Ok(config)
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -110,10 +134,13 @@ impl Config {
 
     fn check(&self) -> Result<(), String> {
         Scope::pack(&self.pack).map_err(|e| format!("config: {e}"))?;
-        if self.max_attempts == 0 || self.max_model_calls_per_invocation == 0 {
-            return Err(
-                "config: max_attempts and max_model_calls_per_invocation must be at least 1".into(),
-            );
+        if self.max_attempts == 0
+            || self.max_model_calls_per_invocation == 0
+            || self.max_invocations_per_goal == 0
+        {
+            return Err("config: max_attempts, max_model_calls_per_invocation and \
+                        max_invocations_per_goal must be at least 1"
+                .into());
         }
         for (name, binding) in &self.models {
             if !self.adapters.contains_key(&binding.adapter) {
@@ -146,11 +173,6 @@ impl Config {
                         "config: role `{r}` subscribes to unknown event type `{t}`"
                     ));
                 }
-            }
-            if !role.tools.is_empty() {
-                return Err(format!(
-                    "config: role `{r}` has tool grants, which arrive in M3"
-                ));
             }
             if !role.skills.is_empty() {
                 return Err(format!(

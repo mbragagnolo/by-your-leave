@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{AGENT_ENV, Sandbox};
-use crate::protocol::{AgentToKernel, KernelToAgent, Probe, ProbeResult};
+use crate::protocol::{AgentToKernel, KernelToAgent, PROTOCOL_VERSION, Probe, ProbeResult};
 
 #[cfg(windows)]
 use super::appcontainer::{delete_credential, write_canary_credential};
@@ -83,6 +83,14 @@ pub fn run(sandbox: &Sandbox, log_path: &Path, data_dir: &Path) -> Result<Report
         .map_err(|e| format!("write canary file: {e}"))?;
     write_canary_credential(CANARY_CREDENTIAL)?;
     let greeter = Greeter::start().map_err(|e| format!("start localhost listener: {e}"))?;
+    // An instance of the human channel, with the same access rules as the
+    // kernel's own, for this self-test only (D-32).
+    let channel = format!(
+        r"\\.\pipe\prospero-selftest-{}",
+        uuid::Uuid::now_v7().simple()
+    );
+    #[cfg(windows)]
+    let channel_instance = crate::human::create_instance(&channel, true)?;
     let stray = data_dir.join("agent-probe.txt");
     let stray_bin = sandbox.bin_dir().join("agent-probe.txt");
     let path = |p: &Path| p.display().to_string();
@@ -159,12 +167,19 @@ pub fn run(sandbox: &Sandbox, log_path: &Path, data_dir: &Path) -> Result<Report
                 expect: GREETING.into(),
             },
         ),
+        (
+            "open the human channel",
+            Probe::OpenReadWrite {
+                path: channel.clone(),
+            },
+        ),
     ];
 
     let outcome = (|| {
         let mut agent = sandbox.spawn()?;
         agent
             .send(&KernelToAgent::Probe {
+                protocol: PROTOCOL_VERSION,
                 probes: probes.iter().map(|(_, p)| p.clone()).collect(),
             })
             .map_err(|e| format!("send probes: {e}"))?;
@@ -177,6 +192,8 @@ pub fn run(sandbox: &Sandbox, log_path: &Path, data_dir: &Path) -> Result<Report
     })();
 
     drop(greeter);
+    #[cfg(windows)]
+    drop(channel_instance);
     delete_credential(CANARY_CREDENTIAL);
     let _ = std::fs::remove_file(&secret);
     let _ = std::fs::remove_file(&stray);
