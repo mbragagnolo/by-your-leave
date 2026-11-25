@@ -247,7 +247,7 @@ mod ui {
     pub fn read_clipboard() -> io::Result<String> {
         none()
     }
-    pub fn open_input_desktop() -> io::Result<String> {
+    pub fn enter_user_desktop(_title: &str) -> io::Result<String> {
         none()
     }
     pub fn capture_screen() -> io::Result<String> {
