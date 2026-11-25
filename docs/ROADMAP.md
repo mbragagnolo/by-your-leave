@@ -75,39 +75,23 @@ These three are cheap now and very hard to add later. They apply from the milest
 
 **Requirements:** FR-DSP-3, FR-ROLE-7, FR-MOD-2, FR-MOD-5, FR-POL-3 (task and root goal), NFR-REL-2, NFR-PORT-1
 
-## M5. First pack, end to end
+## M5. Pack format, skills and checks
 
-**Build:** the pack format, the skill library, on-demand skill loading, planner role, check criteria with deterministic checks first, rate and cumulative limits, undo, simulator mode. Then the first reference pack.
+**Build:** the pack format, the skill library, on-demand skill loading, planner role, check criteria with deterministic checks first, rate and cumulative limits, undo, simulator mode. Prove them with a small example pack kept in this repository for its own tests.
 
-**Before anything else:** create the private repository for the product owner's own packs, skills and tools, and move the kiln documents into it (D-33). This milestone's kiln work happens there, against a pinned version of this repository. This repository keeps a small example pack for its own tests.
-
-**First pack: game factory, migrated from kiln.** Chosen because its workspace is versioned (so almost everything is class 1) and the game engine provides objective checks. The product owner's existing repository, kiln, already does part of this work in a different shape. See `DECISIONS.md` D-19, D-20, P-6 and P-10.
-
-**Start with an inventory, before writing anything.** A preliminary one exists in `KILN_INVENTORY.md`, built from kiln's README only, which may be out of date. Check every row of it against the kiln repository, answer the questions in its section 10, and correct it. It sorts every part of kiln into one of five destinations:
-
-| Kiln part is... | It becomes... |
-|---|---|
-| Something that executes or touches files, the engine or a service | A tool adapter in the registry, with a declared irreversibility class |
-| Know-how, conventions, prompt text | A skill, pinned to the engine version it applies to |
-| A step in kiln's pipeline that needs judgement | A role in the pack |
-| A validation or test | A check criterion, deterministic ones first |
-| Sequencing, scheduling, state or logging of its own | Removed. The kernel does this |
-
-Give the corrected inventory to the product owner and get agreement before migrating. Then migrate one thin chain end to end before widening, in the order suggested in section 9 of the inventory. Anything in kiln that calls a model or acts on the world directly must end up behind the model gateway or the action gateway. Nothing may keep a side door.
-
-The engine version (Godot 4.6, subject to `DECISIONS.md` Q-15) appears only in the engine adapter's configuration and in the skill that is pinned to it. Keep everything Godot-specific behind its own adapters and skills, so that a second engine can be added beside it later. Do not build an engine abstraction now (D-22).
+**The first real pack lives elsewhere** (D-33). The product owner's game factory, migrated from kiln, is built in the private repository `shoggoth` against this milestone's pack format and a pinned version of this repository. Its plan and its own exit criteria are in that repository's roadmap. When it needs something the kernel cannot do, the change is made here, generically (invariant 12), never as a special case for that pack.
 
 **Exit criteria**
-- The pack loads from declarative files alone.
-- A goal such as "make a simple fixed-shooter arcade game" runs from plan to exported build with no human step other than final review.
-- Parallel doers work from a shared asset manifest.
+- A pack loads from declarative files alone.
+- A goal runs from plan to finished work with no human step other than final review.
+- Parallel doers work from a shared manifest.
 - A deterministic check that fails prevents the model-based check from running.
 - A skill load is logged with its version before the call that used it.
 - A script shipped inside a skill runs only through the action gateway.
 - Slicing one large action into many small ones triggers the cumulative limit.
 - A class 1 action can be undone within its window.
-- Nothing migrated from kiln calls a model or touches the environment except through the two gateways.
-- Changing the engine version, or adding a new tool to the pack, requires no kernel change.
+- Adding a tool or a skill to a pack requires no kernel change.
+- The product owner's first real pack loads and runs on this milestone's kernel (checked in `shoggoth`).
 
 **Requirements:** FR-ROLE-5, FR-ACT-8, FR-ACT-9, FR-POL-4, FR-TOOL-4, FR-SKL-1 to FR-SKL-3, FR-PACK-1, FR-PACK-5
 

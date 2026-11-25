@@ -52,7 +52,7 @@ These four come from the product owner and are not negotiable. Every design choi
 
 | ID | Requirement | Milestone | Verify |
 |---|---|---|---|
-| FR-ROLE-1 | A role shall be defined by configuration only: subscribed events, model binding, instructions, permitted tools, permitted skills, output schema. | M2 | Add a role without changing kernel code. |
+| FR-ROLE-1 | A role shall be defined by configuration only: subscribed events, model binding or deterministic handler (D-39), instructions, permitted tools, permitted skills, output schema. | M2 | Add a role without changing kernel code. |
 | FR-ROLE-2 | Roles shall be stateless. Everything a role knows on invocation shall be assembled by the kernel from the log, the skill library and the triggering event. | M2 | Invoke the same role twice on the same event with the same context. Inputs are identical. |
 | FR-ROLE-3 | A role shall return a proposal. A proposal shall have no effect until the kernel has validated it and appended it to the log. | M2 | A role returns an invalid proposal. Nothing changes except a `role.output_rejected` event. |
 | FR-ROLE-4 | The kernel shall validate each proposal against its schema and against the pack's grants, and shall retry the role a bounded number of times on failure. | M2 | Feed malformed outputs. Bounded retries, then failure event. |

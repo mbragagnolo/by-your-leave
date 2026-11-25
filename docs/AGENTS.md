@@ -8,7 +8,6 @@ You are building **Prospero**: a domain-independent runtime in which groups of L
 2. `ARCHITECTURE.md`: how it is put together. Start with sections 1, 2 and 4. The glossary is at the end.
 3. `ROADMAP.md`: the eight milestones and their exit criteria.
 4. `DECISIONS.md`: what is settled, what is only proposed, and what is open.
-5. `KILN_INVENTORY.md`: only from milestone 5. A preliminary sorting of the existing kiln repository into Prospero's shapes. It also explains where kiln and Prospero use the words "skill" and "role" differently.
 
 ## How to work
 
