@@ -26,8 +26,18 @@ impl Sandbox {
 
 pub struct AgentProcess(());
 
+pub struct ProcessKiller(());
+
+impl ProcessKiller {
+    pub fn kill(&self) {}
+}
+
 impl AgentProcess {
     pub fn finish(self) {}
+
+    pub fn killer(&self) -> Option<ProcessKiller> {
+        None
+    }
 
     pub fn send(&mut self, _msg: &KernelToAgent) -> std::io::Result<()> {
         unreachable!()

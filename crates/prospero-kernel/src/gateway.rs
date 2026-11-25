@@ -9,40 +9,84 @@
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
+use crate::log::EventId;
 use crate::protocol::tool::{ToolCall, ToolReply};
 use crate::protocol::{AdapterCall, AdapterError, AdapterReply, MAX_LINE_BYTES};
+use crate::sandbox::ProcessKiller;
 
 /// Environment variables an adapter process receives. Nothing else from the
 /// kernel's environment is passed on.
 const ADAPTER_ENV: &[&str] = &["SystemRoot", "TEMP", "TMP", "LOCALAPPDATA", "PATH"];
 
-/// The kill switch's hold on execution (FR-POL-7). Shared between the
-/// dispatcher and the human channel, so that engaging it takes effect at once,
-/// even while the dispatcher is waiting on a tool: the flag closes the gate to
-/// every later execution, and the running tool process is killed.
-#[derive(Debug, Default)]
-pub struct KillSwitch {
-    engaged: AtomicBool,
-    reason: Mutex<Option<String>>,
-    running: Mutex<Option<Child>>,
+/// What kind of process a running one is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Agent,
+    Model,
+    /// A tool adapter asked to classify: it only reads.
+    Classify,
+    /// A tool adapter executing an action.
+    Tool,
 }
 
-impl KillSwitch {
+enum Proc {
+    Child(Child),
+    Agent(ProcessKiller),
+}
+
+impl Proc {
+    fn kill(&mut self) {
+        match self {
+            Proc::Child(c) => {
+                let _ = c.kill();
+            }
+            Proc::Agent(k) => k.kill(),
+        }
+    }
+}
+
+struct Entry {
+    id: u64,
+    /// The `role.invoked` or `action.proposed` event the process works for.
+    tag: Option<EventId>,
+    kind: Kind,
+    proc: Proc,
+}
+
+/// Every process the kernel is waiting on, so that it can be stopped from
+/// another thread: by the kill switch (FR-POL-7), which stops tools, and by
+/// the clock (FR-DSP-3), which stops the processes of a timed-out invocation
+/// or action. The dispatcher may be blocked on any of them meanwhile.
+#[derive(Default)]
+pub struct Supervisor {
+    engaged: AtomicBool,
+    reason: Mutex<Option<String>>,
+    running: Mutex<Vec<Entry>>,
+    next: AtomicU64,
+    timed_out: Mutex<HashSet<EventId>>,
+}
+
+impl Supervisor {
+    /// Engage the kill switch: no action executes from now on, and every
+    /// running tool is stopped.
     pub fn engage(&self, reason: &str) {
         self.engaged.store(true, Ordering::SeqCst);
         self.reason
             .lock()
             .unwrap()
             .get_or_insert_with(|| reason.to_owned());
-        if let Some(child) = self.running.lock().unwrap().as_mut() {
-            let _ = child.kill();
+        for e in self.running.lock().unwrap().iter_mut() {
+            if e.kind == Kind::Tool {
+                e.proc.kill();
+            }
         }
     }
 
@@ -55,18 +99,94 @@ impl KillSwitch {
         self.engaged.load(Ordering::SeqCst)
     }
 
-    /// Why it was engaged, while it is.
+    /// Why the kill switch was engaged, while it is.
     pub fn reason(&self) -> Option<String> {
         self.reason.lock().unwrap().clone()
     }
+
+    /// The deadline for `tag` has passed: stop every process working for it.
+    pub fn interrupt(&self, tag: EventId) {
+        self.timed_out.lock().unwrap().insert(tag);
+        for e in self.running.lock().unwrap().iter_mut() {
+            if e.tag == Some(tag) {
+                e.proc.kill();
+            }
+        }
+    }
+
+    /// Whether `tag` was stopped by its deadline.
+    pub fn timed_out(&self, tag: EventId) -> bool {
+        self.timed_out.lock().unwrap().contains(&tag)
+    }
+
+    fn should_stop(&self, tag: Option<EventId>, kind: Kind) -> bool {
+        (kind == Kind::Tool && self.is_engaged()) || tag.is_some_and(|t| self.timed_out(t))
+    }
+
+    fn register(&self, tag: Option<EventId>, kind: Kind, mut proc: Proc) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        let mut running = self.running.lock().unwrap();
+        // Stopped before it was registered: stop it now.
+        if self.should_stop(tag, kind) {
+            proc.kill();
+        }
+        running.push(Entry {
+            id,
+            tag,
+            kind,
+            proc,
+        });
+        id
+    }
+
+    fn unregister(&self, id: u64) -> Option<Proc> {
+        let mut running = self.running.lock().unwrap();
+        let i = running.iter().position(|e| e.id == id)?;
+        Some(running.swap_remove(i).proc)
+    }
+
+    /// Watch a sandboxed agent process until the returned guard is dropped.
+    pub fn watch_agent(&self, tag: EventId, killer: Option<ProcessKiller>) -> AgentGuard<'_> {
+        AgentGuard {
+            supervisor: self,
+            id: killer.map(|k| self.register(Some(tag), Kind::Agent, Proc::Agent(k))),
+        }
+    }
+
+    /// Why a process of this tag and kind was stopped, if it was.
+    fn stop_reason(&self, tag: Option<EventId>, kind: Kind) -> Option<&'static str> {
+        if tag.is_some_and(|t| self.timed_out(t)) {
+            Some("timed out: the deadline passed before it finished")
+        } else if kind == Kind::Tool && self.is_engaged() {
+            Some("stopped by the kill switch before it finished")
+        } else {
+            None
+        }
+    }
 }
 
-/// Run `program`, send `request` as one line, read one reply line.
+/// Keeps an agent process under watch while it lives.
+pub struct AgentGuard<'a> {
+    supervisor: &'a Supervisor,
+    id: Option<u64>,
+}
+
+impl Drop for AgentGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            self.supervisor.unregister(id);
+        }
+    }
+}
+
+/// Run `program`, send `request` as one line, read one reply line. While it
+/// runs, the process can be stopped through `watch`.
 fn exchange<Req: Serialize, Resp: DeserializeOwned>(
     program: &Path,
     request: &Req,
-    kill: Option<&KillSwitch>,
+    watch: (&Supervisor, Option<EventId>, Kind),
 ) -> Result<Resp, String> {
+    let (supervisor, tag, kind) = watch;
     let mut cmd = Command::new(program);
     cmd.env_clear()
         .stdin(Stdio::piped())
@@ -82,16 +202,7 @@ fn exchange<Req: Serialize, Resp: DeserializeOwned>(
         .map_err(|e| format!("cannot start adapter {}: {e}", program.display()))?;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
-    let mut own = Some(child);
-    if let Some(k) = kill {
-        *k.running.lock().unwrap() = own.take();
-        // Engaged between the check before this call and now: stop at once.
-        if k.is_engaged()
-            && let Some(c) = k.running.lock().unwrap().as_mut()
-        {
-            let _ = c.kill();
-        }
-    }
+    let id = supervisor.register(tag, kind, Proc::Child(child));
 
     let line = serde_json::to_string(request).expect("serialize request");
     if let Some(mut stdin) = stdin {
@@ -101,40 +212,54 @@ fn exchange<Req: Serialize, Resp: DeserializeOwned>(
     if let Some(stdout) = stdout {
         let _ = BufReader::new(stdout.take(MAX_LINE_BYTES as u64)).read_line(&mut reply);
     }
-    let child = match kill {
-        Some(k) => k.running.lock().unwrap().take(),
-        None => own,
-    };
-    if let Some(mut child) = child {
+    if let Some(Proc::Child(mut child)) = supervisor.unregister(id) {
         let _ = child.wait();
     }
     match serde_json::from_str(&reply) {
-        // A tool that replied finished its work, even if the switch was
-        // engaged just after: the log must say what happened.
+        // A process that replied finished its work, even if it was stopped
+        // just after: the log must say what happened.
         Ok(r) => Ok(r),
-        Err(_) if kill.is_some_and(KillSwitch::is_engaged) => {
-            Err("stopped by the kill switch before it finished".into())
-        }
-        Err(e) if reply.is_empty() => Err(format!("adapter exited without a reply ({e})")),
-        Err(e) => Err(format!("adapter reply is not valid: {e}")),
+        Err(e) => match supervisor.stop_reason(tag, kind) {
+            Some(reason) => Err(reason.into()),
+            None if reply.is_empty() => Err(format!("adapter exited without a reply ({e})")),
+            None => Err(format!("adapter reply is not valid: {e}")),
+        },
     }
 }
 
-pub fn call(adapter: &Path, call: &AdapterCall) -> AdapterReply {
+/// One model call, for the invocation `tag`.
+pub fn call(
+    adapter: &Path,
+    call: &AdapterCall,
+    supervisor: &Supervisor,
+    tag: EventId,
+) -> AdapterReply {
     let started = Instant::now();
-    exchange(adapter, call, None).unwrap_or_else(|message| AdapterReply::Error {
-        error: AdapterError {
-            kind: "adapter".into(),
-            message,
-            provider_request: None,
-            provider_response: None,
-            latency_ms: started.elapsed().as_millis() as u64,
-        },
+    exchange(adapter, call, (supervisor, Some(tag), Kind::Model)).unwrap_or_else(|message| {
+        AdapterReply::Error {
+            error: AdapterError {
+                kind: "adapter".into(),
+                message,
+                provider_request: None,
+                provider_response: None,
+                latency_ms: started.elapsed().as_millis() as u64,
+            },
+        }
     })
 }
 
-/// One request to a tool adapter. With `kill`, the process can be stopped by
-/// the kill switch while it runs.
-pub fn call_tool(adapter: &Path, call: &ToolCall, kill: Option<&KillSwitch>) -> ToolReply {
-    exchange(adapter, call, kill).unwrap_or_else(|message| ToolReply::Error { message })
+/// One request to a tool adapter, for the action `tag`.
+pub fn call_tool(
+    adapter: &Path,
+    call: &ToolCall,
+    supervisor: &Supervisor,
+    tag: EventId,
+) -> ToolReply {
+    let kind = if call.op == "execute" {
+        Kind::Tool
+    } else {
+        Kind::Classify
+    };
+    exchange(adapter, call, (supervisor, Some(tag), kind))
+        .unwrap_or_else(|message| ToolReply::Error { message })
 }

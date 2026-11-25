@@ -191,12 +191,7 @@ fn run(args: &[String]) -> Result<(), String> {
                         );
                     }
                 }
-                goal.is_some_and(|g| {
-                    matches!(
-                        k.state().goals.get(&g).map(|s| &s.status),
-                        Some(GoalStatus::Produced { .. } | GoalStatus::Failed { .. })
-                    )
-                })
+                goal.is_some_and(|g| k.goal_finished(g))
             })
             .map_err(|e| e.to_string())?;
     }
@@ -212,7 +207,9 @@ fn report(kernel: &Kernel, only: Option<prospero_kernel::log::GoalId>) {
         let status = match &g.status {
             GoalStatus::Submitted => "submitted".to_owned(),
             GoalStatus::Working => "working".to_owned(),
-            GoalStatus::Produced { .. } => "work produced".to_owned(),
+            GoalStatus::Produced { .. } if kernel.goal_finished(*id) => "work produced".to_owned(),
+            GoalStatus::Produced { .. } => "work produced, waiting for its check".to_owned(),
+            GoalStatus::Completed { .. } => "completed: work produced and checked".to_owned(),
             GoalStatus::Failed { reason } => format!("failed: {reason}"),
         };
         println!("goal {id}: {status}");
@@ -304,6 +301,14 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     "pack `{}`: threshold {} (actions of that class and above wait for you)",
                     v["pack"].as_str().unwrap_or("?"),
                     v["threshold"]
+                );
+                println!(
+                    "budgets per root goal: ${:.2} of model spend (budget.spend_micros = {}), \
+                     {} model calls (budget.model_calls), {} actions (budget.actions)",
+                    v["budget_spend_micros"].as_u64().unwrap_or(0) as f64 / 1e6,
+                    v["budget_spend_micros"],
+                    v["budget_model_calls"],
+                    v["budget_actions"]
                 );
             }
             [set, key, value] if set == "set" => {

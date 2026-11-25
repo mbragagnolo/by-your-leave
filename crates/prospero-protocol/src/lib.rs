@@ -148,6 +148,8 @@ pub struct Context {
     pub previous_rejections: Vec<Vec<String>>,
     /// Earlier steps toward this goal, oldest first.
     pub history: Vec<Step>,
+    /// For a checker: the work it is to check.
+    pub work: Option<Value>,
 }
 
 /// One earlier step toward the goal: an action a role proposed, or a question
@@ -165,6 +167,14 @@ pub enum Step {
         options: Vec<String>,
         /// The human's answer, once given.
         answer: Option<String>,
+    },
+    /// Work a role handed in.
+    Work { role: String, output: Value },
+    /// A checker's verdict on the work before it.
+    Check {
+        checker: String,
+        passed: bool,
+        reasons: Vec<String>,
     },
 }
 

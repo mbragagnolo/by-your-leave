@@ -27,8 +27,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
+use crate::clock::Clock;
 use crate::config::{Config, RoleConfig};
-use crate::gateway::{self, KillSwitch};
+use crate::gateway::{self, Supervisor};
 use crate::human;
 use crate::log::{Actor, Event, EventId, EventLog, GoalId, LogError, LogReader, NewEvent, Scope};
 use crate::policy::{self, ActionFacts, Decision};
@@ -42,6 +43,7 @@ use crate::protocol::{
     PROTOCOL_VERSION, RoleSpec, Step, ToolSpec,
 };
 use crate::sandbox::{self, Sandbox};
+use crate::services::Services;
 use crate::state::{GoalStatus, State};
 use crate::tools::Registry;
 
@@ -147,9 +149,16 @@ pub enum Command {
         request: HumanRequest,
         reply: Sender<HumanResponse>,
     },
+    /// A timer has come due, from the clock (FR-DSP-3).
+    TimerDue { timer: EventId },
     /// Return from `serve`.
     Shutdown,
 }
+
+/// Timer purposes.
+const INVOCATION_TIMEOUT: &str = "invocation.timeout";
+const ACTION_TIMEOUT: &str = "action.timeout";
+const ESCALATION_DEADLINE: &str = "escalation.deadline";
 
 #[derive(Debug, Clone, PartialEq)]
 enum Hook {
@@ -171,12 +180,21 @@ enum Hook {
     Answer,
     /// Wake the role whose action or question was resolved.
     Continue,
+    /// A checker, woken by the work of the role it checks (on `work.produced`).
+    Checker(String),
+    /// Complete the goal, ask for a revision, or pass the work to the human
+    /// (on `check.passed` / `check.failed`).
+    Verdict,
+    /// Set the deadline of an escalation (on `action.escalated` / `escalation.raised`).
+    Deadline,
 }
 
 pub struct Kernel {
     // Declared first, so it is dropped first: stop taking requests before
     // anything else goes.
     _channel: Option<human::Server>,
+    /// Services the adapters need (D-37). Stopped when the kernel stops.
+    services: Services,
     log: EventLog,
     config: Config,
     scope: Scope,
@@ -187,7 +205,8 @@ pub struct Kernel {
     sandbox: Sandbox,
     options: KernelOptions,
     metrics: Metrics,
-    kill: Arc<KillSwitch>,
+    supervisor: Arc<Supervisor>,
+    clock: Clock,
     commands_tx: Sender<Command>,
     commands_rx: Receiver<Command>,
     /// Event streams to front ends. Shared with the channel, which adds to
@@ -224,6 +243,9 @@ impl Kernel {
             return Err(KernelError::SandboxLeak(open));
         }
 
+        let services = Services::start(&config.needed_services(), &data_dir.join("services"))
+            .map_err(KernelError::Config)?;
+
         let registry = Registry::load(&config.tool_dirs, &options.adapter_dir)
             .map_err(|e| KernelError::Config(format!("tools: {e}")))?;
         for role in &config.roles {
@@ -242,6 +264,9 @@ impl Kernel {
             for t in &role.subscribes {
                 hooks.push((t.clone(), Hook::Role(role.name.clone())));
             }
+            if role.checks.is_some() {
+                hooks.push(("work.produced".into(), Hook::Checker(role.name.clone())));
+            }
         }
         for (t, h) in [
             ("role.invoked", Hook::RunInvocation),
@@ -255,23 +280,39 @@ impl Kernel {
             ("action.failed", Hook::Continue),
             ("action.rejected", Hook::Continue),
             ("escalation.answered", Hook::Continue),
+            ("check.passed", Hook::Verdict),
+            ("check.failed", Hook::Verdict),
+            ("action.escalated", Hook::Deadline),
+            ("escalation.raised", Hook::Deadline),
         ] {
             hooks.push((t.into(), h));
         }
 
         let events = log.read_all()?;
         let state = State::replay(&events);
-        let kill = Arc::new(KillSwitch::default());
+        let supervisor = Arc::new(Supervisor::default());
         if let Some(reason) = &state.kill_switch {
-            kill.engage(reason);
+            supervisor.engage(reason);
         }
         let (commands_tx, commands_rx) = std::sync::mpsc::channel();
+        let clock = {
+            let tx = std::sync::Mutex::new(commands_tx.clone());
+            let sup = supervisor.clone();
+            Clock::start(Box::new(move |timer, interrupt| {
+                // A process past its deadline is stopped at once, even while
+                // the dispatcher is waiting on it; the dispatcher then logs it.
+                if let Some(tag) = interrupt {
+                    sup.interrupt(tag);
+                }
+                let _ = tx.lock().unwrap().send(Command::TimerDue { timer });
+            }))
+        };
         let subscribers = Subscribers::default();
         let channel = human::Server::start(
             &human::pipe_name(data_dir).map_err(KernelError::Channel)?,
             channel_handler(
                 commands_tx.clone(),
-                kill.clone(),
+                supervisor.clone(),
                 subscribers.clone(),
                 log_path.clone(),
             ),
@@ -280,6 +321,7 @@ impl Kernel {
 
         let mut kernel = Kernel {
             _channel: Some(channel),
+            services,
             scope: config.scope(),
             log,
             config,
@@ -290,7 +332,8 @@ impl Kernel {
             sandbox,
             options,
             metrics: Metrics::default(),
-            kill,
+            supervisor,
+            clock,
             commands_tx,
             commands_rx,
             subscribers,
@@ -298,10 +341,116 @@ impl Kernel {
             _lock: lock,
         };
         kernel.register_tools()?;
+        kernel.warn_about_config()?;
+        // Timers survive restarts: arm every one that has not fired.
+        let pending: Vec<(EventId, i64, Option<EventId>)> = kernel
+            .state
+            .timers
+            .iter()
+            .filter(|(_, t)| t.fired.is_none())
+            .map(|(id, t)| (*id, t.fires_at_ms, interrupt_tag(&t.purpose, t.subject)))
+            .collect();
+        for (id, at, tag) in pending {
+            kernel.clock.arm(id, at, tag);
+        }
         for e in &events {
             kernel.enqueue(e);
         }
         Ok(kernel)
+    }
+
+    /// FR-ROLE-7: a checker on the same model as the role it checks shares its
+    /// blind spots. Allowed, but logged.
+    fn warn_about_config(&mut self) -> Result<(), KernelError> {
+        let mut warnings = Vec::new();
+        for c in &self.config.roles {
+            let Some(checked) = &c.checks else { continue };
+            let Some(doer) = self.config.role(checked) else {
+                continue;
+            };
+            let (adapter, model) = self.config.model_identity(&c.model);
+            if (adapter.clone(), model.clone()) == self.config.model_identity(&doer.model) {
+                warnings.push(format!(
+                    "checker `{}` runs on the same model as `{}` ({adapter}: {model}), so it \
+                     shares its blind spots (D-13)",
+                    c.name, doer.name
+                ));
+            }
+        }
+        for message in warnings {
+            if !self.state.warnings.contains(&message) {
+                self.append(NewEvent::new(
+                    "config.warning",
+                    self.scope.clone(),
+                    Actor::Kernel,
+                    json!({ "code": "checker_same_model", "message": message }),
+                ))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the goal is over: completed, failed, or produced with no
+    /// checker to pass.
+    pub fn goal_finished(&self, goal: GoalId) -> bool {
+        match self.state.goals.get(&goal).map(|g| &g.status) {
+            Some(GoalStatus::Completed { .. } | GoalStatus::Failed { .. }) => true,
+            Some(GoalStatus::Produced { work }) => {
+                let author = self.state.works.get(work).map(|w| w.0.as_str());
+                author.is_none_or(|a| self.config.checkers_of(a).next().is_none())
+            }
+            _ => false,
+        }
+    }
+
+    /// Set a timer for `subject`, once, and arm the clock.
+    fn set_timer(
+        &mut self,
+        subject: &Event,
+        purpose: &str,
+        delay_s: u64,
+    ) -> Result<(), KernelError> {
+        if self.state.timer_for(subject.id, purpose).is_some() {
+            return Ok(());
+        }
+        let fires_at = self.clock.after(delay_s.saturating_mul(1000));
+        let timer = self.append(kernel_event(
+            subject,
+            "timer.set",
+            json!({
+                "timer_id": uuid::Uuid::now_v7().to_string(),
+                "fires_at_ms": fires_at,
+                "purpose": purpose,
+            }),
+        ))?;
+        self.clock
+            .arm(timer.id, fires_at, interrupt_tag(purpose, Some(subject.id)));
+        Ok(())
+    }
+
+    /// The timer that stopped `subject` has fired: log it and the timeout.
+    fn log_timeout(&mut self, subject: EventId, purpose: &str) -> Result<(), KernelError> {
+        let Some((set_id, t)) = self.state.timer_for(subject, purpose) else {
+            return Ok(());
+        };
+        if t.fired.is_some() {
+            return Ok(());
+        }
+        let timer_id = t.timer_id.clone();
+        let Some(set) = self.log.get(set_id)? else {
+            return Ok(());
+        };
+        let fired = self.append(kernel_event(
+            &set,
+            "timer.fired",
+            json!({ "timer_id": timer_id }),
+        ))?;
+        self.append(kernel_event(
+            &fired,
+            "task.timed_out",
+            json!({ "timer_id": timer_id }),
+        ))?;
+        Ok(())
     }
 
     /// Log each registered tool once per adapter version.
@@ -346,6 +495,11 @@ impl Kernel {
         &self.config
     }
 
+    /// (name, process id) of each service this kernel started (D-37).
+    pub fn services_started(&self) -> Vec<(String, u32)> {
+        self.services.started()
+    }
+
     /// A sender for commands to this kernel, for code in the same process.
     pub fn commands(&self) -> Sender<Command> {
         self.commands_tx.clone()
@@ -386,6 +540,12 @@ impl Kernel {
                 Hook::Observe => self.observe(&event)?,
                 Hook::Answer => self.apply_answer(&event)?,
                 Hook::Continue => self.continue_role(&event)?,
+                Hook::Checker(name) => self.start_role(&name, &event)?,
+                Hook::Verdict => self.verdict(&event)?,
+                Hook::Deadline => {
+                    let after = self.config.deadlines.escalation_s;
+                    self.set_timer(&event, ESCALATION_DEADLINE, after)?
+                }
             }
         }
         Ok(())
@@ -408,9 +568,69 @@ impl Kernel {
                     let response = self.handle_human(request);
                     let _ = reply.send(response);
                 }
+                Command::TimerDue { timer } => self.timer_due(timer)?,
                 Command::Shutdown => return Ok(()),
             }
         }
+    }
+
+    /// A timer from the clock. Deadlines of invocations and actions were
+    /// handled where the work stopped; an escalation's deadline is handled
+    /// here (D-36). A timer whose subject is settled does nothing.
+    fn timer_due(&mut self, timer: EventId) -> Result<(), KernelError> {
+        let Some(t) = self.state.timers.get(&timer).cloned() else {
+            return Ok(());
+        };
+        if t.fired.is_some() || t.purpose != ESCALATION_DEADLINE {
+            return Ok(());
+        }
+        let Some(subject) = t.subject else {
+            return Ok(());
+        };
+        let s = &self.state;
+        let action = s
+            .actions
+            .iter()
+            .find(|(_, a)| a.escalated == Some(subject))
+            .map(|(id, a)| (*id, a.answered.is_some() || a.rejected.is_some()));
+        let waiting = match action {
+            Some((_, settled)) => !settled,
+            None => {
+                s.questions
+                    .get(&subject)
+                    .is_some_and(|q| q.answered.is_none())
+                    || s.reviews
+                        .get(&subject)
+                        .is_some_and(|r| r.answered.is_none())
+            }
+        };
+        if !waiting {
+            return Ok(());
+        }
+        let Some(set) = self.log.get(timer)? else {
+            return Ok(());
+        };
+        let fired = self.append(kernel_event(
+            &set,
+            "timer.fired",
+            json!({ "timer_id": t.timer_id }),
+        ))?;
+        let hours = self.config.deadlines.escalation_s as f64 / 3600.0;
+        let reason = format!("no answer from the human within {hours} hours (D-36)");
+        if action.is_some() {
+            self.append(kernel_event(
+                &fired,
+                "action.rejected",
+                json!({ "by": "policy", "reason": reason }),
+            ))?;
+        } else {
+            self.append(kernel_event(
+                &fired,
+                "goal.failed",
+                json!({ "reason": reason }),
+            ))?;
+        }
+        Ok(())
     }
 
     // -- dispatch ----------------------------------------------------------
@@ -455,10 +675,12 @@ impl Kernel {
         let action = || s.action_of.get(&event.id).and_then(|a| s.actions.get(a));
         match hook {
             Hook::Role(name) => s.started.contains(&(event.id, name.clone())),
-            Hook::RunInvocation => s
-                .invocations
-                .get(&event.id)
-                .is_none_or(|i| i.outcome.is_some()),
+            Hook::RunInvocation => s.invocations.get(&event.id).is_none_or(|i| {
+                i.outcome.is_some()
+                    || i.goal
+                        .and_then(|g| s.goals.get(&g.goal_id))
+                        .is_some_and(|g| matches!(g.status, GoalStatus::Failed { .. }))
+            }),
             Hook::Retry => s.handled_rejections.contains(&event.id),
             Hook::Classify => action().is_none_or(|a| a.classified.is_some()),
             Hook::Decide => action().is_none_or(|a| {
@@ -467,17 +689,39 @@ impl Kernel {
             // While the kill switch is engaged an approved action waits; it is
             // queued again on release.
             Hook::Execute => {
-                self.kill.is_engaged()
+                self.supervisor.is_engaged()
                     || action().is_none_or(|a| a.executed.is_some() || a.failed.is_some())
             }
             Hook::Observe => action().is_none_or(|a| a.observation.is_some()),
-            Hook::Answer => action().is_none_or(|a| a.approved.is_some() || a.rejected.is_some()),
+            Hook::Answer => match action() {
+                Some(a) => a.approved.is_some() || a.rejected.is_some(),
+                None => !event.caused_by.is_some_and(|c| {
+                    s.reviews.contains_key(&c)
+                        && event
+                            .goal
+                            .and_then(|g| s.goals.get(&g.goal_id))
+                            .is_some_and(|g| !g.status.is_final())
+                }),
+            },
             Hook::Continue => {
                 s.consumed.contains(&event.id)
                     || (event.event_type == "escalation.answered"
                         && !event
                             .caused_by
                             .is_some_and(|c| s.questions.contains_key(&c)))
+            }
+            Hook::Checker(name) => {
+                let checked = self.config.role(name).and_then(|r| r.checks.as_deref());
+                let author = s.works.get(&event.id).map(|w| w.0.as_str());
+                author != checked || s.started.contains(&(event.id, name.clone()))
+            }
+            Hook::Verdict => s.checks.get(&event.id).is_none_or(|c| c.followed),
+            Hook::Deadline => {
+                // Only a role's question, a review or an action escalation.
+                let relevant = event.event_type == "action.escalated"
+                    || s.questions.contains_key(&event.id)
+                    || s.reviews.contains_key(&event.id);
+                !relevant || s.timer_for(event.id, ESCALATION_DEADLINE).is_some()
             }
         }
     }
@@ -553,18 +797,35 @@ impl Kernel {
             }
         };
         let Some(goal) = goal else { return Ok(()) };
-        if matches!(
-            s.goals.get(&goal.goal_id).map(|g| &g.status),
-            Some(GoalStatus::Produced { .. } | GoalStatus::Failed { .. })
-        ) {
+        if self.goal_finished(goal.goal_id) {
             return Ok(());
         }
+        self.invoke_again(event, &role, goal)
+    }
+
+    /// Invoke `role` again toward `goal`, caused by `event`, unless the goal
+    /// has used up its invocations or a budget.
+    fn invoke_again(
+        &mut self,
+        event: &Event,
+        role: &str,
+        goal: crate::log::GoalContext,
+    ) -> Result<(), KernelError> {
+        let s = &self.state;
         let used = s.goal_invocations.get(&goal.goal_id).copied().unwrap_or(0);
-        if used >= self.config.max_invocations_per_goal {
-            let reason = format!(
-                "the goal used its {} role invocations without producing work",
+        let budgets = s.budgets(self.scope.as_str());
+        let spent = s.used(goal.root_goal_id);
+        let stop = if used >= self.config.max_invocations_per_goal {
+            Some(format!(
+                "the goal used its {} role invocations without finishing",
                 self.config.max_invocations_per_goal
-            );
+            ))
+        } else {
+            policy::model_call_refused(spent, budgets)
+                .or_else(|| policy::action_refused(spent, budgets))
+                .map(|r| format!("stopped: {r}"))
+        };
+        if let Some(reason) = stop {
             self.append(kernel_event(
                 event,
                 "goal.failed",
@@ -591,7 +852,9 @@ impl Kernel {
                 vec![format!("role `{}` is not configured", inv.role)],
             );
         };
-        let context = self.assemble_context(invoked.id)?;
+        let context = self.assemble_context(invoked.id, &role)?;
+        let deadline = self.config.deadlines.invocation_s;
+        self.set_timer(invoked, INVOCATION_TIMEOUT, deadline)?;
         let mut agent = match self.sandbox.spawn() {
             Ok(a) => a,
             Err(e) => {
@@ -618,12 +881,15 @@ impl Kernel {
             role: RoleSpec {
                 name: role.name.clone(),
                 instructions: role.instructions.clone(),
-                output_schema: role.output_schema.clone(),
+                output_schema: role.work_schema(),
                 tools,
             },
             context,
         };
+        let supervisor = self.supervisor.clone();
+        let guard = supervisor.watch_agent(invoked.id, agent.killer());
         if let Err(e) = agent.send(&invoke) {
+            drop(guard);
             return self.reject(
                 invoked,
                 &role.name,
@@ -634,6 +900,7 @@ impl Kernel {
 
         let mut calls = 0usize;
         let mut model_version = String::new();
+        let mut refused = None;
         let outcome: Result<Value, Vec<String>> = loop {
             match agent.recv() {
                 Some(AgentToKernel::ModelRequest { request }) => {
@@ -643,7 +910,11 @@ impl Kernel {
                             self.config.max_model_calls_per_invocation
                         )]);
                     }
-                    let (reply, version) = self.model_call(invoked, &role, calls, request)?;
+                    let Some((reply, version)) = self.model_call(invoked, &role, calls, request)?
+                    else {
+                        refused = self.call_refusal(invoked);
+                        break Err(vec!["a budget refused the model call".into()]);
+                    };
                     if !version.is_empty() {
                         model_version = version;
                     }
@@ -659,12 +930,36 @@ impl Kernel {
                 }
             }
         };
+        drop(guard);
         agent.finish();
+
+        if let Some(reason) = refused {
+            // FR-MOD-5: the call was refused before it was made, and why is logged.
+            self.append(kernel_event(
+                invoked,
+                "goal.failed",
+                json!({ "reason": format!("model call refused: {reason}") }),
+            ))?;
+            return Ok(());
+        }
+        if self.supervisor.timed_out(invoked.id) {
+            self.log_timeout(invoked.id, INVOCATION_TIMEOUT)?;
+            return self.reject(
+                invoked,
+                &role.name,
+                inv.attempt,
+                vec![format!(
+                    "the invocation did not finish within its {} s deadline",
+                    self.config.deadlines.invocation_s
+                )],
+            );
+        }
 
         let proposal = outcome.and_then(|o| Proposal::parse(&o).map_err(|e| vec![e]));
         let actor = self.role_actor(&role, &model_version);
         match proposal {
-            Ok(Proposal::Work(output)) => match validate(&role.output_schema, &output) {
+            Ok(Proposal::Work(output)) => match validate(&role.work_schema(), &output) {
+                Ok(()) if role.checks.is_some() => self.record_verdict(invoked, actor, &output),
                 Ok(()) => self.accept(invoked, actor, &output),
                 Err(reasons) => self.reject(invoked, &role.name, inv.attempt, reasons),
             },
@@ -709,7 +1004,11 @@ impl Kernel {
 
     /// The context for an invocation, from the log and projection alone
     /// (FR-ROLE-2). No identifiers or times, so equal histories give equal bytes.
-    fn assemble_context(&self, invocation: EventId) -> Result<Context, KernelError> {
+    fn assemble_context(
+        &self,
+        invocation: EventId,
+        role: &RoleConfig,
+    ) -> Result<Context, KernelError> {
         let inv = &self.state.invocations[&invocation];
         let trigger = self.log.get(inv.trigger)?;
         let goal = inv
@@ -751,8 +1050,31 @@ impl Kernel {
                     options: q.options.clone(),
                     answer: q.answered.as_ref().map(|(_, a)| a.clone()),
                 });
+            } else if let Some((author, hash)) = self.state.works.get(&id) {
+                history.push(Step::Work {
+                    role: author.clone(),
+                    output: self.log.get_json(hash)?.unwrap_or(Value::Null),
+                });
+            } else if let Some(c) = self.state.checks.get(&id) {
+                history.push(Step::Check {
+                    checker: c.checker.clone(),
+                    passed: c.passed,
+                    reasons: c.reasons.clone(),
+                });
             }
         }
+        // A checker is given the work to check: the goal's latest.
+        let work = match role.checks {
+            Some(_) => match inv
+                .goal
+                .and_then(|g| self.state.latest_work.get(&g.goal_id))
+                .and_then(|w| self.state.works.get(w))
+            {
+                Some((_, hash)) => self.log.get_json(hash)?,
+                None => None,
+            },
+            None => None,
+        };
         Ok(Context {
             goal,
             trigger_type: trigger
@@ -762,19 +1084,30 @@ impl Kernel {
             trigger_payload: trigger.map(|t| t.payload).unwrap_or(Value::Null),
             previous_rejections: self.state.previous_rejections(invocation),
             history,
+            work,
         })
+    }
+
+    /// Why a budget refuses the next model call of this invocation's goal.
+    fn call_refusal(&self, invoked: &Event) -> Option<String> {
+        let goal = invoked.goal?;
+        policy::model_call_refused(
+            self.state.used(goal.root_goal_id),
+            self.state.budgets(self.scope.as_str()),
+        )
     }
 
     /// One model call through the gateway, logged in full (FR-MOD-3). If the
     /// log already holds call number `index` of this invocation with the same
     /// request, its response is returned and no model is called again.
+    /// `None`: a budget refuses the call (FR-MOD-5), and it is not made.
     fn model_call(
         &mut self,
         invoked: &Event,
         role: &RoleConfig,
         index: usize,
         request: ModelRequest,
-    ) -> Result<(KernelToAgent, String), KernelError> {
+    ) -> Result<Option<(KernelToAgent, String)>, KernelError> {
         let binding = self.config.models[&role.model].clone();
         let request_doc = json!({
             "adapter": binding.adapter,
@@ -791,7 +1124,10 @@ impl Kernel {
             && rec.request == request_hash
             && let Some(doc) = self.log.get_json(&rec.response)?
         {
-            return Ok((reply_from_response_doc(&doc), rec.model_version));
+            return Ok(Some((reply_from_response_doc(&doc), rec.model_version)));
+        }
+        if self.call_refusal(invoked).is_some() {
+            return Ok(None);
         }
 
         let adapter = &self.config.adapters[&binding.adapter];
@@ -804,6 +1140,8 @@ impl Kernel {
                 settings: binding.settings.clone(),
                 request,
             },
+            &self.supervisor,
+            invoked.id,
         );
         let model = binding.settings["model"]
             .as_str()
@@ -850,7 +1188,7 @@ impl Kernel {
         payload["request"] = json!(request_hash);
         payload["response"] = json!(response_hash);
         self.append(kernel_event(invoked, "model.called", payload))?;
-        Ok((reply_from_response_doc(&response_doc), version))
+        Ok(Some((reply_from_response_doc(&response_doc), version)))
     }
 
     fn accept(&mut self, invoked: &Event, actor: Actor, output: &Value) -> Result<(), KernelError> {
@@ -860,6 +1198,96 @@ impl Kernel {
             payload["summary"] = json!(summary);
         }
         self.append(role_event(invoked, actor, "work.produced", payload))?;
+        Ok(())
+    }
+
+    /// A checker's verdict (FR-ROLE-7): `check.passed` or `check.failed`, from
+    /// the checker, as a proposal like any other role output.
+    fn record_verdict(
+        &mut self,
+        invoked: &Event,
+        actor: Actor,
+        verdict: &Value,
+    ) -> Result<(), KernelError> {
+        let checker = match &actor {
+            Actor::Role { name, .. } => name.clone(),
+            _ => String::new(),
+        };
+        let (event_type, payload) = if verdict["passed"] == true {
+            ("check.passed", json!({ "criterion": checker }))
+        } else {
+            let reasons: Vec<&str> = verdict["reasons"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|r| r.as_str()).collect())
+                .unwrap_or_default();
+            let reason = if reasons.is_empty() {
+                "the checker gave no reason".to_owned()
+            } else {
+                reasons.join("; ")
+            };
+            (
+                "check.failed",
+                json!({ "criterion": checker, "reason": reason }),
+            )
+        };
+        self.append(role_event(invoked, actor, event_type, payload))?;
+        Ok(())
+    }
+
+    /// After a verdict: complete the goal, ask the author for a revision, or,
+    /// after too many failed checks, pass the work to the human (D-36).
+    fn verdict(&mut self, check: &Event) -> Result<(), KernelError> {
+        let Some(goal) = check.goal else {
+            return Ok(());
+        };
+        if self
+            .state
+            .goals
+            .get(&goal.goal_id)
+            .is_some_and(|g| g.status.is_final())
+        {
+            return Ok(());
+        }
+        let work = self.state.latest_work.get(&goal.goal_id).copied();
+        let author = work
+            .and_then(|w| self.state.works.get(&w))
+            .map(|w| w.0.clone())
+            .unwrap_or_default();
+        if check.event_type == "check.passed" {
+            let summary = work
+                .and_then(|w| self.log.get(w).ok().flatten())
+                .and_then(|w| w.payload["summary"].as_str().map(str::to_owned))
+                .unwrap_or_else(|| format!("work by `{author}` passed its check"));
+            self.append(kernel_event(
+                check,
+                "goal.completed",
+                json!({ "summary": summary }),
+            ))?;
+            return Ok(());
+        }
+        let failed = self
+            .state
+            .failed_checks
+            .get(&goal.goal_id)
+            .copied()
+            .unwrap_or(0);
+        if failed < self.config.max_failed_checks {
+            return self.invoke_again(check, &author, goal);
+        }
+        let question = format!(
+            "The work by `{author}` failed its check {failed} times. Last reasons: {}. \
+             Approve it as it is, or reject it?",
+            check.payload["reason"].as_str().unwrap_or("none given")
+        );
+        let mut new = NewEvent::new(
+            "escalation.raised",
+            check.scope.clone(),
+            Actor::Kernel,
+            json!({ "question": question, "options": ["approve", "reject"] }),
+        )
+        .caused_by(check.id);
+        new.goal = check.goal;
+        self.append(new)?;
         Ok(())
     }
 
@@ -920,7 +1348,8 @@ impl Kernel {
                                 approved_class: None,
                                 action: None,
                             },
-                            None,
+                            &self.supervisor,
+                            proposed.id,
                         );
                         match reply {
                             ToolReply::Classified { class, basis } if class <= 3 => {
@@ -977,6 +1406,12 @@ impl Kernel {
                 .map(|t| argument_errors(&t.input_schema, &a.arguments))
                 .unwrap_or_default(),
             class: a.classified.as_ref().map_or(3, |c| c.1),
+            over_budget: a.goal.and_then(|g| {
+                policy::action_refused(
+                    self.state.used(g.root_goal_id),
+                    self.state.budgets(self.scope.as_str()),
+                )
+            }),
         };
         let (event_type, payload) =
             match policy::decide(&facts, self.state.threshold(self.scope.as_str())) {
@@ -1004,6 +1439,8 @@ impl Kernel {
             ))?;
             return Ok(());
         };
+        let deadline = self.config.deadlines.action_s;
+        self.set_timer(approved, ACTION_TIMEOUT, deadline)?;
         let started = Instant::now();
         let reply = gateway::call_tool(
             &adapter.command,
@@ -1016,7 +1453,8 @@ impl Kernel {
                 approved_class: a.classified.as_ref().map(|c| c.1),
                 action: Some(id.to_string()),
             },
-            Some(&self.kill),
+            &self.supervisor,
+            approved.id,
         );
         let duration_ms = started.elapsed().as_millis() as u64;
         match reply {
@@ -1029,7 +1467,9 @@ impl Kernel {
                 ))?;
             }
             ToolReply::Error { message } => {
-                if self.kill.is_engaged() {
+                if self.supervisor.timed_out(approved.id) {
+                    self.log_timeout(approved.id, ACTION_TIMEOUT)?;
+                } else if self.supervisor.is_engaged() {
                     self.log_kill_switch()?;
                 }
                 self.append(kernel_event(
@@ -1067,6 +1507,24 @@ impl Kernel {
     }
 
     fn apply_answer(&mut self, answered: &Event) -> Result<(), KernelError> {
+        let review = answered
+            .caused_by
+            .is_some_and(|c| self.state.reviews.contains_key(&c));
+        if review {
+            let note = answered.payload["note"].as_str();
+            let (event_type, payload) = match answered.payload["answer"].as_str() {
+                Some("approve") => (
+                    "goal.completed",
+                    json!({ "summary": note.unwrap_or("approved by the human after failed checks") }),
+                ),
+                _ => (
+                    "goal.failed",
+                    json!({ "reason": note.unwrap_or("rejected by the human after failed checks") }),
+                ),
+            };
+            self.append(kernel_event(answered, event_type, payload))?;
+            return Ok(());
+        }
         let (event_type, payload) = match answered.payload["answer"].as_str() {
             Some("approve") => ("action.approved", json!({ "by": "human" })),
             _ => (
@@ -1130,10 +1588,8 @@ impl Kernel {
                 policy::check_value(&key, &value)?;
                 let old = self
                     .state
-                    .policy
-                    .get(&(self.scope.as_str().to_owned(), key.clone()))
-                    .cloned()
-                    .unwrap_or_else(|| json!(policy::DEFAULT_THRESHOLD));
+                    .policy_value(self.scope.as_str(), &key)
+                    .unwrap_or(Value::Null);
                 if old == value {
                     return Ok(json!({ "changed": false }));
                 }
@@ -1150,7 +1606,7 @@ impl Kernel {
                 if reason.trim().is_empty() {
                     return Err("give a reason".into());
                 }
-                self.kill.engage(&reason);
+                self.supervisor.engage(&reason);
                 self.log_kill_switch().map_err(err)?;
                 Ok(json!({ "engaged": true }))
             }
@@ -1159,7 +1615,7 @@ impl Kernel {
                     return Err("give a reason".into());
                 }
                 if self.state.kill_switch.is_none() {
-                    self.kill.release();
+                    self.supervisor.release();
                     return Ok(json!({ "engaged": false }));
                 }
                 self.append(NewEvent::new(
@@ -1169,7 +1625,7 @@ impl Kernel {
                     json!({ "reason": reason }),
                 ))
                 .map_err(err)?;
-                self.kill.release();
+                self.supervisor.release();
                 // Approved actions held by the switch run now.
                 let execute = self.hook_index(&Hook::Execute);
                 let held: Vec<EventId> = self
@@ -1205,7 +1661,7 @@ impl Kernel {
     fn log_kill_switch(&mut self) -> Result<(), KernelError> {
         if self.state.kill_switch.is_none() {
             let reason = self
-                .kill
+                .supervisor
                 .reason()
                 .unwrap_or_else(|| "engaged by the human".into());
             self.append(NewEvent::new(
@@ -1237,6 +1693,14 @@ impl Kernel {
                 return Err(bad("that question is already answered"));
             }
             q.goal
+        } else if let Some(r) = self.state.reviews.get(&id) {
+            if r.answered.is_some() {
+                return Err(bad("that review is already answered"));
+            }
+            if answer != "approve" && answer != "reject" {
+                return Err(bad("answer a review with `approve` or `reject`"));
+            }
+            r.goal
         } else if let Some(a) = self
             .state
             .actions
@@ -1270,9 +1734,13 @@ impl Kernel {
     }
 
     fn policy_view(&self) -> PolicyView {
+        let budgets = self.state.budgets(self.scope.as_str());
         PolicyView {
             pack: self.scope.as_str().to_owned(),
             threshold: self.state.threshold(self.scope.as_str()),
+            budget_spend_micros: budgets.spend_micros,
+            budget_model_calls: budgets.model_calls,
+            budget_actions: budgets.actions,
         }
     }
 
@@ -1286,6 +1754,7 @@ impl Kernel {
                     GoalStatus::Submitted => ("submitted", None),
                     GoalStatus::Working => ("working", None),
                     GoalStatus::Produced { work } => ("produced", Some(work.to_string())),
+                    GoalStatus::Completed { work } => ("completed", work.map(|w| w.to_string())),
                     GoalStatus::Failed { reason } => ("failed", Some(reason.clone())),
                 };
                 GoalView {
@@ -1332,6 +1801,21 @@ impl Kernel {
         events.sort_by_key(|e| e.seq);
         let events: Vec<Value> = events.iter().map(event_json).collect();
 
+        if let Some(r) = self.state.reviews.get(&id) {
+            return Ok(EscalationView {
+                id: id.to_string(),
+                kind: "review".into(),
+                goal: r.goal.map(|g| g.goal_id.to_string()),
+                role: "kernel".into(),
+                question: r.question.clone(),
+                options: vec!["approve".into(), "reject".into()],
+                tool: None,
+                arguments: None,
+                class: None,
+                basis: None,
+                events,
+            });
+        }
         if let Some(q) = self.state.questions.get(&id) {
             return Ok(EscalationView {
                 id: id.to_string(),
@@ -1387,7 +1871,10 @@ impl Kernel {
             return Ok(None);
         };
         let output = match &g.status {
-            GoalStatus::Produced { work } => match self.log.get(*work)? {
+            GoalStatus::Produced { work }
+            | GoalStatus::Completed {
+                work: Some(work), ..
+            } => match self.log.get(*work)? {
                 Some(e) => match e.payload["output"].as_str() {
                     Some(h) => self.log.get_json(h)?,
                     None => None,
@@ -1426,7 +1913,7 @@ impl Subscribers {
 /// connection.
 fn channel_handler(
     commands: Sender<Command>,
-    kill: Arc<KillSwitch>,
+    kill: Arc<Supervisor>,
     subscribers: Subscribers,
     log_path: PathBuf,
 ) -> Arc<human::Handler> {
@@ -1489,6 +1976,15 @@ fn channel_handler(
             }
         },
     )
+}
+
+/// The work a timer stops when it fires: an invocation or an action past its
+/// deadline. Escalation deadlines stop nothing; the dispatcher acts on them.
+fn interrupt_tag(purpose: &str, subject: Option<EventId>) -> Option<EventId> {
+    match purpose {
+        INVOCATION_TIMEOUT | ACTION_TIMEOUT => subject,
+        _ => None,
+    }
 }
 
 fn to_value(v: impl serde::Serialize) -> Value {

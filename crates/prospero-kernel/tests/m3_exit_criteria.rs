@@ -155,8 +155,14 @@ fn goal_events(k: &Kernel, goal: GoalId) -> Vec<Event> {
         .collect()
 }
 
+/// Event types in order. Deadline timers (M4) are left out: each invocation
+/// and action sets one, and their own tests are in `m4_exit_criteria.rs`.
 fn types(events: &[Event]) -> Vec<&str> {
-    events.iter().map(|e| e.event_type.as_str()).collect()
+    events
+        .iter()
+        .map(|e| e.event_type.as_str())
+        .filter(|t| *t != "timer.set")
+        .collect()
 }
 
 fn one<'a>(events: &'a [Event], t: &str) -> &'a Event {

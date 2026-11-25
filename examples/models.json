@@ -1,0 +1,66 @@
+{
+  "adapters": {
+    "anthropic": {
+      "command": "prospero-model-anthropic"
+    },
+    "chat": {
+      "command": "prospero-model-chat",
+      "needs": [
+        "ollama"
+      ]
+    }
+  },
+  "services": {
+    "ollama": {
+      "command": "ollama",
+      "args": [
+        "serve"
+      ],
+      "env": {
+        "OLLAMA_MAX_LOADED_MODELS": "1"
+      },
+      "pass_env": [
+        "OLLAMA_MODELS"
+      ]
+    }
+  },
+  "models": {
+    "claude-opus": {
+      "adapter": "anthropic",
+      "settings": {
+        "model": "claude-opus-5-5",
+        "max_tokens": 4000,
+        "effort": "low",
+        "fallbacks": "default"
+      },
+      "price": {
+        "input_micros_per_mtok": 4000000,
+        "output_micros_per_mtok": 20000000
+      }
+    },
+    "ollama-qwen3-14b": {
+      "adapter": "chat",
+      "settings": {
+        "base_url": "http://localhost:11434/v1",
+        "model": "qwen3:14b",
+        "max_tokens": 4000
+      },
+      "price": {
+        "input_micros_per_mtok": 0,
+        "output_micros_per_mtok": 0
+      }
+    },
+    "ollama-llama3.1": {
+      "adapter": "chat",
+      "settings": {
+        "base_url": "http://localhost:11434/v1",
+        "model": "llama3.1",
+        "max_tokens": 4000
+      },
+      "price": {
+        "input_micros_per_mtok": 0,
+        "output_micros_per_mtok": 0
+      }
+    }
+  }
+}

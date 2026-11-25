@@ -74,7 +74,7 @@ pub struct StatusView {
 pub struct GoalView {
     pub id: String,
     pub description: String,
-    /// `submitted`, `working`, `produced` or `failed`.
+    /// `submitted`, `working`, `produced`, `completed` or `failed`.
     pub status: String,
     pub detail: Option<String>,
 }
@@ -84,7 +84,8 @@ pub struct GoalView {
 pub struct EscalationView {
     /// The event to answer: `action.escalated` or `escalation.raised`.
     pub id: String,
-    /// `action` or `question`.
+    /// `action`, `question` (from a role) or `review` (work that failed its
+    /// checks, D-36).
     pub kind: String,
     pub goal: Option<String>,
     pub role: String,
@@ -103,4 +104,9 @@ pub struct PolicyView {
     pub pack: String,
     /// Actions of this class and above wait for the human.
     pub threshold: u8,
+    /// Per root goal: model spend in millionths of a US dollar, model calls,
+    /// and actions (D-35).
+    pub budget_spend_micros: u64,
+    pub budget_model_calls: u64,
+    pub budget_actions: u64,
 }

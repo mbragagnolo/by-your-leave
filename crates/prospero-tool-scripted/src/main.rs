@@ -8,6 +8,7 @@
 //!   "classes":  { "t.maybe": 0, "t.unsure": "error" }, // what classify answers
 //!   "fail":     { "t.broken": "simulated failure" },
 //!   "sleep_ms": { "t.slow": 30000 },
+//!   "crash":    { "t.crash": true },                 // exit with no reply
 //!   "credential": "prospero-test/tool" }
 //! ```
 //! With `credential`, execute reads that entry from the OS credential store, as
@@ -57,6 +58,9 @@ fn handle(call: &ToolCall) -> ToolReply {
         "execute" => {
             if let Some(ms) = s["sleep_ms"][t].as_u64() {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            if s["crash"][t] == true {
+                std::process::exit(3);
             }
             if let Some(message) = s["fail"][t].as_str() {
                 return ToolReply::Error {
