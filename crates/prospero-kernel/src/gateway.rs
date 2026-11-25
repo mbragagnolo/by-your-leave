@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use crate::container::{Sync, ToolSandbox};
 use crate::log::EventId;
 use crate::protocol::tool::{ToolCall, ToolReply};
 use crate::protocol::{AdapterCall, AdapterError, AdapterReply, MAX_LINE_BYTES};
@@ -26,6 +27,22 @@ use crate::tools::AdapterDecl;
 /// Environment variables an adapter process receives. Nothing else from the
 /// kernel's environment is passed on.
 const ADAPTER_ENV: &[&str] = &["SystemRoot", "TEMP", "TMP", "LOCALAPPDATA", "PATH"];
+
+/// What the kernel's own helpers (the container engine and the version tool, D-44) need beyond that to find
+/// the user's settings for them. They run as the user, outside any sandbox;
+/// none of it reaches a container.
+const HELPER_ENV: [&str; 10] = [
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "ProgramData",
+    "ProgramFiles",
+    "PATHEXT",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+];
 
 /// What kind of process a running one is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +58,9 @@ pub enum Kind {
 enum Proc {
     Child(Child),
     Agent(ProcessKiller),
+    /// A program the kernel runs to its end; with a docker program and a
+    /// container name, the client of that container (D-44).
+    Container(Child, Option<(std::path::PathBuf, String)>),
 }
 
 impl Proc {
@@ -50,6 +70,18 @@ impl Proc {
                 let _ = c.kill();
             }
             Proc::Agent(k) => k.kill(),
+            Proc::Container(c, named) => {
+                let _ = c.kill();
+                // A killed client leaves its container running: stop it.
+                if let Some((docker, name)) = named {
+                    let _ = Command::new(docker)
+                        .args(["kill", name.as_str()])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn();
+                }
+            }
         }
     }
 }
@@ -273,19 +305,137 @@ pub fn call(
 /// One request to a tool adapter, for `tag`. The adapter is started as its
 /// command and arguments, in the folder of its declaration, so a script it
 /// names by a relative path is found. Every operation but `classify` acts, so
-/// the kill switch stops it.
+/// the kill switch stops it. An adapter whose declaration asks for the
+/// sandbox runs in a Linux container instead (D-44, `container.rs`); the
+/// project syncs that made come back with the reply, for the kernel to log.
 pub fn call_tool(
     adapter: &AdapterDecl,
     call: &ToolCall,
     supervisor: &Supervisor,
     tag: EventId,
-) -> ToolReply {
+    sandbox: Option<&ToolSandbox>,
+) -> (ToolReply, Vec<Sync>) {
     let kind = if call.op == "classify" {
         Kind::Classify
     } else {
         Kind::Tool
     };
-    let start = (adapter.args.as_slice(), Some(adapter.dir.as_path()));
-    exchange(&adapter.command, start, call, (supervisor, Some(tag), kind))
-        .unwrap_or_else(|message| ToolReply::Error { message })
+    let mut syncs = Vec::new();
+    let result = match sandbox {
+        Some(sb) if adapter.sandbox => {
+            sb.call(adapter, call, (supervisor, Some(tag), kind), &mut syncs)
+        }
+        _ if adapter.sandbox => Err(format!(
+            "adapter `{}` asks for the sandbox, which is not prepared",
+            adapter.name
+        )),
+        _ => {
+            let start = (adapter.args.as_slice(), Some(adapter.dir.as_path()));
+            exchange(&adapter.command, start, call, (supervisor, Some(tag), kind))
+        }
+    };
+    (
+        result.unwrap_or_else(|message| ToolReply::Error { message }),
+        syncs,
+    )
+}
+
+/// Who may stop a helper process, and for what: the supervisor, the tag of
+/// the work it serves, and its kind. `None`: nothing waits on it (start-up).
+pub type Watch<'a> = Option<(&'a Supervisor, Option<EventId>, Kind)>;
+
+/// What a finished program printed.
+pub struct Ran {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Run a program to its end, with `input` on its stdin, and collect what it
+/// prints (at most `MAX_LINE_BYTES` of each stream). It gets the kernel's
+/// minimal adapter environment. While it runs it can be stopped through
+/// `watch`; if it is the client of a container named `container`, stopping
+/// it stops the container too, which a killed client alone would not.
+/// The tool sandbox's transport (D-44) starts every process through this.
+pub fn run_program(
+    program: &Path,
+    args: &[String],
+    input: Option<&str>,
+    watch: Watch,
+    container: Option<&str>,
+) -> Result<Ran, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .env_clear()
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for k in ADAPTER_ENV.iter().chain(&HELPER_ENV) {
+        if let Ok(v) = std::env::var(k) {
+            cmd.env(k, v);
+        }
+    }
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+    let mut owned = Some(child);
+    let child = owned.as_mut().expect("just set");
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let id = watch.map(|(supervisor, tag, kind)| {
+        let named = container.map(|n| (program.to_owned(), n.to_owned()));
+        let proc = Proc::Container(owned.take().expect("just set"), named);
+        (supervisor, supervisor.register(tag, kind, proc), tag, kind)
+    });
+    if let (Some(mut stdin), Some(text)) = (stdin, input) {
+        let _ = writeln!(stdin, "{text}");
+    }
+    // Read both streams at once, so a full pipe never blocks the program.
+    let err_reader = stderr.map(|e| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = e.take(MAX_LINE_BYTES as u64).read_to_string(&mut s);
+            s
+        })
+    });
+    let mut out = String::new();
+    if let Some(o) = stdout {
+        let _ = o.take(MAX_LINE_BYTES as u64).read_to_string(&mut out);
+    }
+    let err = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let mut status = None;
+    let mut stopped = None;
+    if let Some((supervisor, id, tag, kind)) = id {
+        if let Some(Proc::Container(mut child, _)) = supervisor.unregister(id) {
+            status = child.wait().ok();
+        }
+        stopped = supervisor.stop_reason(tag, kind);
+    } else if let Some(mut child) = owned {
+        status = child.wait().ok();
+    }
+    let success = status.is_some_and(|s| s.success());
+    // A program that finished its work did it, even if it was stopped just
+    // after: the log must say what happened.
+    if let (false, Some(reason)) = (success, stopped) {
+        // Report it stopped only once its container is gone.
+        if let Some(name) = container {
+            let _ = Command::new(program)
+                .args(["rm", "-f", name])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        return Err(reason.into());
+    }
+    Ok(Ran {
+        success,
+        stdout: out,
+        stderr: err,
+    })
 }

@@ -151,8 +151,17 @@ fn sandbox_cmd(args: &[String]) -> Result<(), String> {
             let sb = Sandbox::prepare(&options.agent_exe, &data.join("sandbox").join("bin"))?;
             let report = sandbox::self_test(&sb, &data.join("log.db"), &data)?;
             for c in &report.checks {
-                let verdict = if c.result.open { "OPEN  " } else { "closed" };
+                let verdict = match (c.result.open, sandbox::KNOWN_LIMITS.contains(&c.route)) {
+                    (false, _) => "closed",
+                    (true, true) => "KNOWN ",
+                    (true, false) => "OPEN  ",
+                };
                 println!("{verdict}  {:<36} {}", c.route, c.result.detail);
+            }
+            if !report.known_open().is_empty() {
+                println!(
+                    "\nKNOWN: open on every Windows machine, and not closed by Prospero (D-44)."
+                );
             }
             let open = report.open_routes();
             if open.is_empty() {

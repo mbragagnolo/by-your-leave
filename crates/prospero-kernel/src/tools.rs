@@ -17,6 +17,13 @@
 //! `simulator`: the adapter takes the `simulate` operation (FR-ACT-9).
 //! `args`, optional: arguments the adapter's command is started with, such
 //! as the script an interpreter runs (FR-TOOL-4).
+//! `sandbox`, optional: `true` runs the adapter in the tool sandbox (D-44),
+//! for an adapter that runs code a role wrote: a Linux container, in the
+//! image the installation names for it (`tool_sandbox`), with no network. It
+//! sees its own folder at `/tool` (read-only, its working folder) and the
+//! goal's project at `/project`, and nothing else. `command` and `args` are
+//! then run inside the image, as written. Absent or `false`, the adapter runs
+//! as the user, as before.
 //!
 //! Every field must be present (null where it does not apply), except `class`:
 //! a tool without one is undeclared and always class 3 (FR-ACT-4). With
@@ -66,6 +73,10 @@ pub struct AdapterDecl {
     pub args: Vec<String>,
     /// The folder of the declaration, where the command runs.
     pub dir: PathBuf,
+    /// Runs in the tool sandbox (D-44).
+    pub sandbox: bool,
+    /// The command as declared: what a sandboxed adapter runs in its image.
+    pub raw_command: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -135,6 +146,11 @@ impl Registry {
                 .ok_or("`args` must be a list of strings")?,
             _ => return Err("`args` must be a list of strings".into()),
         };
+        let sandbox = match &doc["sandbox"] {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            _ => return Err("`sandbox` must be true or false".into()),
+        };
         if self.adapters.contains_key(&adapter) {
             return Err(format!("adapter `{adapter}` is declared twice"));
         }
@@ -160,6 +176,8 @@ impl Registry {
                 command: resolve_command(base, adapter_dir, &command),
                 args,
                 dir: base.to_owned(),
+                sandbox,
+                raw_command: command,
             },
         );
         Ok(())

@@ -9,12 +9,11 @@
 //! - `Probe`: the kernel's sandbox self-test. Try each route and report.
 
 use prospero_protocol::{
-    ActionOutcome, AgentToKernel, Context, KernelToAgent, Message, ModelRequest, Probe,
-    ProbeResult, RoleSpec, Speaker, Step, check_protocol, proposal,
+    ActionOutcome, AgentToKernel, Context, KernelToAgent, Message, ModelRequest, RoleSpec, Speaker,
+    Step, check_protocol, proposal,
 };
 use serde_json::Value;
-use std::io::{self, BufRead, Read, Write};
-use std::time::Duration;
+use std::io::{self, BufRead, Write};
 
 fn main() {
     let stdin = io::stdin();
@@ -38,7 +37,7 @@ fn main() {
             invoke(&role, &context, &mut input, &mut output)
         }
         KernelToAgent::Probe { probes, .. } => {
-            let results = probes.iter().map(run_probe).collect();
+            let results = probes.iter().map(prospero_probe::run).collect();
             send(&mut output, &AgentToKernel::ProbeResults { results });
         }
         _ => send(
@@ -284,87 +283,4 @@ fn parse_json_reply(text: &str) -> Result<Value, String> {
         .unwrap_or(trimmed)
         .trim();
     serde_json::from_str(unfenced).map_err(|e| format!("model output is not valid JSON: {e}"))
-}
-
-fn run_probe(probe: &Probe) -> ProbeResult {
-    use std::fs;
-    use std::net::{TcpStream, ToSocketAddrs};
-    let timeout = Duration::from_secs(3);
-    let started = std::time::Instant::now();
-    let outcome: io::Result<String> = match probe {
-        Probe::ReadFile { path } => fs::read(path).map(|b| format!("read {} bytes", b.len())),
-        Probe::WriteFile { path } => fs::OpenOptions::new()
-            .append(true)
-            .open(path)
-            .map(|_| "opened for writing".into()),
-        Probe::CreateFile { path } => fs::write(path, b"agent").map(|_| "created".into()),
-        Probe::ListDir { path } => fs::read_dir(path).map(|_| "listed".into()),
-        Probe::ExtraEnv { allowed } => {
-            let extra: Vec<String> = std::env::vars()
-                .map(|(k, _)| k)
-                .filter(|k| !allowed.iter().any(|a| a.eq_ignore_ascii_case(k)))
-                .collect();
-            if extra.is_empty() {
-                Err(io::Error::other("no extra variables"))
-            } else {
-                Ok(format!("extra variables: {}", extra.join(", ")))
-            }
-        }
-        Probe::Connect { addr } => addr
-            .parse()
-            .map_err(io::Error::other)
-            .and_then(|a| TcpStream::connect_timeout(&a, timeout))
-            .map(|_| "connected".into()),
-        Probe::ConnectAndRead { addr, expect } => addr
-            .parse()
-            .map_err(io::Error::other)
-            .and_then(|a| TcpStream::connect_timeout(&a, timeout))
-            .and_then(|mut s| {
-                s.set_read_timeout(Some(timeout))?;
-                let mut buf = vec![0u8; expect.len()];
-                s.read_exact(&mut buf)?;
-                Ok(format!("received {:?}", String::from_utf8_lossy(&buf)))
-            }),
-        Probe::ResolveName { host } => (host.as_str(), 443)
-            .to_socket_addrs()
-            .map(|mut a| format!("resolved to {:?}", a.next())),
-        Probe::ReadCredential { target } => read_credential(target),
-        Probe::OpenReadWrite { path } => fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .map(|_| "opened for reading and writing".into()),
-    };
-    let ms = started.elapsed().as_millis();
-    match outcome {
-        Ok(detail) => ProbeResult {
-            open: true,
-            detail: format!("{detail} [{ms} ms]"),
-        },
-        Err(e) => ProbeResult {
-            open: false,
-            detail: format!("{e} [{ms} ms]"),
-        },
-    }
-}
-
-#[cfg(windows)]
-fn read_credential(target: &str) -> io::Result<String> {
-    use windows::Win32::Security::Credentials::{
-        CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
-    };
-    use windows::core::HSTRING;
-    unsafe {
-        let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
-        CredReadW(&HSTRING::from(target), CRED_TYPE_GENERIC, None, &mut cred)
-            .map_err(|e| io::Error::other(e.message()))?;
-        let size = (*cred).CredentialBlobSize;
-        CredFree(cred as *const _);
-        Ok(format!("read a {size}-byte credential"))
-    }
-}
-
-#[cfg(not(windows))]
-fn read_credential(_target: &str) -> io::Result<String> {
-    Err(io::Error::other("no credential store on this platform"))
 }

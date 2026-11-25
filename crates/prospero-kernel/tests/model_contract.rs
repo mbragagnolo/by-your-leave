@@ -51,6 +51,7 @@ fn options() -> KernelOptions {
         adapter_dir: dir,
         crash: None,
         insecure_test_grants: vec![],
+        insecure_tool_args: vec![],
     }
 }
 

@@ -4,6 +4,7 @@ members = [
     "crates/prospero-kernel",
     "crates/prospero-protocol",
     "crates/prospero-agent",
+    "crates/prospero-probe",
     "crates/prospero-model-scripted",
     "crates/prospero-model-anthropic",
     "crates/prospero-model-chat",

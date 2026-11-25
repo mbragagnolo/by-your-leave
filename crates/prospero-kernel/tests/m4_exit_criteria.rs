@@ -46,6 +46,7 @@ fn options() -> KernelOptions {
         adapter_dir: bin("prospero-agent").parent().unwrap().to_owned(),
         crash: None,
         insecure_test_grants: vec![],
+        insecure_tool_args: vec![],
     }
 }
 

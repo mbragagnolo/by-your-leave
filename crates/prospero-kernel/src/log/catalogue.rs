@@ -54,6 +54,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("action.executed", 1),
     ("action.failed", 1),
     ("action.undone", 1),
+    ("project.synced", 1),
     ("observation.recorded", 1),
     // Human
     ("escalation.raised", 1),

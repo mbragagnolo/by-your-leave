@@ -65,6 +65,7 @@ fn options() -> KernelOptions {
         adapter_dir: bin("prospero-agent").parent().unwrap().to_owned(),
         crash: None,
         insecure_test_grants: vec![],
+        insecure_tool_args: vec![],
     }
 }
 
@@ -287,7 +288,16 @@ fn agent_process_has_no_route_to_the_log_or_anything_else() {
     drop(EventLog::open(&log_path).unwrap());
     let sb = Sandbox::prepare(&bin("prospero-agent"), &dir.path().join("bin")).unwrap();
     let report = sandbox::self_test(&sb, &log_path, dir.path()).unwrap();
-    assert_eq!(report.checks.len(), 13);
+    // 13 routes since M3, and four onto the user's desktop since D-44.
+    assert_eq!(report.checks.len(), 17);
+    for route in [
+        "see the user's windows",
+        "copy the screen",
+        "read the clipboard",
+    ] {
+        let c = report.checks.iter().find(|c| c.route == route).unwrap();
+        assert!(!c.result.open, "{route}: {}", c.result.detail);
+    }
     let open = report.open_routes();
     assert!(
         open.is_empty(),

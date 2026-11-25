@@ -21,7 +21,7 @@ mod unsupported;
 #[cfg(not(windows))]
 pub use unsupported::{AgentProcess, AgentReader, AgentWriter, ProcessKiller, Sandbox};
 
-pub use selftest::{Check, Report, run as self_test};
+pub use selftest::{Check, KNOWN_LIMITS, Report, run as self_test};
 
 /// Name of the AppContainer profile every agent process runs in.
 pub const PROFILE: &str = "prospero.agent";
