@@ -720,7 +720,13 @@ fn volume_mount(volume: &str, target: &str) -> String {
 
 /// `--mount` value for a host folder. A field with a comma or a quote is
 /// quoted, as the engine reads the value as CSV.
+///
+/// The folder is made absolute first, with no `.` or `..` in it: folders
+/// named relative to the configuration file or the working folder (a
+/// relative `tool_dirs` entry, `--data`) would otherwise reach the engine,
+/// which refuses them on Windows.
 fn bind_mount(source: &Path, target: &str, readonly: bool) -> String {
+    let source = std::path::absolute(source).unwrap_or_else(|_| source.to_owned());
     let field = format!("source={}", source.display());
     let field = if field.contains([',', '"']) {
         format!("\"{}\"", field.replace('"', "\"\""))
@@ -771,7 +777,8 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     })
 }
 
-#[cfg(test)]
+/// These use Windows paths, where the engine is most particular.
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
@@ -785,5 +792,20 @@ mod tests {
             bind_mount(Path::new(r"C:\plain"), "/x", false),
             r"type=bind,source=C:\plain,target=/x"
         );
+    }
+
+    /// A folder named relative to the configuration file, as `tool_dirs`
+    /// may be, reaches the engine as an absolute path with no `..` in it:
+    /// the engine refuses anything else on Windows.
+    #[test]
+    fn a_relative_folder_is_mounted_by_its_absolute_path() {
+        let here = std::env::current_dir().unwrap();
+        let mount = bind_mount(Path::new(r"config\..\tools\boxed"), "/tool", true);
+        let expected = format!(
+            "type=bind,source={},target=/tool,readonly",
+            here.join("tools").join("boxed").display()
+        );
+        assert_eq!(mount, expected);
+        assert!(!mount.contains(".."));
     }
 }
