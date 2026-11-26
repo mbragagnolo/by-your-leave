@@ -299,8 +299,14 @@ fn below_threshold_executes_above_waits_and_breaking_policy_is_rejected() {
         ]
     );
 
-    // Approve one, reject the other.
-    for (view, answer) in waiting.iter().zip(["approve", "reject"]) {
+    // Approve one, reject the other. The goals run in parallel, so the list
+    // can come in either order: each answer is chosen by goal, not position.
+    for view in &waiting {
+        let answer = if view.goal == Some(publish.to_string()) {
+            "approve"
+        } else {
+            "reject"
+        };
         ok(k.handle_human(HumanRequest::Answer {
             escalation: view.id.clone(),
             answer: answer.into(),
