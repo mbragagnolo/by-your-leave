@@ -113,6 +113,22 @@ pub struct Criterion {
     pub tool: String,
     #[serde(default = "empty_object")]
     pub arguments: Value,
+    /// Where this criterion's failures go (K-4). Without it, the role whose
+    /// work failed does it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_fail: Option<OnFail>,
+}
+
+/// A route for a criterion's failures (K-4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OnFail {
+    /// A role: the nearest task before the failed one that this role did is
+    /// sent back, with the check's reasons, and every task after it runs
+    /// again. A role, not a plan item, because the planner names the items
+    /// only when the goal runs. With no such task before it, the failed
+    /// role does its work again, as without a route.
+    pub rework: String,
 }
 
 fn empty_object() -> Value {
@@ -212,6 +228,47 @@ impl Price {
             )
             + rate(r.output_tokens, self.output_micros_per_mtok);
         u64::try_from(total.div_ceil(1_000_000)).unwrap_or(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::Config;
+    use serde_json::json;
+
+    /// A pack whose `trier` has one criterion routed to `target`.
+    fn with_route(target: &str) -> Result<Config, String> {
+        let role = |name: &str| {
+            json!({ "name": name, "model": "m", "instructions": name,
+                    "output_schema": { "type": "object" } })
+        };
+        let cfg = json!({
+            "pack": "p",
+            "adapters": { "a": { "command": "a" } },
+            "models": { "m": { "adapter": "a", "settings": {},
+                "price": { "input_micros_per_mtok": 0, "output_micros_per_mtok": 0 } } },
+            "roles": [
+                { "name": "planner", "plans": true, "subscribes": ["goal.submitted"],
+                  "model": "m", "instructions": "plan" },
+                role("designer"), role("trier"),
+                { "name": "reviewer", "checks": "designer", "model": "m", "instructions": "r" }
+            ],
+            "criteria": { "trier": [
+                { "name": "try-it", "tool": "t", "on_fail": { "rework": target } }
+            ] }
+        });
+        Config::parse(&cfg.to_string())
+    }
+
+    #[test]
+    fn a_criterion_routes_its_failures_only_to_another_role_that_does_work() {
+        if let Err(e) = with_route("designer") {
+            panic!("{e}");
+        }
+        for target in ["nobody", "trier", "planner", "reviewer"] {
+            let e = with_route(target).unwrap_err();
+            assert!(e.contains("sends its failures to"), "{target}: {e}");
+        }
     }
 }
 
@@ -599,6 +656,19 @@ impl Config {
                         "config: each criterion of `{role}` needs its own name and an \
                          arguments object"
                     ));
+                }
+                if let Some(route) = &c.on_fail {
+                    let target = &route.rework;
+                    let works = self
+                        .role(target)
+                        .is_some_and(|x| !x.plans && x.checks.is_none());
+                    if !works || target == role {
+                        return Err(format!(
+                            "config: criterion `{}` of `{role}` sends its failures to \
+                             `{target}`, which must be another role that does work",
+                            c.name
+                        ));
+                    }
                 }
             }
         }

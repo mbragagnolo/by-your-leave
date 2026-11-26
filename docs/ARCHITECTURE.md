@@ -73,7 +73,7 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 ### 4.4 Role runtime  [FR-ROLE]
 
 - **Does:** when a hook fires for a role, assembles the role's context, calls its model through the model gateway, and returns the role's proposal to the kernel.
-- **Context assembly:** the triggering event, the relevant projection of the log scoped to the role and its task (its own history, retries and checks), the role's instructions, the skills it has loaded, and in a planned goal the plan, its task's item and the work of the items it comes after.
+- **Context assembly:** the triggering event, the relevant projection of the log scoped to the role and its task (its own history, retries and checks), the role's instructions, the skills it has loaded, and in a planned goal the plan, its task's item and the work of the items it comes after. The history holds every step of the task's thread in log order: the role's actions, questions and work, each check's verdict, and the action of each check criterion, which the kernel proposes between the work and its verdict. A role counting its own actions must skip those whose tool is a criterion's.
 - **Handlers.** A role may be a deterministic program instead of a model (D-39). It runs in the same sandbox, receives the same invocation, returns the same kind of proposal, and makes no model call.
 - **Runs:** in a process isolated from the kernel.
 - **Never:** keeps state between invocations, holds credentials, or calls tools.
@@ -204,7 +204,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 | Group | Types |
 |---|---|
 | Goals | `goal.submitted`, `goal.completed`, `goal.failed`, `goal.cancelled` |
-| Planning | `plan.created`, `task.assigned`, `task.completed`, `task.failed`, `task.blocked`, `task.resumed`, `task.timed_out` |
+| Planning | `plan.created`, `task.assigned`, `task.completed`, `task.failed`, `task.reopened`, `task.blocked`, `task.resumed`, `task.timed_out` |
 | Roles | `role.invoked`, `role.output_rejected`, `skill.loaded`, `model.called` |
 | Work | `work.produced`, `check.passed`, `check.failed` |
 | Actions | `action.proposed`, `action.classified`, `action.approved`, `action.rejected`, `action.escalated`, `action.executed`, `action.failed`, `action.undone`, `observation.recorded`, `project.synced` |
