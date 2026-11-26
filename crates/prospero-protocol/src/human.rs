@@ -26,6 +26,10 @@ pub enum HumanRequest {
         /// Run the goal against simulators (FR-ACT-9).
         #[serde(default)]
         simulate: bool,
+        /// The pack the goal is for (M6). May be left out while one pack is
+        /// loaded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pack: Option<String>,
     },
     /// Undo an executed action through its tool, within its undo window
     /// (FR-ACT-8). `action` is its `action.proposed` event.
@@ -43,10 +47,26 @@ pub enum HumanRequest {
         answer: String,
         note: Option<String>,
     },
+    /// The policy of the one loaded pack. With several, use `packs`.
     Policy,
     SetPolicy {
         key: String,
         value: Value,
+        /// The pack whose policy changes (M6). May be left out while one
+        /// pack is loaded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pack: Option<String>,
+    },
+    /// Every loaded pack, with its version and policy (`PackView`).
+    Packs,
+    /// Load a pack from the pack folders, or replace the loaded one of that
+    /// name, while the kernel runs (FR-PACK-2).
+    LoadPack {
+        name: String,
+    },
+    /// Stop running a pack. Refused while it has open goals.
+    RemovePack {
+        name: String,
     },
     EngageKillSwitch {
         reason: String,
@@ -76,7 +96,12 @@ pub enum HumanResponse {
 pub struct StatusView {
     pub goals: Vec<GoalView>,
     pub escalations: Vec<EscalationView>,
+    /// The first loaded pack's policy, kept for front ends written before
+    /// M6. `packs` has every pack's.
     pub policy: PolicyView,
+    /// Each loaded pack's policy, by pack name.
+    #[serde(default)]
+    pub packs: Vec<PolicyView>,
     /// The reason it was engaged, while it is engaged.
     pub kill_switch: Option<String>,
 }
@@ -84,6 +109,9 @@ pub struct StatusView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoalView {
     pub id: String,
+    /// The pack it runs under (M6).
+    #[serde(default)]
+    pub pack: String,
     pub description: String,
     /// `submitted`, `working`, `produced`, `completed` or `failed`.
     pub status: String,
@@ -120,4 +148,15 @@ pub struct PolicyView {
     pub budget_spend_micros: u64,
     pub budget_model_calls: u64,
     pub budget_actions: u64,
+}
+
+/// One loaded pack (M6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackView {
+    pub name: String,
+    pub version: String,
+    pub description: Option<String>,
+    /// Its goals that are not finished.
+    pub open_goals: u64,
+    pub policy: PolicyView,
 }

@@ -161,7 +161,18 @@ fn invariant_12_the_kernel_names_no_tool_or_domain() {
             .map(str::to_lowercase)
             .collect();
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        for word in ["workspace", "git", "kiln", "godot", "calendar", "game"] {
+        // The second example pack's domain too (M6). The first's, notes, is
+        // too common a word to forbid.
+        for word in [
+            "workspace",
+            "git",
+            "kiln",
+            "godot",
+            "calendar",
+            "game",
+            "errand",
+            "errands",
+        ] {
             if word == "git" && name == "container.rs" {
                 continue;
             }

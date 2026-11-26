@@ -1,11 +1,12 @@
 //! Kernel configuration: roles, model bindings and model adapters, defined by
 //! configuration alone (FR-ROLE-1, FR-MOD-4). One JSON file.
 //!
-//! The file names the pack the kernel runs. The pack's own part (its roles,
-//! check criteria, default limits) comes from a pack folder found in
-//! `pack_dirs` (`pack.rs`, D-38), or is written in this file directly, as the
-//! tests do. Model bindings, adapters, services and the folders of tools and
-//! skills belong to the installation, not to a pack, and stay here.
+//! The file names the packs the kernel runs (`packs`, or one `pack`). Each
+//! pack's own part (its roles, check criteria, default limits) comes from a
+//! pack folder found in `pack_dirs` (`pack.rs`, D-38), or, for one pack, is
+//! written in this file directly, as the tests do. Model bindings, adapters,
+//! services and the folders of tools and skills belong to the installation,
+//! not to a pack, and stay here (M6, D-45).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,84 +16,159 @@ use std::path::{Path, PathBuf};
 
 use crate::log::{Catalogue, Scope};
 
+/// The configuration file as written.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ConfigFile {
+    /// One pack. With `roles` here, the pack is written in this file.
+    #[serde(default)]
+    pack: Option<String>,
+    /// The packs to run, each found in `pack_dirs` (M6).
+    #[serde(default)]
+    packs: Vec<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    pack_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    skill_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    criteria: BTreeMap<String, Vec<Criterion>>,
+    #[serde(default)]
+    limits: BTreeMap<String, Value>,
+    #[serde(default)]
+    tool_classes: BTreeMap<String, u8>,
+    #[serde(default = "default_max_attempts")]
+    max_attempts: u32,
+    #[serde(default = "default_max_model_calls")]
+    max_model_calls_per_invocation: u32,
+    #[serde(default = "default_max_invocations_per_goal")]
+    max_invocations_per_goal: u32,
+    #[serde(default = "default_max_failed_checks")]
+    max_failed_checks: u32,
+    #[serde(default = "default_max_parallel")]
+    max_parallel: u32,
+    #[serde(default)]
+    final_review: bool,
+    #[serde(default)]
+    deadlines: Deadlines,
+    adapters: BTreeMap<String, AdapterConfig>,
+    #[serde(default)]
+    services: BTreeMap<String, ServiceConfig>,
+    models: BTreeMap<String, ModelBinding>,
+    #[serde(default)]
+    tool_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    tool_settings: BTreeMap<String, Value>,
+    #[serde(default)]
+    projects: Option<PathBuf>,
+    #[serde(default)]
+    tool_sandbox: BTreeMap<String, ToolSandboxConfig>,
+    #[serde(default)]
+    roles: Vec<RoleConfig>,
+}
+
+/// The installation's configuration and the packs it runs.
+#[derive(Debug, Clone)]
 pub struct Config {
-    pub pack: String,
-    /// What the pack is for: its capability descriptor (FR-PACK-1).
-    #[serde(default)]
-    pub description: Option<String>,
-    /// Folders holding pack folders (D-38). Used when `roles` is not given
-    /// here. Relative paths are relative to the configuration file.
-    #[serde(default)]
+    /// Folders holding pack folders (D-38). Relative paths in the file are
+    /// relative to it.
     pub pack_dirs: Vec<PathBuf>,
     /// Folders holding skills (`skills.rs`, D-41).
-    #[serde(default)]
     pub skill_dirs: Vec<PathBuf>,
-    /// Deterministic check criteria per role (FR-PACK-5): tool calls the
-    /// kernel makes on that role's work, in order, before any model checker.
-    #[serde(default)]
-    pub criteria: BTreeMap<String, Vec<Criterion>>,
-    /// The pack's default limits: policy keys and values (FR-POL-4). They may
-    /// only be stricter than the kernel's defaults; only the human loosens.
-    #[serde(default)]
-    pub limits: BTreeMap<String, Value>,
-    /// The folder the pack was loaded from, and its version. Set by the loader.
-    #[serde(skip)]
-    pub pack_dir: Option<PathBuf>,
-    #[serde(skip)]
-    pub pack_version: Option<String>,
     /// How many times a role is invoked for one trigger before the goal fails
-    /// (FR-ROLE-4).
-    #[serde(default = "default_max_attempts")]
+    /// (FR-ROLE-4). A pack may lower it for itself.
     pub max_attempts: u32,
     /// Model calls one invocation may make.
-    #[serde(default = "default_max_model_calls")]
     pub max_model_calls_per_invocation: u32,
     /// Role invocations one goal may take, counting every step and retry,
-    /// before it fails. Provisional until budgets exist (M4, B-28).
-    #[serde(default = "default_max_invocations_per_goal")]
+    /// before it fails (B-28). A pack may lower it for itself.
     pub max_invocations_per_goal: u32,
-    /// Failed checks before the work goes to the human (D-36).
-    #[serde(default = "default_max_failed_checks")]
+    /// Failed checks before the work goes to the human (D-36). A pack may
+    /// lower it for itself.
     pub max_failed_checks: u32,
-    /// Role invocations that may run at once (D-43). More wait their turn.
-    #[serde(default = "default_max_parallel")]
+    /// Role invocations that may run at once, in every pack (D-43). More
+    /// wait their turn.
     pub max_parallel: u32,
-    /// Pass a goal's finished result to the human for a last review before
-    /// it is completed.
-    #[serde(default)]
-    pub final_review: bool,
     /// Deadlines, in seconds. Each becomes a timer from the clock (FR-DSP-3).
-    #[serde(default)]
+    /// A pack may shorten them for itself.
     pub deadlines: Deadlines,
     /// Model adapters by name. `command` is a path, or a file name looked up
     /// in the kernel's adapter directory.
     pub adapters: BTreeMap<String, AdapterConfig>,
     /// Background services adapters may need (D-37).
-    #[serde(default)]
     pub services: BTreeMap<String, ServiceConfig>,
     pub models: BTreeMap<String, ModelBinding>,
-    /// Folders holding tool declarations (`tools.rs`). Relative paths are
-    /// relative to the configuration file.
-    #[serde(default)]
+    /// Folders holding tool declarations (`tools.rs`): one registry for
+    /// every pack (FR-TOOL-1).
     pub tool_dirs: Vec<PathBuf>,
     /// Settings passed to each tool adapter, by adapter name. Never a
     /// credential: adapters hold their own (FR-TOOL-3).
-    #[serde(default)]
     pub tool_settings: BTreeMap<String, Value>,
     /// The folder projects live in (D-40, D-44): each goal's project is the
     /// folder `<projects>/<project>`, which every tool call carries as
     /// `project_dir`. Absolute. Without it, tools get no project folder.
-    #[serde(default)]
     pub projects: Option<PathBuf>,
     /// For each adapter that runs in the tool sandbox, by adapter name, the
     /// container image it runs in (D-44). Images belong to the installation,
     /// not to a pack, and are built or pulled by it: the kernel never fetches.
-    #[serde(default)]
     pub tool_sandbox: BTreeMap<String, ToolSandboxConfig>,
-    #[serde(default)]
+    /// The packs, by name.
+    pub packs: BTreeMap<String, Pack>,
+}
+
+/// One pack as the kernel runs it (FR-PACK-1): its roles, criteria and
+/// limits, with the installation's caps already tightened by its own.
+#[derive(Debug, Clone)]
+pub struct Pack {
+    pub name: String,
+    /// What the pack is for: its capability descriptor (FR-PACK-1).
+    pub description: Option<String>,
+    /// `<version>+<folder hash>`, or `inline+<hash>` for a pack written in
+    /// the configuration file.
+    pub version: String,
+    /// The folder it was loaded from, if any.
+    pub dir: Option<PathBuf>,
     pub roles: Vec<RoleConfig>,
+    /// Deterministic check criteria per role (FR-PACK-5): tool calls the
+    /// kernel makes on that role's work, in order, before any model checker.
+    pub criteria: BTreeMap<String, Vec<Criterion>>,
+    /// The pack's default limits: policy keys and values (FR-POL-4). They may
+    /// only be stricter than the kernel's defaults; only the human loosens.
+    pub limits: BTreeMap<String, Value>,
+    /// Pass a goal's finished result to the human for a last review before
+    /// it is completed.
+    pub final_review: bool,
+    /// Classes this pack gives tools, above their declared class
+    /// (FR-POL-6): never below it.
+    pub tool_classes: BTreeMap<String, u8>,
+    pub max_attempts: u32,
+    pub max_invocations_per_goal: u32,
+    pub max_failed_checks: u32,
+    pub deadlines: Deadlines,
+}
+
+impl Pack {
+    pub fn scope(&self) -> Scope {
+        Scope::pack(&self.name).expect("checked at load")
+    }
+
+    pub fn role(&self, name: &str) -> Option<&RoleConfig> {
+        self.roles.iter().find(|r| r.name == name)
+    }
+
+    /// The roles that check `role`'s work.
+    pub fn checkers_of(&self, role: &str) -> impl Iterator<Item = &RoleConfig> {
+        self.roles
+            .iter()
+            .filter(move |r| r.checks.as_deref() == Some(role))
+    }
+
+    /// Whether a role's work is checked: by criteria, a checker role, or both.
+    pub fn checked(&self, role: &str) -> bool {
+        self.criteria.get(role).is_some_and(|c| !c.is_empty())
+            || self.checkers_of(role).next().is_some()
+    }
 }
 
 /// How one adapter runs in the tool sandbox (D-44).
@@ -135,7 +211,7 @@ fn empty_object() -> Value {
     Value::Object(Default::default())
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Deadlines {
     /// A role invocation, model calls included, must end within this.
@@ -454,78 +530,201 @@ impl RoleConfig {
 }
 
 impl Config {
-    /// Read the configuration file and, unless it defines the roles itself,
-    /// the pack it names from `pack_dirs`.
+    /// Read the configuration file and the packs it names: from `pack_dirs`,
+    /// or the one pack it defines itself.
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read config {}: {e}", path.display()))?;
-        let mut config: Config = serde_json::from_str(&text).map_err(|e| format!("config: {e}"))?;
+        let mut file: ConfigFile =
+            serde_json::from_str(&text).map_err(|e| format!("config: {e}"))?;
         let base = path.parent().unwrap_or(Path::new("."));
-        for dir in config
+        for dir in file
             .tool_dirs
             .iter_mut()
-            .chain(config.pack_dirs.iter_mut())
-            .chain(config.skill_dirs.iter_mut())
+            .chain(file.pack_dirs.iter_mut())
+            .chain(file.skill_dirs.iter_mut())
         {
             if dir.is_relative() {
                 *dir = base.join(&*dir);
             }
         }
-        if config.roles.is_empty() && !config.pack_dirs.is_empty() {
-            crate::pack::load_into(&mut config)?;
-        } else {
-            resolve_role_files(&mut config.roles, base)?;
-        }
-        config.check()?;
-        Ok(config)
+        Self::build(file, base)
     }
 
-    /// A configuration given as text, with its roles in it. Instruction
-    /// files are relative to the working folder.
+    /// A configuration given as text, with its one pack's roles in it.
+    /// Instruction files are relative to the working folder.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut config: Config = serde_json::from_str(text).map_err(|e| format!("config: {e}"))?;
-        resolve_role_files(&mut config.roles, Path::new("."))?;
+        let file: ConfigFile = serde_json::from_str(text).map_err(|e| format!("config: {e}"))?;
+        Self::build(file, Path::new("."))
+    }
+
+    fn build(mut file: ConfigFile, base: &Path) -> Result<Self, String> {
+        // As before M6: a pack named with `pack` is written here when this
+        // file has roles, or no pack folders to find it in.
+        let inline = file.packs.is_empty()
+            && file.pack.is_some()
+            && (!file.roles.is_empty() || file.pack_dirs.is_empty());
+        let mut names = std::mem::take(&mut file.packs);
+        if let Some(p) = file.pack.take() {
+            names.insert(0, p);
+        }
+        if !file.roles.is_empty() && !inline {
+            return Err(
+                "config: roles written in the configuration make one pack, named by `pack`".into(),
+            );
+        }
+        if names.is_empty() {
+            return Err("config: name the packs to run, in `packs`".into());
+        }
+        if !inline
+            && (!file.criteria.is_empty()
+                || !file.limits.is_empty()
+                || !file.tool_classes.is_empty()
+                || file.final_review
+                || file.description.is_some())
+        {
+            return Err(
+                "config: `criteria`, `limits`, `tool_classes`, `final_review` and \
+                        `description` belong to a pack; set them in its pack.json"
+                    .into(),
+            );
+        }
+        let mut config = Config {
+            pack_dirs: file.pack_dirs,
+            skill_dirs: file.skill_dirs,
+            max_attempts: file.max_attempts,
+            max_model_calls_per_invocation: file.max_model_calls_per_invocation,
+            max_invocations_per_goal: file.max_invocations_per_goal,
+            max_failed_checks: file.max_failed_checks,
+            max_parallel: file.max_parallel,
+            deadlines: file.deadlines,
+            adapters: file.adapters,
+            services: file.services,
+            models: file.models,
+            tool_dirs: file.tool_dirs,
+            tool_settings: file.tool_settings,
+            projects: file.projects,
+            tool_sandbox: file.tool_sandbox,
+            packs: BTreeMap::new(),
+        };
         config.check()?;
+        if inline {
+            let mut roles = file.roles;
+            resolve_role_files(&mut roles, base)?;
+            let name = names.pop().unwrap();
+            let mut pack = Pack {
+                name,
+                description: file.description,
+                version: String::new(),
+                dir: None,
+                roles,
+                criteria: file.criteria,
+                limits: file.limits,
+                final_review: file.final_review,
+                tool_classes: file.tool_classes,
+                max_attempts: config.max_attempts,
+                max_invocations_per_goal: config.max_invocations_per_goal,
+                max_failed_checks: config.max_failed_checks,
+                deadlines: config.deadlines.clone(),
+            };
+            pack.version = inline_version(&pack);
+            config.check_pack(&pack)?;
+            config.packs.insert(pack.name.clone(), pack);
+        } else {
+            for name in names {
+                if config.packs.contains_key(&name) {
+                    return Err(format!("config: pack `{name}` is named twice"));
+                }
+                let pack = config.load_pack(&name)?;
+                config.packs.insert(name, pack);
+            }
+        }
         Ok(config)
     }
 
-    /// The pack's version: the loader's for a pack folder; for roles written
-    /// in the configuration, a hash of what they define.
-    pub fn pack_version(&self) -> String {
-        if let Some(v) = &self.pack_version {
-            return v.clone();
+    /// Read the pack `name` from `pack_dirs` and check it against this
+    /// installation, as at start: also for a pack loaded or replaced while
+    /// the kernel runs (FR-PACK-2).
+    pub fn load_pack(&self, name: &str) -> Result<Pack, String> {
+        let (dir, file, hash) = crate::pack::find(&self.pack_dirs, name)?;
+        let named = |e: String| format!("pack `{name}`: {}", e.trim_start_matches("config: "));
+        let mut roles = file.roles;
+        resolve_role_files(&mut roles, &dir).map_err(named)?;
+        let deadlines = Deadlines {
+            invocation_s: tighten(
+                "deadlines.invocation_s",
+                file.deadlines.invocation_s,
+                self.deadlines.invocation_s,
+            )
+            .map_err(named)?,
+            action_s: tighten(
+                "deadlines.action_s",
+                file.deadlines.action_s,
+                self.deadlines.action_s,
+            )
+            .map_err(named)?,
+            escalation_s: tighten(
+                "deadlines.escalation_s",
+                file.deadlines.escalation_s,
+                self.deadlines.escalation_s,
+            )
+            .map_err(named)?,
+        };
+        let cap = |key: &str, own: Option<u32>, installation: u32| {
+            tighten(key, own.map(u64::from), u64::from(installation)).map(|v| v as u32)
+        };
+        let pack = Pack {
+            name: file.name,
+            description: Some(file.description),
+            version: format!("{}+{hash}", file.version),
+            dir: Some(dir),
+            roles,
+            criteria: file.criteria,
+            limits: file.limits,
+            final_review: file.final_review,
+            tool_classes: file.tool_classes,
+            max_attempts: cap("max_attempts", file.max_attempts, self.max_attempts)
+                .map_err(named)?,
+            max_invocations_per_goal: cap(
+                "max_invocations_per_goal",
+                file.max_invocations_per_goal,
+                self.max_invocations_per_goal,
+            )
+            .map_err(named)?,
+            max_failed_checks: cap(
+                "max_failed_checks",
+                file.max_failed_checks,
+                self.max_failed_checks,
+            )
+            .map_err(named)?,
+            deadlines,
+        };
+        self.check_pack(&pack).map_err(named)?;
+        Ok(pack)
+    }
+
+    /// The pack an event belongs to, if it is loaded.
+    pub fn pack(&self, scope: &Scope) -> Option<&Pack> {
+        match scope {
+            Scope::Pack(name) => self.packs.get(name),
+            Scope::Kernel => None,
         }
-        let doc = serde_json::json!({
-            "roles": self.roles,
-            "criteria": self.criteria,
-            "limits": self.limits,
-            "final_review": self.final_review,
-        });
-        let digest = sha2::Sha256::digest(doc.to_string().as_bytes());
-        let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-        format!("inline+{hex}")
-    }
-
-    pub fn scope(&self) -> Scope {
-        Scope::pack(&self.pack).expect("checked at load")
-    }
-
-    pub fn role(&self, name: &str) -> Option<&RoleConfig> {
-        self.roles.iter().find(|r| r.name == name)
-    }
-
-    /// The roles that check `role`'s work.
-    pub fn checkers_of(&self, role: &str) -> impl Iterator<Item = &RoleConfig> {
-        self.roles
-            .iter()
-            .filter(move |r| r.checks.as_deref() == Some(role))
     }
 
     /// The services to start: those needed by the adapter of a model some
     /// role uses.
     pub fn needed_services(&self) -> BTreeMap<String, ServiceConfig> {
         let mut out = BTreeMap::new();
-        for role in self.roles.iter().filter(|r| r.handler.is_none()) {
+        for pack in self.packs.values() {
+            out.extend(self.services_of(pack));
+        }
+        out
+    }
+
+    /// The services the roles of one pack need.
+    pub fn services_of(&self, pack: &Pack) -> BTreeMap<String, ServiceConfig> {
+        let mut out = BTreeMap::new();
+        for role in pack.roles.iter().filter(|r| r.handler.is_none()) {
             let adapter = &self.adapters[&self.models[&role.model].adapter];
             for s in &adapter.needs {
                 out.insert(s.clone(), self.services[s].clone());
@@ -543,8 +742,8 @@ impl Config {
         )
     }
 
+    /// What holds for the installation, whatever packs it runs.
     fn check(&self) -> Result<(), String> {
-        Scope::pack(&self.pack).map_err(|e| format!("config: {e}"))?;
         if self.max_attempts == 0
             || self.max_model_calls_per_invocation == 0
             || self.max_invocations_per_goal == 0
@@ -573,10 +772,16 @@ impl Config {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// What holds for one pack: its roles, criteria and limits.
+    fn check_pack(&self, pack: &Pack) -> Result<(), String> {
+        Scope::pack(&pack.name).map_err(|e| format!("config: {e}"))?;
         let catalogue = Catalogue::kernel().map_err(|e| e.to_string())?;
         let known: BTreeSet<&str> = catalogue.types().map(|(t, _)| t).collect();
         let mut names = BTreeSet::new();
-        for role in &self.roles {
+        for role in &pack.roles {
             let r = &role.name;
             if !names.insert(r.as_str()) {
                 return Err(format!("config: role `{r}` is defined twice"));
@@ -597,12 +802,12 @@ impl Config {
             }
             match &role.checks {
                 Some(checked) => {
-                    if checked == r || !self.roles.iter().any(|x| &x.name == checked) {
+                    if checked == r || !pack.roles.iter().any(|x| &x.name == checked) {
                         return Err(format!(
                             "config: role `{r}` checks `{checked}`, which is not another role"
                         ));
                     }
-                    if self.checkers_of(checked).count() > 1 {
+                    if pack.checkers_of(checked).count() > 1 {
                         return Err(format!(
                             "config: `{checked}` has more than one checker role; further checks \
                              of its work go in `criteria`"
@@ -616,7 +821,7 @@ impl Config {
                     }
                 }
                 // A role with no subscriptions is woken only by tasks.
-                None if role.subscribes.is_empty() && !self.roles.iter().any(|x| x.plans) => {
+                None if role.subscribes.is_empty() && !pack.roles.iter().any(|x| x.plans) => {
                     return Err(format!("config: role `{r}` subscribes to no events"));
                 }
                 None => {}
@@ -640,8 +845,8 @@ impl Config {
                     format!("config: role `{r}` output_schema is not a valid JSON Schema: {e}")
                 })?;
         }
-        for (role, list) in &self.criteria {
-            match self.role(role) {
+        for (role, list) in &pack.criteria {
+            match pack.role(role) {
                 Some(x) if !x.plans && x.checks.is_none() => {}
                 _ => {
                     return Err(format!(
@@ -659,7 +864,7 @@ impl Config {
                 }
                 if let Some(route) = &c.on_fail {
                     let target = &route.rework;
-                    let works = self
+                    let works = pack
                         .role(target)
                         .is_some_and(|x| !x.plans && x.checks.is_none());
                     if !works || target == role {
@@ -672,13 +877,51 @@ impl Config {
                 }
             }
         }
-        for (key, value) in &self.limits {
+        for (key, value) in &pack.limits {
             crate::policy::check_value(key, value).map_err(|e| format!("config: limits: {e}"))?;
             crate::policy::check_tightens(key, value)
                 .map_err(|e| format!("config: limits: {e}"))?;
         }
+        for (tool, class) in &pack.tool_classes {
+            if *class > 3 {
+                return Err(format!(
+                    "config: tool_classes: `{tool}` is given class {class}; classes run from 0 \
+                     to 3"
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+/// A pack's own value for one of the installation's caps: never above it
+/// (FR-POL-6), never zero.
+fn tighten(key: &str, own: Option<u64>, installation: u64) -> Result<u64, String> {
+    match own {
+        None => Ok(installation),
+        Some(0) => Err(format!("`{key}` must be at least 1")),
+        Some(v) if v > installation => Err(format!(
+            "`{key}` is {v}, above the installation's {installation}: a pack may only tighten it"
+        )),
+        Some(v) => Ok(v),
+    }
+}
+
+/// The version of a pack written in the configuration: a hash of what it
+/// defines.
+fn inline_version(pack: &Pack) -> String {
+    let mut doc = serde_json::json!({
+        "roles": pack.roles,
+        "criteria": pack.criteria,
+        "limits": pack.limits,
+        "final_review": pack.final_review,
+    });
+    if !pack.tool_classes.is_empty() {
+        doc["tool_classes"] = serde_json::json!(pack.tool_classes);
+    }
+    let digest = sha2::Sha256::digest(doc.to_string().as_bytes());
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("inline+{hex}")
 }
 
 /// Read each role's `instructions_file`, relative to `base`, into its

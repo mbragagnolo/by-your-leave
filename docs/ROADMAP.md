@@ -103,6 +103,8 @@ These three are cheap now and very hard to add later. They apply from the milest
 
 **Build:** a second reference pack in a domain unlike the first, sharing at least one tool with it. Shared tool registry with per-pack grants. Pack-scoped hooks.
 
+**The second real pack lives elsewhere** (D-45). The house organiser is built in `shoggoth`, on a release of this milestone's kernel. This repository builds and tests the kernel's side against small example packs of its own; the check that both real packs run on one kernel at once is made in `shoggoth`.
+
 This milestone is the test of HR-1. **Every kernel change it forces is a finding: record each one in `DECISIONS.md`.** If the kernel needs domain-specific logic to fit the second pack, the abstraction is wrong and must be fixed here, not worked around.
 
 **Exit criteria**
