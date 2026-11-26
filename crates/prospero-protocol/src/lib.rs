@@ -175,11 +175,16 @@ pub struct ToolSpec {
 }
 
 /// Everything the role knows on this invocation, assembled by the kernel from
-/// the log (FR-ROLE-2). Contains no identifiers or times, so the same history
-/// gives byte-identical input.
+/// the log (FR-ROLE-2). Contains no identifiers, and no time unless the role
+/// asks for one, so the same history gives byte-identical input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Context {
     pub goal: Option<String>,
+    /// When this invocation started, RFC 3339 UTC, for a role whose
+    /// configuration asks for it (`clock`). From the log, so a replay gives
+    /// the same input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
     pub trigger_type: String,
     pub trigger_payload: Value,
     /// Reasons each earlier attempt at this invocation was rejected, oldest first.

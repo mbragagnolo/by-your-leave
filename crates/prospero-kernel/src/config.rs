@@ -432,6 +432,16 @@ pub struct RoleConfig {
     /// when the kernel opens.
     #[serde(default)]
     pub tools: Vec<String>,
+    /// For a tool in `tools`, a JSON Schema its arguments must also match
+    /// (B-80): the grant holds only for those arguments, such as paths under
+    /// one folder. An action outside it is rejected as not granted.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_arguments: BTreeMap<String, Value>,
+    /// Tell the role when its invocation started, in UTC (B-80). The time
+    /// is the logged one, so a replay gives the same input; a role without
+    /// it gets byte-identical input for the same history (FR-ROLE-2).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clock: bool,
     /// Skills this role may load (FR-SKL-1), by name. A skill grants no tool.
     #[serde(default)]
     pub skills: Vec<String>,
@@ -830,6 +840,23 @@ impl Config {
                 return Err(format!(
                     "config: planner `{r}` must subscribe to an event and check nothing"
                 ));
+            }
+            for (tool, schema) in &role.tool_arguments {
+                if !role.tools.contains(tool) {
+                    return Err(format!(
+                        "config: role `{r}` has tool_arguments for `{tool}`, which it is not \
+                         granted"
+                    ));
+                }
+                jsonschema::options()
+                    .with_draft(jsonschema::Draft::Draft202012)
+                    .build(schema)
+                    .map_err(|e| {
+                        format!(
+                            "config: role `{r}`: tool_arguments for `{tool}` is not a valid \
+                             JSON Schema: {e}"
+                        )
+                    })?;
             }
             for t in &role.subscribes {
                 if !known.contains(t.as_str()) {
