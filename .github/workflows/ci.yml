@@ -8,13 +8,18 @@ on:
       - "docs/**"
       - "**/*.md"
   pull_request:
+    # `labeled` starts the Windows job when a pull request gets `windows-ci`.
+    types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - "docs/**"
       - "**/*.md"
+  # Run by hand on any branch: gh workflow run CI --ref <branch>
+  workflow_dispatch:
 
-# A newer push to the same branch cancels the run still in progress.
+# A newer push to the same branch cancels the run still in progress. Adding
+# a label is its own group, so it does not cancel the Linux jobs of a push.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event.action == 'labeled' && 'label' || 'push' }}
   cancel-in-progress: true
 
 permissions:
@@ -27,6 +32,7 @@ env:
 jobs:
   test:
     name: Test
+    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -40,6 +46,7 @@ jobs:
 
   lint:
     name: Format and clippy
+    if: github.event.action != 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -54,11 +61,16 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   # The agent sandbox exists only on Windows so far (D-26), so the tests that
-  # run real role invocations run only here. Pull requests only: Windows
-  # minutes cost twice as much.
+  # run real role invocations run only here. Windows minutes cost twice as
+  # much and the full suite is run locally before every push, so this job is
+  # opt-in (B-76): a pull request labeled `windows-ci`, or a run by hand. Every
+  # release runs it once before it is tagged.
   test-windows:
     name: Test (Windows, sandbox)
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       contains(github.event.pull_request.labels.*.name, 'windows-ci'))
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
