@@ -11,7 +11,8 @@
 //! The first rule whose `when_contains` occurs in the request (system prompt
 //! and messages) wins; a rule without `when_contains` always matches. For
 //! fault injection a rule may also `sleep_ms` before answering, `crash`
-//! (exit with no reply), or give a `stop_reason` other than `end_turn`.
+//! (exit with no reply), or give a `stop_reason` other than `end_turn`. An
+//! `error` rule may name its `error_kind` (default `http_status`).
 
 use prospero_protocol::{
     AdapterCall, AdapterError, AdapterReply, Exchange, ModelResponse, check_protocol,
@@ -74,7 +75,8 @@ fn answer(call: &AdapterCall) -> AdapterReply {
         std::process::exit(3);
     }
     if let Some(message) = rule["error"].as_str() {
-        return error("http_status", message.into(), Some(provider_request));
+        let kind = rule["error_kind"].as_str().unwrap_or("http_status");
+        return error(kind, message.into(), Some(provider_request));
     }
     let text = rule["text"].as_str().unwrap_or_default().to_owned();
     let response = ModelResponse {

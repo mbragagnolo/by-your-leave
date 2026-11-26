@@ -8,6 +8,7 @@ members = [
     "crates/prospero-model-scripted",
     "crates/prospero-model-anthropic",
     "crates/prospero-model-chat",
+    "crates/prospero-model-claude-code",
     "crates/prospero-tool-workspace",
     "crates/prospero-tool-scripted",
     "crates/prospero-handler-scripted",

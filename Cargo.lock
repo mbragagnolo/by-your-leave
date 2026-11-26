@@ -705,6 +705,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "prospero-model-claude-code"
+version = "0.1.0"
+dependencies = [
+ "prospero-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "prospero-model-scripted"
 version = "0.1.0"
 dependencies = [

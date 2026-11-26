@@ -2148,6 +2148,16 @@ impl Kernel {
             return Ok(());
         };
         live.pending_call = false;
+        // A provider's usage limit stops the goal as a budget does (B-75):
+        // retrying would only meet the same limit until it resets.
+        if let AdapterReply::Error { error } = &reply
+            && error.kind == "usage_limit"
+        {
+            live.refused = Some(format!(
+                "the model's usage limit was reached: {}",
+                error.message
+            ));
+        }
         match live.ended.take() {
             Some(outcome) => self.finish_invocation(id, outcome),
             None => self.answer_agent(id, reply_from_response_doc(&response_doc), version),
