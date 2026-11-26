@@ -159,6 +159,12 @@ fn parse_reply(status: u16, text: &str, body: Value, latency_ms: u64) -> Adapter
             .to_owned(),
         input_tokens: raw["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
         output_tokens: raw["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        // Chat-completions servers count cached tokens inside `prompt_tokens`
+        // and name them here; none bills a write apart (B-73).
+        cache_read_tokens: raw["usage"]["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .unwrap_or(0),
+        cache_write_tokens: 0,
     };
     AdapterReply::Ok {
         exchange: Exchange {
@@ -300,6 +306,7 @@ mod tests {
                 messages: vec![Message {
                     role: Speaker::User,
                     content: "Six times seven?".into(),
+                    breaks: vec![],
                 }],
                 output_schema: Some(json!({ "type": "object" })),
             },

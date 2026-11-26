@@ -2116,7 +2116,7 @@ impl Kernel {
                         "model_version": r.model_version,
                         "input_tokens": r.input_tokens,
                         "output_tokens": r.output_tokens,
-                        "cost_micros": binding.price.cost_micros(r.input_tokens, r.output_tokens),
+                        "cost_micros": binding.price.cost_micros(r),
                         "latency_ms": exchange.latency_ms,
                     }),
                     r.model_version.clone(),

@@ -86,6 +86,8 @@ fn answer(call: &AdapterCall) -> AdapterReply {
             .unwrap_or("end_turn")
             .to_owned(),
         model_version: format!("{model}-1"),
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
     };
     AdapterReply::Ok {
         exchange: Exchange {
