@@ -154,7 +154,8 @@ fn call_api(call: &AdapterCall) -> AdapterReply {
         req = req.header("anthropic-beta", FALLBACK_BETA);
     }
     let started = Instant::now();
-    let sent = req.send(body.to_string());
+    // Schema properties go out in their `required` order (B-74).
+    let sent = req.send(prospero_protocol::ordered::to_string(&body));
     let latency_ms = started.elapsed().as_millis() as u64;
     drop(key);
 
@@ -252,12 +253,8 @@ mod tests {
         assert_eq!(body["output_config"]["effort"], json!("low"));
     }
 
-    /// One real call with the schema of a role granted the workspace tools
-    /// and a skill (B-71). Run with `cargo test -p prospero-model-anthropic
-    /// -- --ignored`; it needs the stored key and costs about $0.001.
-    #[test]
-    #[ignore = "calls the Anthropic API with the stored key; costs money"]
-    fn the_api_accepts_a_role_schema_with_tools() {
+    /// The proposal schema of a role granted the workspace tools and a skill.
+    fn workspace_role_schema() -> Value {
         let decl: Value =
             serde_json::from_str(include_str!("../../../tools/workspace/tool.json")).unwrap();
         let tools: Vec<prospero_protocol::ToolSpec> = decl["tools"]
@@ -279,9 +276,41 @@ mod tests {
             "properties": { "path": { "type": "string", "pattern": "^notes/[a-z0-9-]+[.]md$" } },
             "required": ["path"]
         });
-        let mut c = call(prospero_protocol::proposal::model_schema(
-            &work, &tools, &skills,
-        ));
+        prospero_protocol::proposal::model_schema(&work, &tools, &skills)
+    }
+
+    /// B-74: in the bytes sent, every action names its tool before its
+    /// arguments, and `workspace.write` takes its path before its content.
+    #[test]
+    fn the_sent_format_names_the_tool_first_and_keeps_the_argument_order() {
+        let (body, _) = build_body(&call(workspace_role_schema())).unwrap();
+        let sent = prospero_protocol::ordered::to_string(&body);
+        let branches = body["output_config"]["format"]["schema"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["properties"].get("action").is_some())
+            .count();
+        assert_eq!(branches, 4, "one branch per workspace tool");
+        assert_eq!(
+            sent.matches(r#""action":{"additionalProperties":false,"properties":{"tool":"#)
+                .count(),
+            4,
+            "{sent}"
+        );
+        let write = sent.find(r#""enum":["workspace.write"]"#).unwrap();
+        let path = write + sent[write..].find(r#""path":"#).unwrap();
+        let content = write + sent[write..].find(r#""content":"#).unwrap();
+        assert!(path < content, "{}", &sent[write..]);
+    }
+
+    /// One real call with the schema of a role granted the workspace tools
+    /// and a skill (B-71). Run with `cargo test -p prospero-model-anthropic
+    /// -- --ignored`; it needs the stored key and costs about $0.001.
+    #[test]
+    #[ignore = "calls the Anthropic API with the stored key; costs money"]
+    fn the_api_accepts_a_role_schema_with_tools() {
+        let mut c = call(workspace_role_schema());
         c.settings = json!({ "model": "claude-haiku-5-5", "max_tokens": 64, "effort": "low" });
         c.request.messages[0].content = "Reply with work whose path is notes/a.md.".into();
         match call_api(&c) {
@@ -290,6 +319,30 @@ mod tests {
             }
             AdapterReply::Error { error } => panic!("{}: {}", error.kind, error.message),
         }
+    }
+
+    /// One real call that can only be answered with `workspace.write`, the
+    /// tool shoggoth's role could never propose on v0.6.2 (B-74). About $0.001.
+    #[test]
+    #[ignore = "calls the Anthropic API with the stored key; costs money"]
+    fn the_model_can_propose_a_write() {
+        let mut c = call(workspace_role_schema());
+        c.settings = json!({ "model": "claude-haiku-5-5", "max_tokens": 400, "effort": "low" });
+        c.request.system = "Reply with one JSON object: an action with a tool.".into();
+        c.request.messages[0].content =
+            "Create the file notes/a.md containing the text hello. Do not read anything first."
+                .into();
+        let AdapterReply::Ok { exchange } = call_api(&c) else {
+            panic!("the call failed");
+        };
+        // As the model wrote it, key order included.
+        eprintln!("reply: {}", exchange.response.text);
+        let reply: Value = serde_json::from_str(&exchange.response.text).unwrap();
+        assert_eq!(reply["action"]["tool"], "workspace.write", "{reply}");
+        assert_eq!(
+            reply["action"]["arguments"]["path"], "notes/a.md",
+            "{reply}"
+        );
     }
 }
 

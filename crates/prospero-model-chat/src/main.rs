@@ -213,7 +213,8 @@ fn call_api(call: &AdapterCall) -> AdapterReply {
         if let Some(k) = &key {
             req = req.header("authorization", format!("Bearer {k}"));
         }
-        req.send(body.to_string())
+        // Schema properties go out in their `required` order (B-74).
+        req.send(prospero_protocol::ordered::to_string(&body))
     };
     // A local server the kernel has just started (D-37) may not be listening
     // yet: wait for it, up to `connect_wait_s`.
