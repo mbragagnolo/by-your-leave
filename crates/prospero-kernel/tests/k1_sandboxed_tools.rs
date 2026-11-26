@@ -292,6 +292,53 @@ fn writing_outside_the_project_fails_and_a_commit_inside_it_lands_in_the_project
 // own folders and nothing of the host, and none of the kernel's environment.
 // ---------------------------------------------------------------------------
 
+/// Reported by `shoggoth` on v0.6.0: a tool folder named relative to the
+/// configuration file (`"tool_dirs": ["../tools"]`) reached the engine as a
+/// path it refuses, so every call failed. The unit test in `container.rs`
+/// covers a relative path; this one a configuration file on disk.
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_tool_folder_relative_to_the_configuration_file_works() {
+    image();
+    // A configuration file named by a relative path, as `prospero run
+    // --config` may be given: its relative `tool_dirs` stay relative.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let here = std::env::current_dir().unwrap();
+    let common = here
+        .components()
+        .zip(dir.path().components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    // Starting with a folder name, as `config\..\tools` did: the engine
+    // resolves a relative path itself only when it starts with a dot.
+    let mut relative = PathBuf::from("tests").join("..");
+    for _ in here.components().skip(common) {
+        relative.push("..");
+    }
+    relative.extend(dir.path().components().skip(common));
+    let projects = projects(dir.path());
+    let tools = dir.path().join("tools").join("boxed");
+    std::fs::create_dir_all(&tools).unwrap();
+    for f in ["tool.json", "boxed_tool.py"] {
+        std::fs::copy(tool_dir().join(f), tools.join(f)).unwrap();
+    }
+    let steps = json!([{ "write": "/project/rel.txt", "text": "r\n" }, { "commit": "rel" }]);
+    let mut cfg = config(&projects, steps, json!({}));
+    cfg["tool_dirs"] = json!(["../tools"]);
+    let file = dir.path().join("config").join("kernel.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, cfg.to_string()).unwrap();
+    let relative_file = relative.join("config").join("kernel.json");
+    assert!(relative_file.is_relative() && relative_file.is_file());
+    let config = Config::load(&relative_file).unwrap();
+    let mut k = Kernel::open(&dir.path().join("data"), config, options())
+        .unwrap_or_else(|e| panic!("kernel did not open: {e}"));
+    let (_, ev) = run_goal(&mut k, false);
+    let result = result_of(&k, &ev);
+    assert!(step_results(&result).iter().all(|s| s.0), "{result}");
+    assert!(projects.join("alpha").join("rel.txt").exists());
+}
+
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn a_sandboxed_tool_sees_nothing_of_the_host() {
