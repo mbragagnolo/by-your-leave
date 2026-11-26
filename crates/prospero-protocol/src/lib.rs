@@ -50,6 +50,12 @@ pub enum Speaker {
 pub struct Message {
     pub role: Speaker,
     pub content: String,
+    /// Byte offsets in `content`, in order, where a part ends that the role's
+    /// later requests repeat unchanged (B-73). An adapter whose provider
+    /// caches prompt prefixes splits the content there and caches up to the
+    /// breaks; any other adapter ignores them. Optional, so protocol 1 holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breaks: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,8 +74,19 @@ pub struct ModelResponse {
     pub stop_reason: String,
     /// The model identifier the provider reports having used.
     pub model_version: String,
+    /// Every input token, cached or not.
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Of `input_tokens`, those read from the provider's prompt cache and
+    /// those written to it, which providers price differently (B-73).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_read_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 // ---------------------------------------------------------------------------

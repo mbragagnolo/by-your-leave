@@ -177,18 +177,87 @@ pub struct ModelBinding {
 }
 
 /// Price in millionths of a US dollar per million tokens.
+///
+/// Input read from or written to the provider's prompt cache has its own
+/// price (B-73). Left out, a cache read costs as much as plain input and a
+/// cache write a quarter more, Anthropic's rate for its five-minute cache:
+/// never less than the call can have cost.
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Price {
     pub input_micros_per_mtok: u64,
     pub output_micros_per_mtok: u64,
+    #[serde(default)]
+    pub cache_read_micros_per_mtok: Option<u64>,
+    #[serde(default)]
+    pub cache_write_micros_per_mtok: Option<u64>,
 }
 
 impl Price {
-    pub fn cost_micros(&self, input_tokens: u64, output_tokens: u64) -> u64 {
-        let total = u128::from(input_tokens) * u128::from(self.input_micros_per_mtok)
-            + u128::from(output_tokens) * u128::from(self.output_micros_per_mtok);
+    pub fn cost_micros(&self, r: &crate::protocol::ModelResponse) -> u64 {
+        let read = r.cache_read_tokens.min(r.input_tokens);
+        let write = r.cache_write_tokens.min(r.input_tokens - read);
+        let plain = r.input_tokens - read - write;
+        let rate = |n: u64, per_mtok: u64| u128::from(n) * u128::from(per_mtok);
+        let total = rate(plain, self.input_micros_per_mtok)
+            + rate(
+                read,
+                self.cache_read_micros_per_mtok
+                    .unwrap_or(self.input_micros_per_mtok),
+            )
+            + rate(
+                write,
+                self.cache_write_micros_per_mtok
+                    .unwrap_or(self.input_micros_per_mtok.saturating_mul(5) / 4),
+            )
+            + rate(r.output_tokens, self.output_micros_per_mtok);
         u64::try_from(total.div_ceil(1_000_000)).unwrap_or(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod price_tests {
+    use super::Price;
+    use crate::protocol::ModelResponse;
+
+    fn reply(input: u64, read: u64, write: u64, output: u64) -> ModelResponse {
+        ModelResponse {
+            text: String::new(),
+            stop_reason: String::new(),
+            model_version: String::new(),
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: read,
+            cache_write_tokens: write,
+        }
+    }
+
+    const OPUS: Price = Price {
+        input_micros_per_mtok: 4_000_000,
+        output_micros_per_mtok: 20_000_000,
+        cache_read_micros_per_mtok: Some(200_000),
+        cache_write_micros_per_mtok: Some(5_000_000),
+    };
+
+    #[test]
+    fn cached_input_is_priced_at_its_own_rate() {
+        // 1M input: 900k read, 50k written, 50k plain; 10k output.
+        let r = reply(1_000_000, 900_000, 50_000, 10_000);
+        // 0.2 * 0.9 + 5 * 0.05 + 4 * 0.05 + 20 * 0.01 dollars.
+        assert_eq!(OPUS.cost_micros(&r), 180_000 + 250_000 + 200_000 + 200_000);
+        // Without cache tokens, as before.
+        assert_eq!(OPUS.cost_micros(&reply(1_000_000, 0, 0, 0)), 4_000_000);
+    }
+
+    #[test]
+    fn an_unpriced_cache_never_costs_less_than_plain_input() {
+        let p = Price {
+            cache_read_micros_per_mtok: None,
+            cache_write_micros_per_mtok: None,
+            ..OPUS
+        };
+        assert_eq!(p.cost_micros(&reply(1_000_000, 1_000_000, 0, 0)), 4_000_000);
+        assert_eq!(p.cost_micros(&reply(1_000_000, 0, 1_000_000, 0)), 5_000_000);
     }
 }
 

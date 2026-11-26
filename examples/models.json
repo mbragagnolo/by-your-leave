@@ -35,7 +35,9 @@
       },
       "price": {
         "input_micros_per_mtok": 4000000,
-        "output_micros_per_mtok": 20000000
+        "output_micros_per_mtok": 20000000,
+        "cache_read_micros_per_mtok": 200000,
+        "cache_write_micros_per_mtok": 5000000
       }
     },
     "ollama-qwen3-14b": {

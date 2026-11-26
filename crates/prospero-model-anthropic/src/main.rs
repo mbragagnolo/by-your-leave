@@ -88,7 +88,7 @@ fn build_body(call: &AdapterCall) -> Result<(Value, bool), String> {
                 Speaker::User => "user",
                 Speaker::Assistant => "assistant",
             };
-            json!({ "role": role, "content": m.content })
+            json!({ "role": role, "content": content_blocks(&m.content, &m.breaks) })
         })
         .collect();
     let mut body = json!({
@@ -117,6 +117,55 @@ fn build_body(call: &AdapterCall) -> Result<(Value, bool), String> {
         body["fallbacks"] = s["fallbacks"].clone();
     }
     Ok((body, fallbacks))
+}
+
+/// The message as text blocks split at its breaks (B-73), with a cache
+/// breakpoint at the first break (the part that stays the same for the
+/// whole line of work) and at the last (everything up to the latest step).
+/// The API looks back up to 20 blocks from a breakpoint for an entry an
+/// earlier request wrote, and the earlier request's last break is a block
+/// boundary here too, so the history is read from the cache. Without breaks
+/// the content stays one string, as before.
+fn content_blocks(content: &str, breaks: &[usize]) -> Value {
+    let mut cuts: Vec<usize> = breaks
+        .iter()
+        .copied()
+        .filter(|&b| b > 0 && b < content.len() && content.is_char_boundary(b))
+        .collect();
+    cuts.dedup();
+    if cuts.is_empty() {
+        return json!(content);
+    }
+    let cached = [cuts[0], *cuts.last().unwrap()];
+    let mut blocks = Vec::new();
+    let mut start = 0;
+    for end in cuts.into_iter().chain([content.len()]) {
+        let mut block = json!({ "type": "text", "text": &content[start..end] });
+        if cached.contains(&end) {
+            block["cache_control"] = json!({ "type": "ephemeral" });
+        }
+        blocks.push(block);
+        start = end;
+    }
+    Value::Array(blocks)
+}
+
+/// The token counts. The API counts uncached input apart from what it read
+/// from or wrote to the cache; Prospero counts every input token, and keeps
+/// the two cache counts so the kernel can price each (B-73).
+fn usage(u: &Value) -> ModelResponse {
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    ModelResponse {
+        text: String::new(),
+        stop_reason: String::new(),
+        model_version: String::new(),
+        input_tokens: n("input_tokens")
+            + n("cache_read_input_tokens")
+            + n("cache_creation_input_tokens"),
+        output_tokens: n("output_tokens"),
+        cache_read_tokens: n("cache_read_input_tokens"),
+        cache_write_tokens: n("cache_creation_input_tokens"),
+    }
 }
 
 fn call_api(call: &AdapterCall) -> AdapterReply {
@@ -206,8 +255,7 @@ fn call_api(call: &AdapterCall) -> AdapterReply {
         text,
         stop_reason,
         model_version: raw["model"].as_str().unwrap_or("").to_owned(),
-        input_tokens: raw["usage"]["input_tokens"].as_u64().unwrap_or(0),
-        output_tokens: raw["usage"]["output_tokens"].as_u64().unwrap_or(0),
+        ..usage(&raw["usage"])
     };
     AdapterReply::Ok {
         exchange: Exchange {
@@ -230,7 +278,7 @@ mod tests {
             "settings": { "model": "claude-opus-5-5", "max_tokens": 1000, "effort": "low" },
             "request": serde_json::to_value(ModelRequest {
                 system: "s".into(),
-                messages: vec![Message { role: Speaker::User, content: "u".into() }],
+                messages: vec![Message { role: Speaker::User, content: "u".into(), breaks: vec![] }],
                 output_schema: Some(output_schema),
             }).unwrap(),
         }))
@@ -251,6 +299,100 @@ mod tests {
         let (body, _) = build_body(&call(json!({ "type": "object" }))).unwrap();
         assert!(body["output_config"].get("format").is_none(), "{body}");
         assert_eq!(body["output_config"]["effort"], json!("low"));
+    }
+
+    #[test]
+    fn a_message_is_split_at_its_breaks_and_cached_at_the_first_and_last() {
+        let blocks = content_blocks("aaabbbcccddd", &[3, 6, 9]);
+        let texts: Vec<&str> = blocks
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, ["aaa", "bbb", "ccc", "ddd"]);
+        let cached: Vec<bool> = blocks
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b.get("cache_control").is_some())
+            .collect();
+        assert_eq!(cached, [true, false, true, false]);
+
+        // No breaks, or none inside the text: one plain string, as before.
+        assert_eq!(content_blocks("abc", &[]), json!("abc"));
+        assert_eq!(content_blocks("abc", &[0, 3]), json!("abc"));
+        // A single break caches once.
+        let one = content_blocks("abcd", &[2]);
+        assert_eq!(one[0]["cache_control"]["type"], "ephemeral");
+        assert!(one[1].get("cache_control").is_none());
+    }
+
+    #[test]
+    fn every_input_token_is_counted_and_the_cached_ones_are_named() {
+        let r = usage(&json!({
+            "input_tokens": 40,
+            "cache_read_input_tokens": 9000,
+            "cache_creation_input_tokens": 600,
+            "output_tokens": 120
+        }));
+        assert_eq!(r.input_tokens, 9640);
+        assert_eq!((r.cache_read_tokens, r.cache_write_tokens), (9000, 600));
+        assert_eq!(r.output_tokens, 120);
+    }
+
+    /// Two real calls shaped as two invocations of one role (B-73): the
+    /// second repeats the first up to its last break and adds a step, and
+    /// must read from the cache what the first wrote. Run with `cargo test
+    /// -p prospero-model-anthropic -- --ignored`; costs about $0.002.
+    #[test]
+    #[ignore = "calls the Anthropic API with the stored key; costs money"]
+    fn the_next_invocation_reads_the_cache_the_last_one_wrote() {
+        // Well above the smallest prefix any current model caches.
+        let steady: String = (0..900)
+            .map(|i| format!("Rule {i}: keep each sentence short and plain. "))
+            .collect();
+        let step = |n: usize| format!("\n{n}. Action `workspace.read` returned file {n}.\n");
+        let ask = |text: &str, breaks: Vec<usize>| {
+            let mut c = call(json!({
+                "type": "object",
+                "properties": { "done": { "type": "boolean" } },
+                "required": ["done"],
+                "additionalProperties": false
+            }));
+            c.settings = json!({ "model": "claude-haiku-5-5", "max_tokens": 64, "effort": "low" });
+            c.request.messages[0].content = text.to_owned();
+            c.request.messages[0].breaks = breaks;
+            match call_api(&c) {
+                AdapterReply::Ok { exchange } => exchange.response,
+                AdapterReply::Error { error } => panic!("{}: {}", error.kind, error.message),
+            }
+        };
+        let one = format!("{steady}{}", step(1));
+        let first = ask(
+            &format!("{one}Reply with done true."),
+            vec![steady.len(), one.len()],
+        );
+        let two = format!("{one}{}", step(2));
+        let second = ask(
+            &format!("{two}Reply with done true now."),
+            vec![steady.len(), one.len(), two.len()],
+        );
+        eprintln!(
+            "first: input {} written {} read {}; second: input {} written {} read {}",
+            first.input_tokens,
+            first.cache_write_tokens,
+            first.cache_read_tokens,
+            second.input_tokens,
+            second.cache_write_tokens,
+            second.cache_read_tokens
+        );
+        assert!(
+            second.cache_read_tokens > 0
+                && second.cache_read_tokens + 100
+                    >= first.cache_write_tokens + first.cache_read_tokens,
+            "the second call did not read what the first cached"
+        );
     }
 
     /// The proposal schema of a role granted the workspace tools and a skill.
