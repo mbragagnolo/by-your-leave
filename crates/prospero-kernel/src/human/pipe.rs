@@ -129,6 +129,10 @@ impl Server {
                 if flag.load(Ordering::SeqCst) {
                     return;
                 }
+                // Make the next instance before this one can close (B-72).
+                // Otherwise a client that closes at once leaves a moment
+                // with no instance at all, when `connect` finds no kernel.
+                instance = create_instance(&pipe, false).ok();
                 match connected {
                     Ok(()) => {}
                     Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => {}
@@ -149,14 +153,28 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wake the accept loop so it sees the flag.
-        let _ = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&self.name);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        // Wake the accept loop so it sees the flag. Between two connections
+        // no instance is listening and an open is refused as busy, so keep
+        // trying until the loop has stopped (B-72); one try could leave it
+        // waiting for a client forever, and this join with it.
+        while !thread.is_finished() {
+            match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.name)
+            {
+                Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => unsafe {
+                    let _ = WaitNamedPipeW(&HSTRING::from(self.name.as_str()), 100);
+                },
+                // A connection wakes the loop; with no instance at all the
+                // loop has already stopped.
+                _ => break,
+            }
         }
+        let _ = thread.join();
     }
 }
 
@@ -224,4 +242,27 @@ pub fn connect(data_dir: &Path) -> Result<File, String> {
         }
     }
     Err("the kernel's channel stayed busy".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The name never disappears between connections: a client that has
+    /// just disconnected and connects again finds the kernel. Before B-72 the
+    /// next instance was made only after a connection, so a quick close left
+    /// a moment with no instance at all, and `connect` said no kernel was
+    /// running.
+    #[test]
+    fn a_kernel_is_always_found_between_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = pipe_name(dir.path()).unwrap();
+        let handler: Arc<Handler> = Arc::new(|_, _| {});
+        let _server = Server::start(&name, handler).unwrap();
+        for i in 0..500 {
+            if let Err(e) = connect(dir.path()) {
+                panic!("connection {i}: {e}");
+            }
+        }
+    }
 }

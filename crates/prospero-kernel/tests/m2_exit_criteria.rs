@@ -396,6 +396,25 @@ fn malformed_output_is_retried_a_bounded_number_of_times_then_fails() {
     }
 }
 
+/// A reply cut off at the output limit is named as such, not as bad JSON,
+/// so whoever reads the log knows to raise the binding's `max_tokens`.
+#[test]
+fn a_reply_cut_off_at_the_output_limit_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = json!([{ "text": "{\"work\": {\"summ", "stop_reason": "max_tokens" }]);
+    let mut k = open(dir.path(), config(rules));
+    k.submit_goal("anything").unwrap();
+    k.run_until_idle().unwrap();
+    let events = k.log().read_all().unwrap();
+    let rejection = events
+        .iter()
+        .find(|e| e.event_type == "role.output_rejected")
+        .expect("rejected");
+    let reasons = rejection.payload["reasons"].to_string();
+    assert!(reasons.contains("max_tokens"), "{reasons}");
+    assert!(!reasons.contains("not valid JSON"), "{reasons}");
+}
+
 #[test]
 fn a_rejected_attempt_is_retried_with_the_reasons_and_can_succeed() {
     let dir = tempfile::tempdir().unwrap();
@@ -523,7 +542,14 @@ fn crash_and_resume(point: &str) -> Result<(), String> {
         };
     }
     if types(&events) != FULL_RUN {
-        return Err(format!("{point}: {:?}", types(&events)));
+        // An empty log means the first run failed before its planned crash:
+        // say why, rather than leave only the empty list.
+        return Err(format!(
+            "{point}: {:?}\n  first run: {}\n  restart: {}",
+            types(&events),
+            String::from_utf8_lossy(&crashed.stderr).trim(),
+            String::from_utf8_lossy(&resumed.stderr).trim()
+        ));
     }
     // No event has the same cause and type twice: nothing was doubled.
     let mut keys = HashSet::new();

@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
+mod schema;
+
 const URL: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2026-10-21";
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
@@ -99,7 +101,9 @@ fn build_body(call: &AdapterCall) -> Result<(Value, bool), String> {
     if let Some(effort) = s["effort"].as_str() {
         output_config.insert("effort".into(), json!(effort));
     }
-    if let Some(schema) = &call.request.output_schema {
+    // A schema the API cannot take is left out rather than refused: the
+    // model still has it in its instructions, and the kernel checks the reply.
+    if let Some(Ok(schema)) = call.request.output_schema.as_ref().map(schema::for_api) {
         output_config.insert(
             "format".into(),
             json!({ "type": "json_schema", "schema": schema }),
@@ -211,6 +215,81 @@ fn call_api(call: &AdapterCall) -> AdapterReply {
             response,
             latency_ms,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prospero_protocol::{Message, ModelRequest};
+
+    fn call(output_schema: Value) -> AdapterCall {
+        serde_json::from_value(json!({
+            "protocol": prospero_protocol::PROTOCOL_VERSION,
+            "settings": { "model": "claude-opus-5-5", "max_tokens": 1000, "effort": "low" },
+            "request": serde_json::to_value(ModelRequest {
+                system: "s".into(),
+                messages: vec![Message { role: Speaker::User, content: "u".into() }],
+                output_schema: Some(output_schema),
+            }).unwrap(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_format_carries_the_sent_copy_or_is_left_out() {
+        let (body, _) = build_body(&call(json!({
+            "type": "object",
+            "properties": { "path": { "type": "string", "minLength": 1 } }
+        })))
+        .unwrap();
+        let schema = &body["output_config"]["format"]["schema"];
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert!(schema["properties"]["path"].get("minLength").is_none());
+
+        let (body, _) = build_body(&call(json!({ "type": "object" }))).unwrap();
+        assert!(body["output_config"].get("format").is_none(), "{body}");
+        assert_eq!(body["output_config"]["effort"], json!("low"));
+    }
+
+    /// One real call with the schema of a role granted the workspace tools
+    /// and a skill (B-71). Run with `cargo test -p prospero-model-anthropic
+    /// -- --ignored`; it needs the stored key and costs about $0.001.
+    #[test]
+    #[ignore = "calls the Anthropic API with the stored key; costs money"]
+    fn the_api_accepts_a_role_schema_with_tools() {
+        let decl: Value =
+            serde_json::from_str(include_str!("../../../tools/workspace/tool.json")).unwrap();
+        let tools: Vec<prospero_protocol::ToolSpec> = decl["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| prospero_protocol::ToolSpec {
+                name: t["name"].as_str().unwrap().into(),
+                description: t["description"].as_str().unwrap().into(),
+                input_schema: t["input_schema"].clone(),
+            })
+            .collect();
+        let skills = [prospero_protocol::SkillSpec {
+            name: "style".into(),
+            description: "d".into(),
+        }];
+        let work = json!({
+            "type": "object",
+            "properties": { "path": { "type": "string", "pattern": "^notes/[a-z0-9-]+[.]md$" } },
+            "required": ["path"]
+        });
+        let mut c = call(prospero_protocol::proposal::model_schema(
+            &work, &tools, &skills,
+        ));
+        c.settings = json!({ "model": "claude-haiku-5-5", "max_tokens": 64, "effort": "low" });
+        c.request.messages[0].content = "Reply with work whose path is notes/a.md.".into();
+        match call_api(&c) {
+            AdapterReply::Ok { exchange } => {
+                assert!(exchange.provider_request["output_config"]["format"].is_object());
+            }
+            AdapterReply::Error { error } => panic!("{}: {}", error.kind, error.message),
+        }
     }
 }
 
