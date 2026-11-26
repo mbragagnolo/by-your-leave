@@ -81,7 +81,9 @@ These three are cheap now and very hard to add later. They apply from the milest
 
 **The first real pack lives elsewhere** (D-33). The product owner's game factory, migrated from kiln, is built in the private repository `shoggoth` against this milestone's pack format and a pinned version of this repository. Its plan and its own exit criteria are in that repository's roadmap. When it needs something the kernel cannot do, the change is made here, generically (invariant 12), never as a special case for that pack.
 
-**Kernel requests from the first pack.** Made here after M5, generically, each with its own tests: K-1, tools that run code a role wrote run in the tool sandbox, and the project-write convention (D-44, `tests/k1_sandboxed_tools.rs`).
+**Kernel requests from the first pack.** Made here after M5, generically, each with its own tests: K-1, tools that run code a role wrote run in the tool sandbox, and the project-write convention (D-44, `tests/k1_sandboxed_tools.rs`); K-2, prompt caching (B-73); K-3, a model adapter on the user's Claude subscription (B-75); K-4, a failed task can send an earlier task back (B-77).
+
+**Met on 2026-11-26** (B-78). The last exit criterion was checked in `shoggoth` by a live run on v0.7.0; see `milestones/M5.md`.
 
 **Exit criteria**
 - A pack loads from declarative files alone.
