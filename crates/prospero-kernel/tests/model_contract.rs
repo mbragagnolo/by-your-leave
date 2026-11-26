@@ -9,7 +9,8 @@
 //! The bindings come from `examples/models.json` (or the file in
 //! `PROSPERO_TEST_MODELS_FILE`). `PROSPERO_TEST_MODELS` picks some by name,
 //! comma-separated; the default is all of them. A hosted model needs its key
-//! stored first (`prospero-model-anthropic set-key`); a local one needs its
+//! stored first (`prospero-model-anthropic set-key`); a subscription one its
+//! token (`prospero-model-claude-code set-token`, B-75); a local one needs its
 //! server running (`ollama serve`).
 #![cfg(windows)]
 
@@ -33,6 +34,7 @@ fn bin_dir() -> PathBuf {
             "prospero-agent",
             "prospero-model-anthropic",
             "prospero-model-chat",
+            "prospero-model-claude-code",
         ] {
             cmd.args(["-p", p]);
         }

@@ -114,7 +114,10 @@ pub struct Exchange {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdapterError {
-    /// `credential`, `transport`, `http_status`, `refusal`, `bad_response`, `settings`.
+    /// `credential`, `transport`, `http_status`, `refusal`, `bad_response`, `settings`,
+    /// or `usage_limit`: the provider refuses calls until a limit resets (a
+    /// subscription's session or weekly limit). The kernel stops the goal on
+    /// it instead of retrying (B-75).
     pub kind: String,
     pub message: String,
     pub provider_request: Option<Value>,

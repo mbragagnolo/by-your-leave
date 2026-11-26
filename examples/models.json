@@ -8,6 +8,9 @@
       "needs": [
         "ollama"
       ]
+    },
+    "claude-code": {
+      "command": "prospero-model-claude-code"
     }
   },
   "services": {
@@ -38,6 +41,17 @@
         "output_micros_per_mtok": 20000000,
         "cache_read_micros_per_mtok": 200000,
         "cache_write_micros_per_mtok": 5000000
+      }
+    },
+    "claude-opus-subscription": {
+      "adapter": "claude-code",
+      "settings": {
+        "model": "claude-opus-5-5",
+        "effort": "medium"
+      },
+      "price": {
+        "input_micros_per_mtok": 0,
+        "output_micros_per_mtok": 0
       }
     },
     "ollama-qwen3-14b": {

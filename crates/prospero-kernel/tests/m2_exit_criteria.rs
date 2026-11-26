@@ -415,6 +415,35 @@ fn a_reply_cut_off_at_the_output_limit_says_so() {
     assert!(!reasons.contains("not valid JSON"), "{reasons}");
 }
 
+/// A provider's usage limit stops the goal at once, as a budget does: a
+/// retry would meet the same limit (K-3).
+#[test]
+fn a_usage_limit_stops_the_goal_without_retrying() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = json!([{ "error": "You've hit your session limit", "error_kind": "usage_limit" }]);
+    let mut k = open(dir.path(), config(rules));
+    let goal = k.submit_goal("anything").unwrap();
+    k.run_until_idle().unwrap();
+    let events = k.log().read_all().unwrap();
+    assert_eq!(
+        types(&events),
+        [
+            "goal.submitted",
+            "role.invoked",
+            "model.called",
+            "goal.failed"
+        ]
+    );
+    let failed = events.last().unwrap();
+    let reason = failed.payload.to_string();
+    assert!(reason.contains("usage limit"), "{reason}");
+    assert!(reason.contains("session limit"), "{reason}");
+    assert!(matches!(
+        k.goal_result(goal).unwrap().unwrap().0,
+        GoalStatus::Failed { .. }
+    ));
+}
+
 #[test]
 fn a_rejected_attempt_is_retried_with_the_reasons_and_can_succeed() {
     let dir = tempfile::tempdir().unwrap();
