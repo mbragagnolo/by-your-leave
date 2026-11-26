@@ -162,6 +162,14 @@ pub struct TaskState {
     pub failed: Option<EventId>,
 }
 
+impl TaskState {
+    /// Assigned and not yet completed: its role is at work, or a question
+    /// about it waits for the human.
+    pub fn open(&self) -> bool {
+        self.assigned.is_some() && self.completed.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TimerState {
     pub timer_id: String,
@@ -527,6 +535,52 @@ impl State {
                     task.failed = Some(e.id);
                 }
             }
+            "task.reopened" => {
+                if let Some(c) = e.caused_by {
+                    self.consumed.insert(c);
+                    if let Some(check) = self.checks.get_mut(&c) {
+                        check.followed = true;
+                    }
+                }
+                let Some(g) = e.goal else { return };
+                let Some(t) = g.task_id else { return };
+                // The task sent back is under way again at once: its role is
+                // invoked by this event, so it is not assigned anew.
+                if let Some(task) = self.tasks.get_mut(&t) {
+                    task.assigned = Some(e.id);
+                    task.completed = None;
+                    task.failed = None;
+                }
+                self.failed_checks.remove(&t.0);
+                // The tasks after it are no longer done; each is assigned
+                // again once the items it comes after are. A human's rework
+                // starts their count of failed checks afresh; a pack's route
+                // keeps it, so the loop stops at `max_failed_checks`.
+                let fresh = text("by") == "human";
+                let reopens: Vec<&str> = p["reopens"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                    .unwrap_or_default();
+                let order = self
+                    .plans
+                    .get(&g.goal_id)
+                    .map(|(_, o)| o.clone())
+                    .unwrap_or_default();
+                for id in order {
+                    let Some(task) = self.tasks.get_mut(&id) else {
+                        continue;
+                    };
+                    if !reopens.contains(&task.item.as_str()) {
+                        continue;
+                    }
+                    task.assigned = None;
+                    task.completed = None;
+                    task.failed = None;
+                    if fresh {
+                        self.failed_checks.remove(&id.0);
+                    }
+                }
+            }
             "goal.failed" => {
                 if let Some(c) = e.caused_by {
                     self.consumed.insert(c);
@@ -625,11 +679,19 @@ impl State {
                 if let Some(c) = e.caused_by.and_then(|c| self.checks.get_mut(&c)) {
                     c.followed = true;
                 }
+                // About a failed task: raised by its failure, or asked again
+                // after an answer about it could not be applied.
                 let failed_task = e.caused_by.and_then(|c| {
                     self.tasks
                         .iter()
                         .find(|(_, t)| t.failed == Some(c))
                         .map(|(id, _)| *id)
+                        .or_else(|| {
+                            self.reviews
+                                .values()
+                                .find(|r| r.answered.as_ref().is_some_and(|(a, _)| *a == c))
+                                .and_then(|r| r.failed_task)
+                        })
                 });
                 let options = p["options"]
                     .as_array()

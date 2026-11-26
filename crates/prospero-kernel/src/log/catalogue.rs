@@ -31,6 +31,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("task.assigned", 1),
     ("task.completed", 1),
     ("task.failed", 1),
+    ("task.reopened", 1),
     ("task.blocked", 1),
     ("task.resumed", 1),
     ("task.timed_out", 1),

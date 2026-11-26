@@ -1378,3 +1378,274 @@ fn a_retried_task_gets_the_humans_note_and_can_succeed() {
             .any(|e| e.event_type == "work.produced" && e.payload["summary"] == "intro, short")
     );
 }
+
+// ---------------------------------------------------------------------------
+// A failed task can send an earlier one back (K-4): it is done again with the
+// failure's reasons, and everything after it runs again.
+// ---------------------------------------------------------------------------
+
+const TRY_FAILS: &str = "dead end in the design";
+
+/// A plan of `design`, then `make`, then `try`, with `notes` beside them.
+/// `try` passes its criterion only on what was made from a second design,
+/// and the designer makes one only once it is told about the dead end
+/// (`fixes`). `route`: the criterion sends its failures to the designer.
+fn plan_with_a_late_check(dir: &Path, fixes: bool, route: bool) -> (Kernel, GoalId) {
+    let tools = scripted_tools(dir, vec![tool_decl("check.try", 0)]);
+    let plan = json!({ "items": [
+        { "id": "design", "role": "designer", "brief": "Design it" },
+        { "id": "notes", "role": "writer", "brief": "Write notes" },
+        { "id": "make", "role": "maker", "brief": "Make it", "after": ["design"] },
+        { "id": "try", "role": "trier", "brief": "Try it", "after": ["make"] }
+    ]});
+    let role = |name: &str, model: &str| {
+        json!({ "name": name, "model": model, "instructions": name.to_uppercase(),
+                "output_schema": { "type": "object", "required": ["summary"] } })
+    };
+    let roles = json!([
+        { "name": "planner", "plans": true, "subscribes": ["goal.submitted"],
+          "model": "p", "instructions": PLAN },
+        role("designer", "d"), role("writer", "w"), role("maker", "mk"), role("trier", "t")
+    ]);
+    let mut designer = vec![];
+    if fixes {
+        designer.push(
+            json!({ "when_contains": "dead end", "text": work(json!({ "summary": "design v2" })) }),
+        );
+    }
+    designer.push(json!({ "text": work(json!({ "summary": "design v1" })) }));
+    let models = json!({
+        "p": scripted_binding("scripted-p", json!([{ "text": work(plan) }])),
+        "d": scripted_binding("scripted-d", Value::Array(designer)),
+        "w": scripted_binding("scripted-w", json!([{ "text": work(json!({ "summary": "notes" })) }])),
+        "mk": scripted_binding("scripted-mk", json!([
+            { "when_contains": "design v2", "text": work(json!({ "summary": "made from v2" })) },
+            { "text": work(json!({ "summary": "made from v1" })) }
+        ])),
+        "t": scripted_binding("scripted-t", json!([
+            { "when_contains": "made from v2",
+              "text": work(json!({ "summary": "tried", "passed": true, "reasons": [] })) },
+            { "text": work(json!({ "summary": "tried", "passed": false, "reasons": [TRY_FAILS] })) }
+        ])),
+    });
+    let mut criterion = json!({ "name": "try-it", "tool": "check.try" });
+    if route {
+        criterion["on_fail"] = json!({ "rework": "designer" });
+    }
+    let mut k = open_json(
+        &dir.join("data"),
+        config(
+            roles,
+            models,
+            json!({
+                "tool_dirs": [tools],
+                "tool_settings": { "scripted": { "results_by_argument": { "check.try": "work" } } },
+                "criteria": { "trier": [criterion] }
+            }),
+        ),
+    );
+    let goal = k.submit_goal("Build the thing").unwrap();
+    k.run_until_idle().unwrap();
+    (k, goal)
+}
+
+fn invoked(events: &[Event], role: &str) -> usize {
+    events
+        .iter()
+        .filter(|e| e.event_type == "role.invoked" && e.payload["role"] == role)
+        .count()
+}
+
+fn last_raised(k: &Kernel, goal: GoalId) -> Event {
+    goal_events(k, goal)
+        .into_iter()
+        .rev()
+        .find(|e| e.event_type == "escalation.raised")
+        .expect("the human is asked")
+}
+
+#[test]
+fn a_reworked_task_reruns_what_comes_after_it_and_keeps_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut k, goal) = plan_with_a_late_check(dir.path(), true, false);
+    // `try` fails its check three times; the human rejects the work, so the
+    // task fails and the human is asked what to do about it.
+    let review = last_raised(&k, goal);
+    assert_eq!(review.payload["options"], json!(["approve", "reject"]));
+    answer(&mut k, &review, "reject", None);
+    let asked = last_raised(&k, goal);
+    assert_eq!(
+        asked.payload["options"],
+        json!(["retry", "skip", "stop", "rework design", "rework make"]),
+        "the items `try` depends on, not `notes`"
+    );
+    answer(
+        &mut k,
+        &asked,
+        "rework design",
+        Some("the corridor is a dead end"),
+    );
+
+    assert!(matches!(status(&k, goal), GoalStatus::Completed { .. }));
+    let ev = goal_events(&k, goal);
+    let reopened = first(&ev, "task.reopened");
+    let answered = ev
+        .iter()
+        .rev()
+        .find(|e| e.event_type == "escalation.answered")
+        .unwrap();
+    assert_eq!(reopened.caused_by, Some(answered.id));
+    assert_eq!(reopened.payload["item"], "design");
+    assert_eq!(reopened.payload["from"], "try");
+    assert_eq!(reopened.payload["by"], "human");
+    assert_eq!(reopened.payload["reopens"], json!(["make", "try"]));
+    // Each task after `design` ran again on the new work; `notes` did not.
+    assert_eq!(invoked(&ev, "designer"), 2);
+    assert_eq!(invoked(&ev, "maker"), 2);
+    assert_eq!(invoked(&ev, "writer"), 1);
+    assert!(
+        ev.iter()
+            .any(|e| e.event_type == "work.produced" && e.payload["summary"] == "made from v2")
+    );
+    // Three failed tries, then one that passed.
+    assert_eq!(invoked(&ev, "trier"), 4);
+}
+
+#[test]
+fn the_reworked_role_sees_the_reasons_and_its_earlier_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut k, goal) = plan_with_a_late_check(dir.path(), true, false);
+    let review = last_raised(&k, goal);
+    answer(&mut k, &review, "reject", None);
+    let asked = last_raised(&k, goal);
+    answer(
+        &mut k,
+        &asked,
+        "rework design",
+        Some("the corridor is a dead end"),
+    );
+    let ev = goal_events(&k, goal);
+    let reasons = first(&ev, "task.reopened").payload["reasons"].clone();
+    let reasons: Vec<&str> = reasons
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap())
+        .collect();
+    assert_eq!(reasons[0], TRY_FAILS, "{reasons:?}");
+    assert!(reasons[1].starts_with("`try` failed: "), "{reasons:?}");
+    assert_eq!(reasons[2], "The human's note: the corridor is a dead end");
+
+    // The designer's second call: the reasons as its trigger, and its first
+    // design in its history.
+    let designer_calls: Vec<String> = ev
+        .iter()
+        .filter(|e| e.event_type == "model.called")
+        .map(|e| request_of(&k, e))
+        .filter(|r| r.contains("DESIGNER"))
+        .collect();
+    assert_eq!(designer_calls.len(), 2);
+    let second = &designer_calls[1];
+    assert!(second.contains("`task.reopened` event"), "{second}");
+    assert!(second.contains(TRY_FAILS) && second.contains("the corridor is a dead end"));
+    assert!(second.contains("design v1"), "its earlier work: {second}");
+}
+
+#[test]
+fn a_pack_route_sends_the_failure_back_without_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let (k, goal) = plan_with_a_late_check(dir.path(), true, true);
+    assert!(matches!(status(&k, goal), GoalStatus::Completed { .. }));
+    let ev = goal_events(&k, goal);
+    assert_eq!(count(&ev, "escalation.raised"), 0);
+    assert_eq!(count(&ev, "check.failed"), 1);
+    let reopened = first(&ev, "task.reopened");
+    assert_eq!(reopened.payload["by"], "pack");
+    assert_eq!(reopened.payload["item"], "design");
+    assert_eq!(reopened.payload["reasons"], json!([TRY_FAILS]));
+    assert_eq!(
+        reopened.caused_by,
+        Some(first(&ev, "check.failed").id),
+        "sent back by the failed check, not by `try` doing it again"
+    );
+    assert_eq!(invoked(&ev, "trier"), 2);
+    assert_eq!(invoked(&ev, "writer"), 1);
+}
+
+#[test]
+fn a_pack_route_stops_at_the_failed_check_limit_and_asks_the_human() {
+    let dir = tempfile::tempdir().unwrap();
+    // The designer never fixes it: the loop must end.
+    let (k, goal) = plan_with_a_late_check(dir.path(), false, true);
+    let ev = goal_events(&k, goal);
+    assert_eq!(count(&ev, "check.failed"), 3);
+    assert_eq!(count(&ev, "task.reopened"), 2);
+    assert_eq!(invoked(&ev, "designer"), 3);
+    let asked = last_raised(&k, goal);
+    assert_eq!(asked.payload["options"], json!(["approve", "reject"]));
+    assert!(!status(&k, goal).is_final());
+}
+
+#[test]
+fn a_task_is_not_sent_back_while_another_after_it_is_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = json!({ "items": [
+        { "id": "design", "role": "designer", "brief": "Design it" },
+        { "id": "left", "role": "writer", "brief": "Left side", "after": ["design"] },
+        { "id": "right", "role": "writer", "brief": "Right side", "after": ["design"] }
+    ]});
+    let roles = json!([
+        { "name": "planner", "plans": true, "subscribes": ["goal.submitted"],
+          "model": "p", "instructions": PLAN },
+        { "name": "designer", "model": "d", "instructions": "DESIGNER",
+          "output_schema": { "type": "object" } },
+        { "name": "writer", "model": "w", "instructions": WRITER,
+          "output_schema": { "type": "object", "required": ["summary"] } }
+    ]);
+    let models = json!({
+        "p": scripted_binding("scripted-p", json!([{ "text": work(plan) }])),
+        "d": scripted_binding("scripted-d", json!([{ "text": work(json!({ "summary": "d" })) }])),
+        // Both sides fail: their writer never hands in valid output.
+        "w": scripted_binding("scripted-w", json!([{ "text": "this is not json" }])),
+    });
+    let mut k = open_json(&dir.path().join("data"), config(roles, models, json!({})));
+    let goal = k.submit_goal("Build both sides").unwrap();
+    k.run_until_idle().unwrap();
+    let ev = goal_events(&k, goal);
+    let questions: Vec<Event> = ev
+        .iter()
+        .filter(|e| e.event_type == "escalation.raised")
+        .cloned()
+        .collect();
+    assert_eq!(questions.len(), 2);
+    let item_of = |q: &Event| {
+        let failed = ev.iter().find(|e| Some(e.id) == q.caused_by).unwrap();
+        k.state().tasks[&failed.goal.unwrap().task_id.unwrap()]
+            .item
+            .clone()
+    };
+    let (left, right) = if item_of(&questions[0]) == "left" {
+        (questions[0].clone(), questions[1].clone())
+    } else {
+        (questions[1].clone(), questions[0].clone())
+    };
+    // `right` waits for an answer too: `design` cannot change under it.
+    let refused = k.handle_human(HumanRequest::Answer {
+        escalation: left.id.to_string(),
+        answer: "rework design".into(),
+        note: None,
+    });
+    let HumanResponse::Error { message, .. } = refused else {
+        panic!("not refused: {refused:?}");
+    };
+    assert!(message.contains("`right`"), "{message}");
+    assert_eq!(count(&goal_events(&k, goal), "task.reopened"), 0);
+    // Once `right` is settled, `design` can be sent back, and both sides
+    // run again after it.
+    answer(&mut k, &right, "skip", None);
+    answer(&mut k, &left, "rework design", None);
+    let ev = goal_events(&k, goal);
+    let reopened = first(&ev, "task.reopened");
+    assert_eq!(reopened.payload["reopens"], json!(["left", "right"]));
+    assert_eq!(invoked(&ev, "designer"), 2);
+}

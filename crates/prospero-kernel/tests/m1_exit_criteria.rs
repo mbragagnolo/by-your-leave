@@ -226,6 +226,10 @@ fn every_catalogue_type_accepts_a_valid_payload() {
         ),
         ("task.completed", json!({ "summary": "s", "skipped": true })),
         ("task.failed", json!({ "reason": "r" })),
+        (
+            "task.reopened",
+            json!({ "item": "a", "role": "r", "from": "b", "reasons": ["x"], "by": "pack", "reopens": ["b"] }),
+        ),
         ("task.blocked", json!({ "need": "n" })),
         ("task.resumed", json!({ "reason": "r" })),
         ("task.timed_out", json!({ "timer_id": uuid })),

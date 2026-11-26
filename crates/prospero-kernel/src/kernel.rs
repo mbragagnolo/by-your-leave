@@ -234,6 +234,10 @@ const ACTION_TIMEOUT: &str = "action.timeout";
 const ESCALATION_DEADLINE: &str = "escalation.deadline";
 const UNDO_WINDOW: &str = "undo.window";
 
+/// The answer to a failed task that sends an earlier one back (K-4):
+/// `rework <item>`.
+const REWORK: &str = "rework ";
+
 #[derive(Debug, Clone, PartialEq)]
 enum Hook {
     /// A configured role, woken by the event types it subscribes to.
@@ -263,7 +267,8 @@ enum Hook {
     Deadline,
     /// Assign a new plan's first tasks (on `plan.created`).
     Plan,
-    /// Invoke the role a task is assigned to (on `task.assigned`).
+    /// Invoke the role a task is assigned to (on `task.assigned`), or the
+    /// role of a task sent back (on `task.reopened`, K-4).
     Assigned,
     /// Complete a task whose work no one checks (on `work.produced`).
     Done,
@@ -439,6 +444,7 @@ impl Kernel {
             ("escalation.raised", Hook::Deadline),
             ("plan.created", Hook::Plan),
             ("task.assigned", Hook::Assigned),
+            ("task.reopened", Hook::Assigned),
             ("work.produced", Hook::Done),
             ("task.completed", Hook::Progress),
             ("work.produced", Hook::Criteria),
@@ -962,8 +968,8 @@ impl Kernel {
     }
 
     /// A task has failed: ask the human whether to retry it, skip it (the
-    /// tasks after it run without its work) or stop the goal. The other
-    /// tasks go on meanwhile.
+    /// tasks after it run without its work), send back an earlier task it
+    /// depends on (K-4) or stop the goal. The other tasks go on meanwhile.
     fn ask_about_failed_task(&mut self, failed: &Event) -> Result<(), KernelError> {
         if self.goal_final(failed) {
             return Ok(());
@@ -977,7 +983,7 @@ impl Kernel {
             return Ok(());
         };
         let waiting: Vec<String> = self
-            .tasks_after(failed, &task.item)
+            .tasks_after(failed.goal, &task.item)
             .into_iter()
             .map(|i| format!("`{i}`"))
             .collect();
@@ -986,26 +992,211 @@ impl Kernel {
         } else {
             format!("Waiting for it: {}.", waiting.join(", "))
         };
+        let before = self.tasks_before(failed.goal, &task.item);
+        let rework = if before.is_empty() {
+            String::new()
+        } else {
+            " If the fault is in the work of a task it depends on, send that one back \
+             (`rework <item>`): it gets this failure's reasons and your note, and every task \
+             after it runs again."
+                .to_owned()
+        };
         let question = format!(
             "Task `{}` ({}) failed: {} {waiting} Retry it (your note goes to the role), skip it \
-             (the tasks after it run without its work), or stop the goal?",
+             (the tasks after it run without its work), or stop the goal?{rework}",
             task.item,
             task.role,
             failed.payload["reason"]
                 .as_str()
                 .unwrap_or("no reason given")
         );
+        let mut options: Vec<String> = ["retry", "skip", "stop"].map(str::to_owned).into();
+        options.extend(before.iter().map(|i| format!("{REWORK}{i}")));
         self.append(kernel_event(
             failed,
             "escalation.raised",
-            json!({ "question": question, "options": ["retry", "skip", "stop"] }),
+            json!({ "question": question, "options": options }),
         ))?;
         Ok(())
     }
 
+    /// The tasks of a goal's plan, in plan order.
+    fn plan_tasks(&self, goal: Option<crate::log::GoalContext>) -> Vec<&crate::state::TaskState> {
+        let Some((_, order)) = goal.and_then(|g| self.state.plans.get(&g.goal_id)) else {
+            return vec![];
+        };
+        order
+            .iter()
+            .filter_map(|t| self.state.tasks.get(t))
+            .collect()
+    }
+
+    /// The items `item` comes after, directly or not, in plan order.
+    fn tasks_before(&self, goal: Option<crate::log::GoalContext>, item: &str) -> Vec<String> {
+        let tasks = self.plan_tasks(goal);
+        let mut before: Vec<String> = Vec::new();
+        let mut next = vec![item.to_owned()];
+        while let Some(i) = next.pop() {
+            for a in tasks.iter().filter(|t| t.item == i).flat_map(|t| &t.after) {
+                if !before.contains(a) {
+                    before.push(a.clone());
+                    next.push(a.clone());
+                }
+            }
+        }
+        tasks
+            .iter()
+            .map(|t| t.item.clone())
+            .filter(|i| before.contains(i))
+            .collect()
+    }
+
+    /// The task `role` did that `item` depends on with the fewest steps
+    /// between them; at the same distance, the first in plan order.
+    fn nearest_before(
+        &self,
+        goal: Option<crate::log::GoalContext>,
+        item: &str,
+        role: &str,
+    ) -> Option<String> {
+        let tasks = self.plan_tasks(goal);
+        let mut seen: Vec<String> = vec![item.to_owned()];
+        let mut level: Vec<String> = vec![item.to_owned()];
+        while !level.is_empty() {
+            let mut up: Vec<String> = Vec::new();
+            for i in &level {
+                for a in tasks.iter().filter(|t| &t.item == i).flat_map(|t| &t.after) {
+                    if !seen.contains(a) {
+                        seen.push(a.clone());
+                        up.push(a.clone());
+                    }
+                }
+            }
+            if let Some(t) = tasks
+                .iter()
+                .find(|t| up.contains(&t.item) && t.role == role)
+            {
+                return Some(t.item.clone());
+            }
+            level = up;
+        }
+        None
+    }
+
+    /// Why `item` cannot be sent back now: a task after it, other than the
+    /// one that failed, is open (its role at work, or a question about it
+    /// waiting), and would finish on work that is about to change.
+    fn rework_blocked(
+        &self,
+        goal: Option<crate::log::GoalContext>,
+        item: &str,
+        failed: &str,
+    ) -> Option<String> {
+        let after = self.tasks_after(goal, item);
+        self.plan_tasks(goal)
+            .into_iter()
+            .find(|t| t.item != failed && after.contains(&t.item) && t.open())
+            .map(|t| t.item.clone())
+    }
+
+    /// Send `item` back to be done again (K-4), with `reasons`: its role is
+    /// invoked again by the `task.reopened`, and every task after it is no
+    /// longer done. `from`: the failed task; `by`: `human` or `pack`.
+    fn reopen(
+        &mut self,
+        cause: &Event,
+        item: &str,
+        from: &str,
+        reasons: Vec<String>,
+        by: &str,
+    ) -> Result<(), KernelError> {
+        let Some(task) = self
+            .plan_tasks(cause.goal)
+            .into_iter()
+            .find(|t| t.item == item)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let reasons = if reasons.is_empty() {
+            vec![format!("`{from}` failed and gave no reason")]
+        } else {
+            reasons
+        };
+        let reopens = self.tasks_after(cause.goal, item);
+        let mut new = NewEvent::new(
+            "task.reopened",
+            cause.scope.clone(),
+            Actor::Kernel,
+            json!({
+                "item": item,
+                "role": task.role,
+                "from": from,
+                "reasons": reasons,
+                "by": by,
+                "reopens": reopens,
+            }),
+        )
+        .caused_by(cause.id);
+        new.goal = Some(task.goal);
+        self.append(new)?;
+        Ok(())
+    }
+
+    /// Why a task failed, for the task it sends back: the reasons of its
+    /// last failed check, then the failure itself.
+    fn failure_reasons(&self, task: &crate::state::TaskState) -> Result<Vec<String>, KernelError> {
+        let mut out: Vec<String> = self
+            .state
+            .steps
+            .get(&task.goal.thread())
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter_map(|id| self.state.checks.get(id))
+            .find(|c| !c.passed)
+            .map(|c| c.reasons.clone())
+            .unwrap_or_default();
+        if let Some(f) = task.failed
+            && let Some(e) = self.log.get(f)?
+            && let Some(r) = e.payload["reason"].as_str()
+        {
+            out.push(format!("`{}` failed: {r}", task.item));
+        }
+        Ok(out)
+    }
+
+    /// The task a failed check of `author`'s work is routed back to (K-4):
+    /// the criterion's `on_fail` role's nearest task before the failed one,
+    /// if nothing after that task is still open.
+    fn route(&self, check: &Event, author: &str) -> Option<String> {
+        let criterion = check.payload["criterion"].as_str()?;
+        let role = self
+            .config
+            .criteria
+            .get(author)?
+            .iter()
+            .find(|c| c.name == criterion)?
+            .on_fail
+            .as_ref()?
+            .rework
+            .clone();
+        let failed = check
+            .goal
+            .and_then(|g| g.task_id)
+            .and_then(|t| self.state.tasks.get(&t))?
+            .item
+            .clone();
+        let item = self.nearest_before(check.goal, &failed, &role)?;
+        match self.rework_blocked(check.goal, &item, &failed) {
+            Some(_) => None,
+            None => Some(item),
+        }
+    }
+
     /// The items that come after `item`, directly or not, in plan order.
-    fn tasks_after(&self, event: &Event, item: &str) -> Vec<String> {
-        let Some((_, order)) = event.goal.and_then(|g| self.state.plans.get(&g.goal_id)) else {
+    fn tasks_after(&self, goal: Option<crate::log::GoalContext>, item: &str) -> Vec<String> {
+        let Some((_, order)) = goal.and_then(|g| self.state.plans.get(&g.goal_id)) else {
             return vec![];
         };
         let tasks: Vec<&crate::state::TaskState> = order
@@ -2284,6 +2475,20 @@ impl Kernel {
             .copied()
             .unwrap_or(0);
         if failed < self.config.max_failed_checks {
+            if let Some(item) = self.route(check, &author) {
+                let reasons = self
+                    .state
+                    .checks
+                    .get(&check.id)
+                    .map(|c| c.reasons.clone())
+                    .unwrap_or_default();
+                let from = goal
+                    .task_id
+                    .and_then(|t| self.state.tasks.get(&t))
+                    .map(|t| t.item.clone())
+                    .unwrap_or_default();
+                return self.reopen(check, &item, &from, reasons, "pack");
+            }
             return self.invoke_again(check, &author, goal);
         }
         let question = format!(
@@ -2837,6 +3042,36 @@ impl Kernel {
         if let Some(task) = failed_task {
             let note = answered.payload["note"].as_str();
             return match answered.payload["answer"].as_str() {
+                Some(a) if a.starts_with(REWORK) => {
+                    let item = &a[REWORK.len()..];
+                    let t = self.state.tasks[&task].clone();
+                    if let Some(open) = self.rework_blocked(answered.goal, item, &t.item) {
+                        // A task after it opened since the answer was taken:
+                        // ask again rather than let it finish on old work.
+                        let options = answered
+                            .caused_by
+                            .and_then(|c| self.state.reviews.get(&c))
+                            .map(|r| r.options.clone())
+                            .unwrap_or_default();
+                        let question = format!(
+                            "`{item}` was not sent back: `{open}`, which comes after it, \
+                             started meanwhile. Task `{}` is still failed. Answer again once \
+                             `{open}` is done, or choose another answer.",
+                            t.item
+                        );
+                        self.append(kernel_event(
+                            answered,
+                            "escalation.raised",
+                            json!({ "question": question, "options": options }),
+                        ))?;
+                        return Ok(());
+                    }
+                    let mut reasons = self.failure_reasons(&t)?;
+                    if let Some(n) = note {
+                        reasons.push(format!("The human's note: {n}"));
+                    }
+                    self.reopen(answered, item, &t.item, reasons, "human")
+                }
                 Some("retry") => {
                     let role = self.state.tasks[&task].role.clone();
                     self.append(kernel_event(
@@ -3181,6 +3416,15 @@ impl Kernel {
                     "answer this with one of: {}",
                     r.options.join(", ")
                 )));
+            }
+            if let (Some(item), Some(t)) = (answer.strip_prefix(REWORK), r.failed_task) {
+                let failed = self.state.tasks[&t].item.clone();
+                if let Some(open) = self.rework_blocked(r.goal, item, &failed) {
+                    return Err(KernelError::Config(format!(
+                        "`{item}` cannot be sent back while `{open}`, which comes after it, is \
+                         still open; answer again once it is done, or choose another answer"
+                    )));
+                }
             }
             r.goal
         } else if let Some(a) = self
