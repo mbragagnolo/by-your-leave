@@ -1801,7 +1801,15 @@ impl Kernel {
             .filter_map(|t| self.registry.get(t))
             .map(|t| ToolSpec {
                 name: t.name.clone(),
-                description: t.description.clone(),
+                // The role is told what its grant covers (B-80).
+                description: match role.tool_arguments.get(&t.name) {
+                    Some(schema) => format!(
+                        "{}\nThis role may use it only with arguments that also match this \
+                         JSON Schema: {schema}",
+                        t.description
+                    ),
+                    None => t.description.clone(),
+                },
                 input_schema: t.input_schema.clone(),
             })
             .collect();
@@ -2166,8 +2174,15 @@ impl Kernel {
                     .unwrap_or_default(),
             });
         }
+        // B-80: the logged start of this invocation, for a role that asks.
+        let started_at = if role.clock {
+            self.log.get(invocation)?.map(|e| utc_text(e.time_ms))
+        } else {
+            None
+        };
         Ok(Context {
             goal,
+            started_at,
             trigger_type: trigger
                 .as_ref()
                 .map(|t| t.event_type.clone())
@@ -2939,9 +2954,19 @@ impl Kernel {
                 .map_or(0, |t| t.iter().filter(|&&t| t > since).count() as u64);
             (recent + 1, l)
         });
+        // B-80: a grant may hold only for some arguments. Not for a check
+        // criterion, which the kernel proposes itself.
+        let grant_errors = match pack
+            .and_then(|p| p.role(&a.role))
+            .and_then(|r| r.tool_arguments.get(&a.tool))
+        {
+            Some(schema) if !criterion_declared => argument_errors(schema, &a.arguments),
+            _ => Vec::new(),
+        };
         let facts = ActionFacts {
             tool: &a.tool,
             role: &a.role,
+            grant_errors,
             tool_known: tool.is_some(),
             granted: criterion_declared
                 || pack
@@ -3970,6 +3995,29 @@ fn lock_dir(data_dir: &Path) -> Result<File, KernelError> {
 /// the engine and the images are there, and prove from inside a container
 /// that every route but the tool's own folders is closed. No adapter asks:
 /// no sandbox, and no container engine needed.
+/// A time in milliseconds since the Unix epoch as RFC 3339 UTC, to the
+/// second: `2026-11-26T15:04:05Z`.
+pub fn utc_text(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Days to a civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
 /// What a pack needs from the installation's registry and skill library,
 /// checked when it loads, at start or while the kernel runs: every skill
 /// and tool it names exists, every criterion is a class 0 tool, and it
@@ -4131,4 +4179,16 @@ fn prepare_tool_sandbox(
         return Err(KernelError::ToolSandboxLeak(open));
     }
     Ok(Some(Arc::new(tools)))
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::utc_text;
+
+    #[test]
+    fn times_are_written_in_utc_to_the_second() {
+        assert_eq!(utc_text(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_text(1_795_705_445_000), "2026-11-26T15:04:05Z");
+        assert_eq!(utc_text(1_709_251_199_999), "2024-02-29T23:59:59Z");
+    }
 }

@@ -861,3 +861,134 @@ fn the_example_packs_load_together() {
     assert!(k.state().packs.contains_key("notes"));
     assert!(k.state().packs.contains_key("errands"));
 }
+
+// ---------------------------------------------------------------------------
+// Findings from the house pack (B-80): a grant held only for some
+// arguments, and a role told when its invocation started.
+// ---------------------------------------------------------------------------
+
+/// The text a role was sent in a `model.called` event.
+fn request_text(k: &Kernel, call: &Event) -> String {
+    let doc = k
+        .log()
+        .get_json(call.payload["request"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    doc["request"].to_string()
+}
+
+#[test]
+fn a_grant_may_hold_only_for_some_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    scripted_tools(dir.path(), vec![tool_decl("t.write", 1)]);
+    let rules = json!([
+        { "when_contains": "Outcome: executed", "text": work(json!({ "summary": "written" })) },
+        { "when_contains": "Outcome: rejected", "text": work(json!({ "summary": "refused" })) },
+        { "when_contains": "GOAL-IN", "text": act("t.write", json!({ "path": "plans/today.md" })) },
+        { "when_contains": "GOAL-OUT", "text": act("t.write", json!({ "path": "tasks.md" })) },
+        { "when_contains": "GOAL-UP", "text": act("t.write", json!({ "path": "plans/../tasks.md" })) }
+    ]);
+    let only_plans = json!({
+        "type": "object",
+        "properties": { "path": { "type": "string", "pattern": "^plans/[a-z0-9-]+[.]md$" } },
+        "required": ["path"]
+    });
+    write_pack(
+        dir.path(),
+        "house",
+        "1.0.0",
+        json!([role(
+            "organiser",
+            "ORGANISER",
+            json!({
+                "tools": ["t.write"], "tool_arguments": { "t.write": only_plans }
+            })
+        )]),
+        json!({}),
+    );
+    let cfg = write_config(dir.path(), &["house"], rules, json!({}));
+    let mut k = open(dir.path(), &cfg);
+    let inside = submit(&mut k, "house", "GOAL-IN");
+    let outside = submit(&mut k, "house", "GOAL-OUT");
+    let up = submit(&mut k, "house", "GOAL-UP");
+    k.run_until_idle().unwrap();
+
+    assert_eq!(summary(&k, inside), "written");
+    for goal in [outside, up] {
+        let ev = goal_events(&k, goal);
+        assert_eq!(count(&ev, "action.executed"), 0);
+        let rejected = ev
+            .iter()
+            .find(|e| e.event_type == "action.rejected")
+            .unwrap();
+        let reason = rejected.payload["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("only for arguments its pack allows"),
+            "{reason}"
+        );
+        assert_eq!(summary(&k, goal), "refused");
+    }
+    // The role is told what its grant covers.
+    let call = goal_events(&k, inside)
+        .into_iter()
+        .find(|e| e.event_type == "model.called")
+        .unwrap();
+    assert!(request_text(&k, &call).contains("only with arguments that also match"));
+
+    // A condition on a tool the role is not granted is refused at load.
+    write_pack(
+        dir.path(),
+        "house",
+        "1.0.1",
+        json!([role(
+            "organiser",
+            "ORGANISER",
+            json!({
+                "tool_arguments": { "t.write": { "type": "object" } }
+            })
+        )]),
+        json!({}),
+    );
+    let err = Config::load(&cfg).unwrap_err();
+    assert!(err.contains("which it is not granted"), "{err}");
+}
+
+#[test]
+fn a_role_with_a_clock_is_told_when_its_invocation_started() {
+    let dir = tempfile::tempdir().unwrap();
+    write_pack(
+        dir.path(),
+        "house",
+        "1.0.0",
+        json!([role("organiser", "ORGANISER", json!({ "clock": true }))]),
+        json!({}),
+    );
+    write_pack(
+        dir.path(),
+        "notes",
+        "1.0.0",
+        json!([role("writer", NOTES, json!({}))]),
+        json!({}),
+    );
+    let rules = json!([{ "text": work(json!({ "summary": "done" })) }]);
+    let cfg = write_config(dir.path(), &["house", "notes"], rules, json!({}));
+    let mut k = open(dir.path(), &cfg);
+    let house = submit(&mut k, "house", "Plan tomorrow");
+    let note = submit(&mut k, "notes", "Note it");
+    k.run_until_idle().unwrap();
+
+    let ev = goal_events(&k, house);
+    let invoked = ev.iter().find(|e| e.event_type == "role.invoked").unwrap();
+    let call = ev.iter().find(|e| e.event_type == "model.called").unwrap();
+    let expected = format!(
+        "This invocation started at {} (UTC).",
+        prospero_kernel::kernel::utc_text(invoked.time_ms)
+    );
+    assert!(request_text(&k, call).contains(&expected), "{expected}");
+    // A role that does not ask gets no time (FR-ROLE-2).
+    let call = goal_events(&k, note)
+        .into_iter()
+        .find(|e| e.event_type == "model.called")
+        .unwrap();
+    assert!(!request_text(&k, &call).contains("This invocation started"));
+}

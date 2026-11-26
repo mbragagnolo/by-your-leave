@@ -128,8 +128,8 @@ A declarative bundle: a folder with a `pack.json` and the files it names, such a
 | Part | Content |
 |---|---|
 | Capability descriptor | What goals this pack can take, in terms an orchestrator can route on |
-| Roles | For each: subscribed events, model binding or handler, instructions, output schema. A role may be a planner, whose work is a plan, or a checker of another role |
-| Tool grants | Which registry tools each role may use. A pack may raise a tool's class for itself (`tool_classes`), never lower it: a pack that tries fails to load (FR-POL-6) |
+| Roles | For each: subscribed events, model binding or handler, instructions, output schema. A role may be a planner, whose work is a plan, or a checker of another role. A role with `clock` is told when its invocation started, in UTC, from the log (B-80) |
+| Tool grants | Which registry tools each role may use, each optionally only for arguments matching a JSON Schema (`tool_arguments`, B-80). A pack may raise a tool's class for itself (`tool_classes`), never lower it: a pack that tries fails to load (FR-POL-6) |
 | Skill references | Which library skills each role may load |
 | Domain events | Event types specific to the domain, each a subtype of a kernel type |
 | Check criteria | What "done" means, deterministic checks first: class 0 tool calls on the work, in order, then the checker role |

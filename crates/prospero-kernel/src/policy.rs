@@ -133,6 +133,9 @@ pub struct ActionFacts<'a> {
     pub tool_known: bool,
     /// The role's grants include the tool.
     pub granted: bool,
+    /// Why the arguments fall outside the role's grant of the tool, if its
+    /// pack limits the grant to some arguments (B-80).
+    pub grant_errors: Vec<String>,
     /// Why the arguments do not match the tool's input schema, if they don't.
     pub argument_errors: Vec<String>,
     /// The goal runs against simulators and this tool has none (FR-ACT-9).
@@ -164,6 +167,14 @@ pub fn decide(facts: &ActionFacts, threshold: u8) -> Decision {
         return Decision::Reject(format!(
             "tool `{}` is not granted to role `{}`",
             facts.tool, facts.role
+        ));
+    }
+    if !facts.grant_errors.is_empty() {
+        return Decision::Reject(format!(
+            "role `{}` is granted `{}` only for arguments its pack allows, and these are not: {}",
+            facts.role,
+            facts.tool,
+            facts.grant_errors.join("; ")
         ));
     }
     if !facts.argument_errors.is_empty() {
@@ -218,6 +229,7 @@ mod tests {
             role: "r",
             tool_known: true,
             granted: true,
+            grant_errors: vec![],
             argument_errors: vec![],
             no_simulator: false,
             class,
