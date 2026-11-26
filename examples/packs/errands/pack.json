@@ -1,0 +1,44 @@
+{
+  "format": 1,
+  "name": "errands",
+  "version": "0.1.0",
+  "description": "Plans a day of errands as a checklist in a project's workspace: one role puts the stops in a sensible order, with what to bring to each, and writes the list. Every write waits for the human.",
+  "roles": [
+    {
+      "name": "lister",
+      "subscribes": ["goal.submitted"],
+      "model": "lister",
+      "instructions_file": "roles/lister.md",
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "summary": { "type": "string" },
+          "path": { "type": "string", "pattern": "^errands/[a-z0-9-]+[.]md$" },
+          "stops": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "place": { "type": "string" },
+                "bring": { "type": "array", "items": { "type": "string" } }
+              },
+              "required": ["place", "bring"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["summary", "path", "stops"],
+        "additionalProperties": false
+      },
+      "tools": ["workspace.write"]
+    }
+  ],
+  "tool_classes": { "workspace.write": 2 },
+  "limits": {
+    "budget.actions": 5,
+    "budget.model_calls": 10
+  },
+  "max_invocations_per_goal": 6,
+  "deadlines": { "invocation_s": 300 }
+}

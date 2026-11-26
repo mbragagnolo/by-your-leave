@@ -96,7 +96,7 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 
 - **Does:** given a classified action and current usage, returns execute, escalate or reject. Holds thresholds, budgets, rate limits, cumulative limits and the kill switch.
 - **Is:** deterministic code.
-- **Values:** what the human set, or else the pack's default, or else the kernel's. A pack's default may only be stricter than the kernel's.
+- **Values:** per pack. What the human set for that pack, or else the pack's default, or else the kernel's. A pack's default may only be stricter than the kernel's (FR-POL-6).
 - **Changed by:** the human only. Every change is an event.
 
 ### 4.8 Projections  [FR-LOG-7]
@@ -123,15 +123,17 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 
 A declarative bundle: a folder with a `pack.json` and the files it names, such as role instructions (D-38). It contains no tool code. The model bindings, adapters and the folders of tools and skills belong to the installation, not the pack.
 
+**Several packs on one kernel (M6, B-79).** The configuration names the packs it runs (`packs`), and the human can load, replace or remove one while the others keep running (`prospero pack load|remove`, FR-PACK-2). A goal is submitted to one pack, and every event of it carries that pack's name (FR-PACK-3). The kernel's own hooks serve every loaded pack; a role is woken only by events of its own pack (FR-DSP-4), and is granted only what its own pack grants it. Role names need only be unique within their pack. A replaced pack is checked as at start; an invocation already running finishes under the version it started with, and the next one uses the new version. A pack with open goals is not removed. A pack the configuration leaves out at start is logged as removed, and its events wait in the log until it is loaded again.
+
 | Part | Content |
 |---|---|
 | Capability descriptor | What goals this pack can take, in terms an orchestrator can route on |
 | Roles | For each: subscribed events, model binding or handler, instructions, output schema. A role may be a planner, whose work is a plan, or a checker of another role |
-| Tool grants | Which registry tools each role may use, with any stricter conditions |
+| Tool grants | Which registry tools each role may use. A pack may raise a tool's class for itself (`tool_classes`), never lower it: a pack that tries fails to load (FR-POL-6) |
 | Skill references | Which library skills each role may load |
 | Domain events | Event types specific to the domain, each a subtype of a kernel type |
 | Check criteria | What "done" means, deterministic checks first: class 0 tool calls on the work, in order, then the checker role |
-| Default limits | Budgets, threshold, rate and cumulative limits for this pack, logged with `pack.loaded` |
+| Default limits | Budgets, threshold, rate and cumulative limits for this pack, logged with `pack.loaded`. Also lower caps than the installation's: attempts, invocations per goal, failed checks, deadlines |
 
 Domain event subtypes are not used yet: no pack has needed one. They are left for the second pack (M6).
 

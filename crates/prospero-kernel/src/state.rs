@@ -182,6 +182,8 @@ pub struct TimerState {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GoalState {
+    /// The pack it runs under: its events' scope (M6).
+    pub pack: String,
     pub description: String,
     pub status: GoalStatus,
     /// The project the goal applies to (D-40).
@@ -282,6 +284,7 @@ impl State {
                     self.goals.insert(
                         g.goal_id,
                         GoalState {
+                            pack: e.scope.as_str().to_owned(),
                             description: text("description"),
                             status: GoalStatus::Submitted,
                             project: p["project"].as_str().map(str::to_owned),
@@ -774,6 +777,9 @@ impl State {
             }
             "skill.registered" => {
                 self.skills.insert(text("name"), text("version"));
+            }
+            "pack.removed" => {
+                self.packs.remove(e.scope.as_str());
             }
             "pack.loaded" => {
                 let limits = p["limits"]

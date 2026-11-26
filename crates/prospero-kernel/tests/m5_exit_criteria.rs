@@ -489,8 +489,9 @@ fn a_pack_loads_from_declarative_files_alone() {
     );
 
     let config = Config::load(&cfg_path).unwrap();
-    assert_eq!(config.roles[0].instructions, "WRITER: write a note.");
-    assert_eq!(config.description.as_deref(), Some("Writes short notes."));
+    let notes = &config.packs["notes"];
+    assert_eq!(notes.roles[0].instructions, "WRITER: write a note.");
+    assert_eq!(notes.description.as_deref(), Some("Writes short notes."));
     let mut k = Kernel::open(&dir.path().join("data"), config, options()).unwrap();
     let all = k.log().read_all().unwrap();
     let loaded = first(&all, "pack.loaded");
@@ -1215,10 +1216,11 @@ fn the_example_notes_pack_loads() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/notes.json");
     let config = Config::load(&cfg).unwrap();
-    assert_eq!(config.roles.len(), 3);
-    assert!(config.final_review);
-    assert!(config.roles.iter().any(|r| r.plans));
-    assert!(!config.roles[1].instructions.is_empty());
+    let notes = &config.packs["notes"];
+    assert_eq!(notes.roles.len(), 3);
+    assert!(notes.final_review);
+    assert!(notes.roles.iter().any(|r| r.plans));
+    assert!(!notes.roles[1].instructions.is_empty());
     let k = Kernel::open(&dir.path().join("data"), config, options()).unwrap();
     assert!(k.state().tools.contains_key("note-style.length"));
     assert!(k.state().skills.contains_key("note-style"));

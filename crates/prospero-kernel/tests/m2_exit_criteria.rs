@@ -248,6 +248,7 @@ fn idle_kernel_makes_no_model_calls_and_invokes_no_hooks() {
             description: "wake up".into(),
             project: None,
             simulate: false,
+            pack: None,
         },
         reply: reply_tx,
     })

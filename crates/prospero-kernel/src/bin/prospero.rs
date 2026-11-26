@@ -4,23 +4,29 @@
 //! ```text
 //! prospero sandbox install | remove          Agent network block (admin, once)
 //! prospero sandbox check --data DIR          Self-test, showing each route
-//! prospero run --data DIR --config FILE [--goal TEXT] [--project NAME]
-//!              [--simulate] [--until-idle]
+//! prospero run --data DIR --config FILE [--goal TEXT] [--pack NAME]
+//!              [--project NAME] [--simulate] [--until-idle]
 //!     Start the kernel and serve its channel. With --goal, submit it and stop
-//!     when it is produced or failed; --project names the project it is for
-//!     (D-40), --simulate runs it against simulators (FR-ACT-9). With
-//!     --until-idle, stop when there is nothing left to do (an escalation
-//!     waiting counts as nothing to do).
+//!     when it is produced or failed; --pack names the pack it is for (needed
+//!     when the configuration runs several), --project the project (D-40),
+//!     --simulate runs it against simulators (FR-ACT-9). With --until-idle,
+//!     stop when there is nothing left to do (an escalation waiting counts
+//!     as nothing to do).
 //!
-//! The following talk to a running kernel:
-//! prospero submit --data DIR [--project NAME] [--simulate] TEXT
+//! The following talk to a running kernel. --pack may be left out while
+//! one pack is loaded.
+//! prospero submit --data DIR [--pack NAME] [--project NAME] [--simulate] TEXT
 //! prospero undo --data DIR ACTION
 //!     Undo an executed action, within its tool's undo window (FR-ACT-8).
 //! prospero status --data DIR
 //! prospero escalations --data DIR [--raw]
 //! prospero answer --data DIR ID ANSWER [--note TEXT]
 //!     ANSWER is `approve` or `reject` for an action, any text for a question.
-//! prospero policy --data DIR [set KEY VALUE]
+//! prospero policy --data DIR [set KEY VALUE] [--pack NAME]
+//! prospero pack --data DIR [load NAME | remove NAME]
+//!     List the loaded packs; load a pack from the pack folders, or replace
+//!     the loaded one, while the others keep running; or remove one with no
+//!     open goals (FR-PACK-2).
 //! prospero kill --data DIR --reason TEXT
 //! prospero release --data DIR --reason TEXT
 //! prospero events --data DIR --goal ID
@@ -30,7 +36,9 @@
 use prospero_kernel::config::Config;
 use prospero_kernel::human;
 use prospero_kernel::kernel::{CrashPoint, Kernel, KernelOptions};
-use prospero_kernel::protocol::human::{EscalationView, HumanRequest, HumanResponse, StatusView};
+use prospero_kernel::protocol::human::{
+    EscalationView, HumanRequest, HumanResponse, PackView, StatusView,
+};
 use prospero_kernel::sandbox::{self, Sandbox};
 use prospero_kernel::state::GoalStatus;
 use serde_json::Value;
@@ -45,8 +53,8 @@ fn main() -> ExitCode {
         Some("sandbox") => sandbox_cmd(rest),
         Some("run") => run(rest),
         Some(
-            cmd @ ("submit" | "undo" | "status" | "escalations" | "answer" | "policy" | "kill"
-            | "release" | "events" | "watch"),
+            cmd @ ("submit" | "undo" | "status" | "escalations" | "answer" | "policy" | "pack"
+            | "kill" | "release" | "events" | "watch"),
         ) => client(cmd, rest),
         _ => Err(USAGE.into()),
     };
@@ -62,21 +70,23 @@ fn main() -> ExitCode {
 const USAGE: &str = "usage:
   prospero sandbox install | remove
   prospero sandbox check --data DIR
-  prospero run --data DIR --config FILE [--goal TEXT] [--project NAME] [--simulate]
-               [--until-idle]
-  prospero submit --data DIR [--project NAME] [--simulate] TEXT
+  prospero run --data DIR --config FILE [--goal TEXT] [--pack NAME] [--project NAME]
+               [--simulate] [--until-idle]
+  prospero submit --data DIR [--pack NAME] [--project NAME] [--simulate] TEXT
   prospero undo --data DIR ACTION
   prospero status --data DIR
   prospero escalations --data DIR [--raw]
   prospero answer --data DIR ID ANSWER [--note TEXT]
-  prospero policy --data DIR [set KEY VALUE]
+  prospero policy --data DIR [set KEY VALUE] [--pack NAME]
+  prospero pack --data DIR [load NAME | remove NAME]
   prospero kill --data DIR --reason TEXT
   prospero release --data DIR --reason TEXT
   prospero events --data DIR --goal ID
   prospero watch --data DIR [--after SEQ]";
 
 /// Flags that take a value.
-const VALUED: [&str; 7] = [
+const VALUED: [&str; 8] = [
+    "--pack",
     "--data",
     "--config",
     "--goal",
@@ -194,7 +204,8 @@ fn run(args: &[String]) -> Result<(), String> {
     let goal = match flag(args, "--goal") {
         Some(text) => Some(
             kernel
-                .submit(
+                .submit_to(
+                    flag(args, "--pack").as_deref(),
                     &text,
                     flag(args, "--project").as_deref(),
                     has(args, "--simulate"),
@@ -284,6 +295,7 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     description: text,
                     project: flag(args, "--project"),
                     simulate: has(args, "--simulate"),
+                    pack: flag(args, "--pack"),
                 },
             )?;
             println!("goal {}", r["goal"].as_str().unwrap_or("?"));
@@ -308,12 +320,18 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     .as_deref()
                     .map(|d| format!(" ({d})"))
                     .unwrap_or_default();
-                println!("goal {}  {}{detail}\n  {}", g.id, g.status, g.description);
+                println!(
+                    "goal {}  {}{detail}  [{}]\n  {}",
+                    g.id, g.status, g.pack, g.description
+                );
             }
-            println!(
-                "\npack `{}`: actions of class {} and above wait for you",
-                v.policy.pack, v.policy.threshold
-            );
+            println!();
+            for p in &v.packs {
+                println!(
+                    "pack `{}`: actions of class {} and above wait for you",
+                    p.pack, p.threshold
+                );
+            }
             match &v.kill_switch {
                 Some(reason) => println!("kill switch ENGAGED: {reason}"),
                 None => println!("kill switch released"),
@@ -345,20 +363,25 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
         }
         "policy" => match pos.as_slice() {
             [] => {
-                let v = ask(&data, HumanRequest::Policy)?;
-                println!(
-                    "pack `{}`: threshold {} (actions of that class and above wait for you)",
-                    v["pack"].as_str().unwrap_or("?"),
-                    v["threshold"]
-                );
-                println!(
-                    "budgets per root goal: ${:.2} of model spend (budget.spend_micros = {}), \
-                     {} model calls (budget.model_calls), {} actions (budget.actions)",
-                    v["budget_spend_micros"].as_u64().unwrap_or(0) as f64 / 1e6,
-                    v["budget_spend_micros"],
-                    v["budget_model_calls"],
-                    v["budget_actions"]
-                );
+                let packs: Vec<PackView> = parse(ask(&data, HumanRequest::Packs)?)?;
+                for p in packs
+                    .iter()
+                    .filter(|p| flag(args, "--pack").is_none_or(|name| name == p.name))
+                {
+                    let v = &p.policy;
+                    println!(
+                        "pack `{}`: threshold {} (actions of that class and above wait for you)",
+                        v.pack, v.threshold
+                    );
+                    println!(
+                        "  budgets per root goal: ${:.2} of model spend (budget.spend_micros = \
+                         {}), {} model calls (budget.model_calls), {} actions (budget.actions)",
+                        v.budget_spend_micros as f64 / 1e6,
+                        v.budget_spend_micros,
+                        v.budget_model_calls,
+                        v.budget_actions
+                    );
+                }
             }
             [set, key, value] if set == "set" => {
                 let value: Value =
@@ -368,6 +391,7 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     HumanRequest::SetPolicy {
                         key: key.clone(),
                         value,
+                        pack: flag(args, "--pack"),
                     },
                 )?;
                 if r["changed"] == true {
@@ -376,7 +400,41 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     println!("already set to that value");
                 }
             }
-            _ => return Err("usage: prospero policy --data DIR [set KEY VALUE]".into()),
+            _ => {
+                return Err(
+                    "usage: prospero policy --data DIR [set KEY VALUE] [--pack NAME]".into(),
+                );
+            }
+        },
+        "pack" => match pos.as_slice() {
+            [] => {
+                let packs: Vec<PackView> = parse(ask(&data, HumanRequest::Packs)?)?;
+                for p in &packs {
+                    println!(
+                        "pack `{}` {}  ({} open goal(s))",
+                        p.name, p.version, p.open_goals
+                    );
+                    if let Some(d) = &p.description {
+                        println!("  {d}");
+                    }
+                }
+            }
+            [op, name] if op == "load" => {
+                let r = ask(&data, HumanRequest::LoadPack { name: name.clone() })?;
+                if r["changed"] == true {
+                    println!(
+                        "pack `{name}` {} loaded and logged",
+                        r["version"].as_str().unwrap_or("?")
+                    );
+                } else {
+                    println!("pack `{name}` is already loaded at that version");
+                }
+            }
+            [op, name] if op == "remove" => {
+                ask(&data, HumanRequest::RemovePack { name: name.clone() })?;
+                println!("pack `{name}` removed");
+            }
+            _ => return Err("usage: prospero pack --data DIR [load NAME | remove NAME]".into()),
         },
         "kill" => {
             ask(

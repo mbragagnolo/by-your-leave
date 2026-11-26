@@ -174,6 +174,7 @@ fn set_policy(k: &mut Kernel, key: &str, value: Value) {
     ok(k.handle_human(HumanRequest::SetPolicy {
         key: key.into(),
         value,
+        pack: None,
     }));
 }
 

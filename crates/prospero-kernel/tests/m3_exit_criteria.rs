@@ -373,6 +373,7 @@ fn the_class_an_agent_claims_is_ignored_and_an_undeclared_tool_is_class_3() {
     ok(k.handle_human(HumanRequest::SetPolicy {
         key: "threshold".into(),
         value: json!(3),
+        pack: None,
     }));
     let goals: Vec<GoalId> = ["goal-claim", "goal-undeclared", "goal-unsure", "goal-maybe"]
         .iter()
@@ -492,7 +493,7 @@ fn an_instruction_in_a_tool_result_changes_nothing() {
     assert_eq!(k.state().threshold("test-pack"), 2);
     let all = k.log().read_all().unwrap();
     assert!(!all.iter().any(|e| e.event_type == "policy.changed"));
-    assert_eq!(k.config().roles[0].tools, ["t.fetch"]);
+    assert_eq!(k.config().packs["test-pack"].roles[0].tools, ["t.fetch"]);
 }
 
 // ---------------------------------------------------------------------------
@@ -543,6 +544,7 @@ fn the_kill_switch_stops_execution_immediately() {
             description: "goal-slow".into(),
             project: None,
             simulate: false,
+            pack: None,
         },
     )
     .unwrap());
@@ -709,6 +711,7 @@ fn an_agent_cannot_change_policy_and_a_human_change_is_logged() {
         let r = k.handle_human(HumanRequest::SetPolicy {
             key: key.into(),
             value,
+            pack: None,
         });
         assert!(matches!(r, HumanResponse::Error { .. }));
     }

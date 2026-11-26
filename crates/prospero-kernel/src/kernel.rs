@@ -34,14 +34,14 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use crate::clock::Clock;
-use crate::config::{Config, RoleConfig};
+use crate::config::{Config, Pack, RoleConfig};
 use crate::container::ToolSandbox;
 use crate::gateway::{self, AgentGuard, Supervisor};
 use crate::human;
 use crate::log::{Actor, Event, EventId, EventLog, GoalId, LogError, LogReader, NewEvent, Scope};
 use crate::policy::{self, ActionFacts, Decision};
 use crate::protocol::human::{
-    EscalationView, GoalView, HumanRequest, HumanResponse, PolicyView, StatusView,
+    EscalationView, GoalView, HumanRequest, HumanResponse, PackView, PolicyView, StatusView,
 };
 use crate::protocol::proposal::Proposal;
 use crate::protocol::tool::{ToolCall, ToolReply};
@@ -212,6 +212,8 @@ pub enum Command {
 
 /// A role invocation whose agent process is running.
 struct Live {
+    /// The pack the invocation runs under (M6).
+    pack: String,
     role: RoleConfig,
     attempt: u32,
     writer: AgentWriter,
@@ -240,7 +242,8 @@ const REWORK: &str = "rework ";
 
 #[derive(Debug, Clone, PartialEq)]
 enum Hook {
-    /// A configured role, woken by the event types it subscribes to.
+    /// A configured role of the event's pack, woken by the event types it
+    /// subscribes to. Roles are hooked per pack (FR-DSP-4).
     Role(String),
     /// Run a role invocation (on `role.invoked`).
     RunInvocation,
@@ -293,15 +296,18 @@ pub struct Kernel {
     services: Services,
     log: EventLog,
     config: Config,
-    scope: Scope,
     state: State,
     registry: Registry,
     skills: Library,
     /// Handler programs of roles that have one (D-39), installed in the
-    /// sandbox: the path there and a hash of the program.
-    handlers: HashMap<String, (PathBuf, String)>,
+    /// sandbox, by pack and role: the path there and a hash of the program.
+    handlers: Handlers,
+    /// The kernel's own hooks, for the events of every loaded pack.
     hooks: Vec<(String, Hook)>,
-    queue: VecDeque<(EventId, usize)>,
+    /// Each loaded pack's role hooks (FR-DSP-4): a role is woken only by
+    /// the events of its own pack.
+    role_hooks: BTreeMap<String, Vec<(String, Hook)>>,
+    queue: VecDeque<(EventId, Hook)>,
     sandbox: Sandbox,
     /// The tool sandbox, when an adapter asks for it (D-44).
     tool_sandbox: Option<Arc<ToolSandbox>>,
@@ -362,70 +368,18 @@ impl Kernel {
         tool_dirs.extend(config.skill_dirs.iter().cloned());
         let registry = Registry::load(&tool_dirs, &options.adapter_dir)
             .map_err(|e| KernelError::Config(format!("tools: {e}")))?;
-        for role in &config.roles {
-            for s in &role.skills {
-                if skills.get(s).is_none() {
-                    return Err(KernelError::Config(format!(
-                        "config: role `{}` may load skill `{s}`, which is not in the library",
-                        role.name
-                    )));
-                }
-            }
-        }
-        for (role, list) in &config.criteria {
-            for c in list {
-                match registry.get(&c.tool) {
-                    Some(t) if t.class == Some(0) => {}
-                    _ => {
-                        return Err(KernelError::Config(format!(
-                            "config: criterion `{}` of `{role}` uses `{}`, which is not a \
-                             registered tool declared class 0",
-                            c.name, c.tool
-                        )));
-                    }
-                }
-            }
+        for pack in config.packs.values() {
+            admit(&registry, &skills, pack).map_err(KernelError::Config)?;
         }
         let tool_sandbox = prepare_tool_sandbox(&config, &registry, &options, data_dir)?;
         let mut handlers = HashMap::new();
-        for role in &config.roles {
-            if let Some(h) = &role.handler {
-                let src = crate::tools::resolve_command(Path::new("."), &options.adapter_dir, h);
-                let bytes = std::fs::read(&src).map_err(|e| {
-                    KernelError::Config(format!(
-                        "handler of `{}`: {}: {e}",
-                        role.name,
-                        src.display()
-                    ))
-                })?;
-                let digest = <sha2::Sha256 as sha2::Digest>::digest(&bytes);
-                let version: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-                let path = sandbox
-                    .install(&role.name, &src)
-                    .map_err(KernelError::Sandbox)?;
-                handlers.insert(role.name.clone(), (path, version));
-            }
-        }
-        for role in &config.roles {
-            for t in &role.tools {
-                if registry.get(t).is_none() {
-                    return Err(KernelError::Config(format!(
-                        "config: role `{}` is granted tool `{t}`, which is not registered",
-                        role.name
-                    )));
-                }
-            }
+        let mut role_hooks = BTreeMap::new();
+        for pack in config.packs.values() {
+            handlers.extend(install_handlers(&sandbox, &options, pack)?);
+            role_hooks.insert(pack.name.clone(), hooks_of(pack));
         }
 
         let mut hooks: Vec<(String, Hook)> = Vec::new();
-        for role in &config.roles {
-            for t in &role.subscribes {
-                hooks.push((t.clone(), Hook::Role(role.name.clone())));
-            }
-            if role.checks.is_some() {
-                hooks.push(("work.produced".into(), Hook::Checker(role.name.clone())));
-            }
-        }
         for (t, h) in [
             ("role.invoked", Hook::RunInvocation),
             ("role.output_rejected", Hook::Retry),
@@ -489,7 +443,6 @@ impl Kernel {
         let mut kernel = Kernel {
             _channel: Some(channel),
             services,
-            scope: config.scope(),
             log,
             config,
             state,
@@ -497,6 +450,7 @@ impl Kernel {
             skills,
             handlers,
             hooks,
+            role_hooks,
             queue: VecDeque::new(),
             sandbox,
             tool_sandbox,
@@ -538,28 +492,33 @@ impl Kernel {
     /// blind spots. Allowed, but logged.
     fn warn_about_config(&mut self) -> Result<(), KernelError> {
         let mut warnings = Vec::new();
-        for c in &self.config.roles {
-            let Some(checked) = &c.checks else { continue };
-            let Some(doer) = self.config.role(checked) else {
-                continue;
-            };
-            if c.handler.is_some() || doer.handler.is_some() {
-                continue;
-            }
-            let (adapter, model) = self.config.model_identity(&c.model);
-            if (adapter.clone(), model.clone()) == self.config.model_identity(&doer.model) {
-                warnings.push(format!(
-                    "checker `{}` runs on the same model as `{}` ({adapter}: {model}), so it \
-                     shares its blind spots (D-13)",
-                    c.name, doer.name
-                ));
+        for pack in self.config.packs.values() {
+            for c in &pack.roles {
+                let Some(checked) = &c.checks else { continue };
+                let Some(doer) = pack.role(checked) else {
+                    continue;
+                };
+                if c.handler.is_some() || doer.handler.is_some() {
+                    continue;
+                }
+                let (adapter, model) = self.config.model_identity(&c.model);
+                if (adapter.clone(), model.clone()) == self.config.model_identity(&doer.model) {
+                    warnings.push((
+                        pack.scope(),
+                        format!(
+                            "checker `{}` runs on the same model as `{}` ({adapter}: {model}), \
+                             so it shares its blind spots (D-13)",
+                            c.name, doer.name
+                        ),
+                    ));
+                }
             }
         }
-        for message in warnings {
+        for (scope, message) in warnings {
             if !self.state.warnings.contains(&message) {
                 self.append(NewEvent::new(
                     "config.warning",
-                    self.scope.clone(),
+                    scope,
                     Actor::Kernel,
                     json!({ "code": "checker_same_model", "message": message }),
                 ))?;
@@ -575,7 +534,8 @@ impl Kernel {
             Some(GoalStatus::Completed { .. } | GoalStatus::Failed { .. }) => true,
             Some(GoalStatus::Produced { work }) => {
                 let author = self.state.works.get(work).map(|w| w.0.as_str());
-                author.is_none_or(|a| !self.checked(a))
+                let pack = self.state.goals[&goal].pack.as_str();
+                author.is_none_or(|a| !self.checked(pack, a))
             }
             _ => false,
         }
@@ -676,26 +636,82 @@ impl Kernel {
                 ))?;
             }
         }
-        let version = self.config.pack_version();
-        let limits = self.config.limits.clone();
-        if self.state.packs.get(self.scope.as_str()) != Some(&(version.clone(), limits.clone())) {
+        let names: Vec<String> = self.config.packs.keys().cloned().collect();
+        for name in names {
+            self.log_pack_loaded(&name)?;
+        }
+        // A pack the log has loaded and this configuration leaves out.
+        let gone: Vec<String> = self
+            .state
+            .packs
+            .keys()
+            .filter(|p| !self.config.packs.contains_key(*p))
+            .cloned()
+            .collect();
+        for name in gone {
             self.append(NewEvent::new(
-                "pack.loaded",
-                self.scope.clone(),
+                "pack.removed",
+                Scope::pack(&name)?,
                 Actor::Kernel,
-                json!({ "name": self.config.pack, "version": version, "limits": limits }),
+                json!({ "name": name }),
             ))?;
         }
         Ok(())
     }
 
-    /// Whether a role's work is checked: by criteria, a checker role, or both.
-    fn checked(&self, role: &str) -> bool {
-        self.config
-            .criteria
-            .get(role)
-            .is_some_and(|c| !c.is_empty())
-            || self.config.checkers_of(role).next().is_some()
+    /// Log a loaded pack, once per version and set of default limits.
+    /// Whether it logged one.
+    fn log_pack_loaded(&mut self, name: &str) -> Result<bool, KernelError> {
+        let pack = &self.config.packs[name];
+        let version = pack.version.clone();
+        let limits = pack.limits.clone();
+        if self.state.packs.get(name) == Some(&(version.clone(), limits.clone())) {
+            return Ok(false);
+        }
+        self.append(NewEvent::new(
+            "pack.loaded",
+            pack.scope(),
+            Actor::Kernel,
+            json!({ "name": name, "version": version, "limits": limits }),
+        ))?;
+        Ok(true)
+    }
+
+    /// Whether a role of `pack` has its work checked: by criteria, a checker
+    /// role, or both.
+    fn checked(&self, pack: &str, role: &str) -> bool {
+        self.config.packs.get(pack).is_some_and(|p| p.checked(role))
+    }
+
+    /// The loaded pack an event belongs to.
+    fn pack_of(&self, event: &Event) -> Option<&Pack> {
+        self.config.pack(&event.scope)
+    }
+
+    /// A role of the event's pack.
+    fn role_of(&self, event: &Event, role: &str) -> Option<&RoleConfig> {
+        self.pack_of(event).and_then(|p| p.role(role))
+    }
+
+    /// The pack a goal-setter names, or the only one loaded.
+    fn pack_named(&self, name: Option<&str>) -> Result<&Pack, String> {
+        match name {
+            Some(n) => self
+                .config
+                .packs
+                .get(n)
+                .ok_or_else(|| format!("there is no pack `{n}` loaded")),
+            None if self.config.packs.len() == 1 => Ok(self.config.packs.values().next().unwrap()),
+            None => Err(format!(
+                "several packs are loaded ({}): name the pack",
+                self.config
+                    .packs
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
     }
 
     pub fn state(&self) -> &State {
@@ -730,13 +746,25 @@ impl Kernel {
     }
 
     /// Append a goal, for a project (D-40), and to run against simulators
-    /// if `simulate` (FR-ACT-9).
+    /// if `simulate` (FR-ACT-9), to the one loaded pack.
     pub fn submit(
         &mut self,
         description: &str,
         project: Option<&str>,
         simulate: bool,
     ) -> Result<GoalId, KernelError> {
+        self.submit_to(None, description, project, simulate)
+    }
+
+    /// Append a goal for the pack named, or the one loaded (M6).
+    pub fn submit_to(
+        &mut self,
+        pack: Option<&str>,
+        description: &str,
+        project: Option<&str>,
+        simulate: bool,
+    ) -> Result<GoalId, KernelError> {
+        let scope = self.pack_named(pack).map_err(KernelError::Config)?.scope();
         if let Some(p) = project
             && !valid_project_name(p)
         {
@@ -753,7 +781,7 @@ impl Kernel {
             payload["simulate"] = json!(true);
         }
         self.append(
-            NewEvent::new("goal.submitted", self.scope.clone(), Actor::Human, payload)
+            NewEvent::new("goal.submitted", scope, Actor::Human, payload)
                 .schema_version(2)
                 .in_goal(goal, goal),
         )?;
@@ -816,11 +844,12 @@ impl Kernel {
             let Some(event) = self.log.get(id)? else {
                 continue;
             };
-            if self.handled(&self.hooks[hook].1, &event) {
+            // A pack removed meanwhile: its events wait until it is loaded.
+            if self.pack_of(&event).is_none() || self.handled(&hook, &event) {
                 continue;
             }
             self.metrics.hook_invocations.fetch_add(1, Ordering::SeqCst);
-            match self.hooks[hook].1.clone() {
+            match hook {
                 Hook::Role(name) => self.start_role(&name, &event)?,
                 Hook::RunInvocation => self.run_invocation(&event)?,
                 Hook::Retry => self.retry(&event)?,
@@ -833,7 +862,7 @@ impl Kernel {
                 Hook::Checker(name) => self.start_role(&name, &event)?,
                 Hook::Verdict => self.verdict(&event)?,
                 Hook::Deadline => {
-                    let after = self.config.deadlines.escalation_s;
+                    let after = self.pack_of(&event).unwrap().deadlines.escalation_s;
                     self.set_timer(&event, ESCALATION_DEADLINE, after)?
                 }
                 Hook::Plan => self.assign_ready(&event)?,
@@ -1172,7 +1201,7 @@ impl Kernel {
     fn route(&self, check: &Event, author: &str) -> Option<String> {
         let criterion = check.payload["criterion"].as_str()?;
         let role = self
-            .config
+            .pack_of(check)?
             .criteria
             .get(author)?
             .iter()
@@ -1305,13 +1334,18 @@ impl Kernel {
         }
     }
 
+    /// Queue the hooks an event wakes: the kernel's, and its own pack's
+    /// roles' (FR-DSP-4). Events of no loaded pack wake nothing.
     fn enqueue(&mut self, event: &Event) {
-        if event.scope != self.scope {
+        let Scope::Pack(pack) = &event.scope else {
             return;
-        }
-        for (i, (event_type, _)) in self.hooks.iter().enumerate() {
+        };
+        let Some(roles) = self.role_hooks.get(pack) else {
+            return;
+        };
+        for (event_type, hook) in self.hooks.iter().chain(roles) {
             if *event_type == event.event_type {
-                self.queue.push_back((event.id, i));
+                self.queue.push_back((event.id, hook.clone()));
             }
         }
     }
@@ -1321,7 +1355,9 @@ impl Kernel {
         let s = &self.state;
         let action = || s.action_of.get(&event.id).and_then(|a| s.actions.get(a));
         match hook {
-            Hook::Role(name) => s.started.contains(&(event.id, name.clone())),
+            Hook::Role(name) => {
+                s.started.contains(&(event.id, name.clone())) || self.role_of(event, name).is_none()
+            }
             Hook::RunInvocation => {
                 self.live.contains_key(&event.id)
                     || s.invocations.get(&event.id).is_none_or(|i| {
@@ -1359,11 +1395,14 @@ impl Kernel {
                             .is_some_and(|c| s.questions.contains_key(&c)))
             }
             Hook::Checker(name) => {
-                let checked = self.config.role(name).and_then(|r| r.checks.as_deref());
+                let pack = self.pack_of(event);
+                let checked = pack
+                    .and_then(|p| p.role(name))
+                    .and_then(|r| r.checks.as_deref());
                 let author = s.works.get(&event.id).map(|w| w.0.as_str());
                 // With criteria, the checker runs after the last one passes.
                 author != checked
-                    || author.is_some_and(|a| self.config.criteria.contains_key(a))
+                    || author.is_some_and(|a| pack.is_some_and(|p| p.criteria.contains_key(a)))
                     || s.started.contains(&(event.id, name.clone()))
             }
             Hook::Verdict => s.checks.get(&event.id).is_none_or(|c| c.followed),
@@ -1392,12 +1431,13 @@ impl Kernel {
                     return true;
                 };
                 let author = s.works.get(&event.id).map(|w| w.0.as_str());
-                author.is_none_or(|a| self.checked(a))
+                author.is_none_or(|a| self.checked(event.scope.as_str(), a))
                     || s.tasks.get(&task).is_none_or(|t| t.completed.is_some())
             }
             Hook::Criteria => {
                 let author = s.works.get(&event.id).map(|w| w.0.as_str());
-                author.is_none_or(|a| !self.config.criteria.contains_key(a))
+                let pack = self.pack_of(event);
+                author.is_none_or(|a| !pack.is_some_and(|p| p.criteria.contains_key(a)))
                     || self.goal_final(event)
                     || s.actions.values().any(|a| a.invocation == event.id)
             }
@@ -1458,9 +1498,8 @@ impl Kernel {
             return Ok(());
         };
         let Some(criterion) = self
-            .config
-            .criteria
-            .get(&author)
+            .pack_of(cause)
+            .and_then(|p| p.criteria.get(&author))
             .and_then(|l| l.get(index))
             .cloned()
         else {
@@ -1597,13 +1636,6 @@ impl Kernel {
         (ready, done.len() == order.len())
     }
 
-    fn hook_index(&self, hook: &Hook) -> usize {
-        self.hooks
-            .iter()
-            .position(|(_, h)| h == hook)
-            .expect("kernel hook is registered")
-    }
-
     // -- roles -------------------------------------------------------------
 
     fn start_role(&mut self, role: &str, trigger: &Event) -> Result<(), KernelError> {
@@ -1629,7 +1661,10 @@ impl Kernel {
         else {
             return Ok(());
         };
-        if inv.attempt < self.config.max_attempts {
+        let max_attempts = self
+            .pack_of(rejection)
+            .map_or(self.config.max_attempts, |p| p.max_attempts);
+        if inv.attempt < max_attempts {
             self.append(kernel_event(
                 rejection,
                 "role.invoked",
@@ -1694,12 +1729,16 @@ impl Kernel {
             .get(&goal.thread())
             .copied()
             .unwrap_or(0);
-        let budgets = s.budgets(self.scope.as_str());
+        let budgets = s.budgets(event.scope.as_str());
         let spent = s.used(goal.root_goal_id);
-        let stop = if used >= self.config.max_invocations_per_goal {
+        let max = self
+            .pack_of(event)
+            .map_or(self.config.max_invocations_per_goal, |p| {
+                p.max_invocations_per_goal
+            });
+        let stop = if used >= max {
             Some(format!(
-                "the goal used its {} role invocations without finishing",
-                self.config.max_invocations_per_goal
+                "the goal used its {max} role invocations without finishing"
             ))
         } else {
             policy::model_call_refused(spent, budgets)
@@ -1729,7 +1768,8 @@ impl Kernel {
             return Ok(());
         }
         let inv = self.state.invocations[&invoked.id].clone();
-        let Some(role) = self.config.role(&inv.role).cloned() else {
+        let pack = invoked.scope.as_str().to_owned();
+        let Some(role) = self.role_of(invoked, &inv.role).cloned() else {
             return self.reject(
                 invoked,
                 &inv.role,
@@ -1738,9 +1778,9 @@ impl Kernel {
             );
         };
         let context = self.assemble_context(invoked.id, &role)?;
-        let deadline = self.config.deadlines.invocation_s;
+        let deadline = self.pack_of(invoked).unwrap().deadlines.invocation_s;
         self.set_timer(invoked, INVOCATION_TIMEOUT, deadline)?;
-        let spawned = match self.handlers.get(&role.name) {
+        let spawned = match self.handlers.get(&(pack.clone(), role.name.clone())) {
             Some((path, _)) => self.sandbox.spawn_program(path),
             None => self.sandbox.spawn(),
         };
@@ -1813,6 +1853,7 @@ impl Kernel {
         self.live.insert(
             id,
             Live {
+                pack,
                 role,
                 attempt: inv.attempt,
                 writer,
@@ -1881,8 +1922,7 @@ impl Kernel {
         drop(_guard);
         writer.finish();
         if let Some(next) = self.waiting.pop_front() {
-            let hook = self.hook_index(&Hook::RunInvocation);
-            self.queue.push_front((next, hook));
+            self.queue.push_front((next, Hook::RunInvocation));
         }
         let Some(invoked) = self.log.get(id)? else {
             return Ok(());
@@ -1901,17 +1941,20 @@ impl Kernel {
                 attempt,
                 vec![format!(
                     "the invocation did not finish within its {} s deadline",
-                    self.config.deadlines.invocation_s
+                    self.pack_of(&invoked)
+                        .map_or(self.config.deadlines.invocation_s, |p| p
+                            .deadlines
+                            .invocation_s)
                 )],
             );
         }
 
         let proposal = outcome.and_then(|o| Proposal::parse(&o).map_err(|e| vec![e]));
-        let actor = self.role_actor(&role, &model_version, invoked.goal);
+        let actor = self.role_actor(invoked.scope.as_str(), &role, &model_version, invoked.goal);
         match proposal {
             Ok(Proposal::Work(output)) => match validate(&role.work_schema(), &output) {
                 Ok(()) if role.checks.is_some() => self.record_verdict(&invoked, actor, &output),
-                Ok(()) if role.plans => match self.plan_errors(&output) {
+                Ok(()) if role.plans => match self.plan_errors(&invoked, &output) {
                     errors if errors.is_empty() => self.record_plan(&invoked, actor, &output),
                     errors => self.reject(&invoked, &role.name, attempt, errors),
                 },
@@ -1980,11 +2023,13 @@ impl Kernel {
     /// and the version of each skill in its context.
     fn role_actor(
         &self,
+        pack: &str,
         role: &RoleConfig,
         model_version: &str,
         goal: Option<crate::log::GoalContext>,
     ) -> Actor {
-        let (model, model_version) = match self.handlers.get(&role.name) {
+        let (model, model_version) = match self.handlers.get(&(pack.to_owned(), role.name.clone()))
+        {
             Some((_, version)) => ("handler".to_owned(), version.clone()),
             None => (
                 self.config.models[&role.model].settings["model"]
@@ -2194,7 +2239,7 @@ impl Kernel {
         let goal = invoked.goal?;
         policy::model_call_refused(
             self.state.used(goal.root_goal_id),
-            self.state.budgets(self.scope.as_str()),
+            self.state.budgets(invoked.scope.as_str()),
         )
     }
 
@@ -2204,11 +2249,11 @@ impl Kernel {
     /// refuse the call (FR-MOD-5); then it is not made. Otherwise the call
     /// runs on its own thread and comes back as `Command::ModelDone`.
     fn model_request(&mut self, id: EventId, request: ModelRequest) -> Result<(), KernelError> {
-        let (index, role) = {
+        let (index, role, pack) = {
             let l = &self.live[&id];
-            (l.calls, l.role.clone())
+            (l.calls, l.role.clone(), l.pack.clone())
         };
-        if self.handlers.contains_key(&role.name) {
+        if self.handlers.contains_key(&(pack, role.name.clone())) {
             return self.finish_invocation(id, Err(vec!["a handler makes no model calls".into()]));
         }
         if index >= self.config.max_model_calls_per_invocation as usize {
@@ -2284,7 +2329,7 @@ impl Kernel {
             .state
             .invocations
             .get(&id)
-            .and_then(|i| self.config.role(&i.role))
+            .and_then(|i| self.role_of(&invoked, &i.role))
             .cloned()
         else {
             return Ok(());
@@ -2444,9 +2489,8 @@ impl Kernel {
             // Criteria run in order, cheapest first; then the checker role.
             let criterion = check.payload["criterion"].as_str().unwrap_or_default();
             let list = self
-                .config
-                .criteria
-                .get(&author)
+                .pack_of(check)
+                .and_then(|p| p.criteria.get(&author))
                 .cloned()
                 .unwrap_or_default();
             if let Some(i) = list.iter().position(|c| c.name == criterion) {
@@ -2454,9 +2498,8 @@ impl Kernel {
                     return self.run_criterion(check, i + 1);
                 }
                 let checker = self
-                    .config
-                    .checkers_of(&author)
-                    .next()
+                    .pack_of(check)
+                    .and_then(|p| p.checkers_of(&author).next())
                     .map(|r| r.name.clone());
                 if let Some(checker) = checker {
                     return self.start_role(&checker, check);
@@ -2474,7 +2517,10 @@ impl Kernel {
             .get(&goal.thread())
             .copied()
             .unwrap_or(0);
-        if failed < self.config.max_failed_checks {
+        let max_failed = self
+            .pack_of(check)
+            .map_or(self.config.max_failed_checks, |p| p.max_failed_checks);
+        if failed < max_failed {
             if let Some(item) = self.route(check, &author) {
                 let reasons = self
                     .state
@@ -2522,7 +2568,7 @@ impl Kernel {
         if goal.task_id.is_some() {
             if cause.event_type == "work.produced" {
                 let author = self.state.works.get(&cause.id).map(|w| w.0.as_str());
-                if author.is_none_or(|a| self.checked(a)) {
+                if author.is_none_or(|a| self.checked(cause.scope.as_str(), a)) {
                     return Ok(());
                 }
             }
@@ -2547,7 +2593,8 @@ impl Kernel {
             return Ok(());
         };
         goal.task_id = None;
-        let (event_type, payload, actor) = if self.config.final_review {
+        let final_review = self.pack_of(cause).is_some_and(|p| p.final_review);
+        let (event_type, payload, actor) = if final_review {
             (
                 "escalation.raised",
                 json!({
@@ -2607,7 +2654,7 @@ impl Kernel {
     /// What the schema cannot say about a plan: unique item names, `after`
     /// naming other items with no cycle, and each item for a role that does
     /// work (not a planner, not a checker).
-    fn plan_errors(&self, plan: &Value) -> Vec<String> {
+    fn plan_errors(&self, invoked: &Event, plan: &Value) -> Vec<String> {
         let items = plan["items"].as_array().cloned().unwrap_or_default();
         let mut errors = Vec::new();
         let mut names = HashSet::new();
@@ -2617,7 +2664,7 @@ impl Kernel {
                 errors.push(format!("item `{id}` appears twice"));
             }
             let role = i["role"].as_str().unwrap_or_default();
-            match self.config.role(role) {
+            match self.role_of(invoked, role) {
                 None => errors.push(format!("item `{id}`: there is no role `{role}`")),
                 Some(r) if r.plans || r.checks.is_some() => errors.push(format!(
                     "item `{id}`: role `{role}` plans or checks; give the item to a role that \
@@ -2813,6 +2860,17 @@ impl Kernel {
                 }
             }
         };
+        // FR-POL-6: the action's pack may hold the tool to a higher class.
+        let raised = self
+            .pack_of(proposed)
+            .and_then(|p| p.tool_classes.get(&a.tool).map(|c| (p.name.clone(), *c)));
+        let (class, basis) = match raised {
+            Some((pack, own)) if own > class => (
+                own,
+                format!("{basis}; raised to class {own} by pack `{pack}` (FR-POL-6)"),
+            ),
+            _ => (class, basis),
+        };
         self.log_syncs(proposed, proposed.id, syncs)?;
         self.append(
             kernel_event(
@@ -2847,14 +2905,17 @@ impl Kernel {
         let id = self.state.action_of[&classified.id];
         let a = self.state.actions[&id].clone();
         let tool = self.registry.get(&a.tool);
-        let scope = self.scope.as_str();
-        // A check criterion is granted by the pack that declares it.
+        let scope = classified.scope.as_str();
+        let pack = self.pack_of(classified);
+        // A check criterion is granted by the pack that declares it: only
+        // the action's own pack grants anything to it (FR-PACK-3).
         let criterion_declared = a.criterion.as_ref().is_some_and(|c| {
-            self.config
-                .criteria
-                .values()
-                .flatten()
-                .any(|x| &x.name == c && x.tool == a.tool)
+            pack.is_some_and(|p| {
+                p.criteria
+                    .values()
+                    .flatten()
+                    .any(|x| &x.name == c && x.tool == a.tool)
+            })
         });
         let limit = |prefix: &str| {
             self.state
@@ -2883,9 +2944,8 @@ impl Kernel {
             role: &a.role,
             tool_known: tool.is_some(),
             granted: criterion_declared
-                || self
-                    .config
-                    .role(&a.role)
+                || pack
+                    .and_then(|p| p.role(&a.role))
                     .is_some_and(|r| r.tools.contains(&a.tool)),
             no_simulator: self.simulated(classified) && tool.is_some_and(|t| !t.simulator),
             argument_errors: tool
@@ -2893,23 +2953,19 @@ impl Kernel {
                 .unwrap_or_default(),
             class: a.classified.as_ref().map_or(3, |c| c.1),
             over_budget: a.goal.and_then(|g| {
-                policy::action_refused(
-                    self.state.used(g.root_goal_id),
-                    self.state.budgets(self.scope.as_str()),
-                )
+                policy::action_refused(self.state.used(g.root_goal_id), self.state.budgets(scope))
             }),
             cumulative,
             rate,
         };
-        let (event_type, payload) =
-            match policy::decide(&facts, self.state.threshold(self.scope.as_str())) {
-                Decision::Execute => ("action.approved", json!({ "by": "policy" })),
-                Decision::Escalate(reason) => ("action.escalated", json!({ "reason": reason })),
-                Decision::Reject(reason) => (
-                    "action.rejected",
-                    json!({ "by": "policy", "reason": reason }),
-                ),
-            };
+        let (event_type, payload) = match policy::decide(&facts, self.state.threshold(scope)) {
+            Decision::Execute => ("action.approved", json!({ "by": "policy" })),
+            Decision::Escalate(reason) => ("action.escalated", json!({ "reason": reason })),
+            Decision::Reject(reason) => (
+                "action.rejected",
+                json!({ "by": "policy", "reason": reason }),
+            ),
+        };
         self.append(kernel_event(classified, event_type, payload))?;
         Ok(())
     }
@@ -2928,7 +2984,9 @@ impl Kernel {
             ))?;
             return Ok(());
         };
-        let deadline = self.config.deadlines.action_s;
+        let deadline = self
+            .pack_of(approved)
+            .map_or(self.config.deadlines.action_s, |p| p.deadlines.action_s);
         self.set_timer(approved, ACTION_TIMEOUT, deadline)?;
         // FR-ACT-9: in simulator mode the tool acts on its simulator.
         let op = if self.simulated(approved) {
@@ -3179,6 +3237,7 @@ impl Kernel {
                 description,
                 project,
                 simulate,
+                pack,
             } => {
                 if description.trim().is_empty() {
                     return Err("a goal needs a description".into());
@@ -3187,7 +3246,7 @@ impl Kernel {
                     return Err("a project needs a name".into());
                 }
                 let goal = self
-                    .submit(&description, project.as_deref(), simulate)
+                    .submit_to(pack.as_deref(), &description, project.as_deref(), simulate)
                     .map_err(err)?;
                 Ok(json!({ "goal": goal.to_string() }))
             }
@@ -3208,19 +3267,26 @@ impl Kernel {
                 answer,
                 note,
             } => self.answer(&escalation, &answer, note).map_err(err),
-            HumanRequest::Policy => Ok(to_value(self.policy_view())),
-            HumanRequest::SetPolicy { key, value } => {
+            HumanRequest::Policy => {
+                let pack = self.pack_named(None)?.name.clone();
+                Ok(to_value(self.policy_view(&pack)))
+            }
+            HumanRequest::Packs => Ok(to_value(self.pack_views())),
+            HumanRequest::LoadPack { name } => self.load_pack(&name),
+            HumanRequest::RemovePack { name } => self.remove_pack(&name),
+            HumanRequest::SetPolicy { key, value, pack } => {
                 policy::check_value(&key, &value)?;
+                let scope = self.pack_named(pack.as_deref())?.scope();
                 let old = self
                     .state
-                    .policy_value(self.scope.as_str(), &key)
+                    .policy_value(scope.as_str(), &key)
                     .unwrap_or(Value::Null);
                 if old == value {
                     return Ok(json!({ "changed": false }));
                 }
                 self.append(NewEvent::new(
                     "policy.changed",
-                    self.scope.clone(),
+                    scope,
                     Actor::Human,
                     json!({ "key": key, "old": old, "new": value }),
                 ))
@@ -3252,7 +3318,6 @@ impl Kernel {
                 .map_err(err)?;
                 self.supervisor.release();
                 // Approved actions held by the switch run now.
-                let execute = self.hook_index(&Hook::Execute);
                 let held: Vec<EventId> = self
                     .state
                     .actions
@@ -3261,7 +3326,7 @@ impl Kernel {
                     .filter_map(|a| a.approved.as_ref().map(|(id, _)| *id))
                     .collect();
                 for id in held {
-                    self.queue.push_back((id, execute));
+                    self.queue.push_back((id, Hook::Execute));
                 }
                 Ok(json!({ "engaged": false }))
             }
@@ -3447,23 +3512,102 @@ impl Kernel {
         if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
             payload["note"] = json!(n);
         }
-        let mut new = NewEvent::new(
-            "escalation.answered",
-            self.scope.clone(),
-            Actor::Human,
-            payload,
-        )
-        .caused_by(id);
+        let scope = self
+            .log
+            .get(id)?
+            .map(|e| e.scope)
+            .ok_or_else(|| bad("no escalation with that id is waiting"))?;
+        let mut new =
+            NewEvent::new("escalation.answered", scope, Actor::Human, payload).caused_by(id);
         new.goal = goal;
         let e = self.append(new)?;
         Ok(json!({ "answered": e.id.to_string() }))
     }
 
-    fn policy_view(&self) -> PolicyView {
-        let budgets = self.state.budgets(self.scope.as_str());
+    /// Load a pack from the pack folders, or replace the loaded one of that
+    /// name, while every other pack keeps running (FR-PACK-2). It is checked
+    /// as at start. An invocation already running finishes under the version
+    /// it started with; the next one uses the new version.
+    fn load_pack(&mut self, name: &str) -> Result<Value, String> {
+        let pack = self.config.load_pack(name)?;
+        admit(&self.registry, &self.skills, &pack)?;
+        for service in self.config.services_of(&pack).keys() {
+            if !self.services.started().iter().any(|(s, _)| s == service) {
+                return Err(format!(
+                    "pack `{name}` needs service `{service}`, which starts only with the kernel: \
+                     restart it with this pack in the configuration"
+                ));
+            }
+        }
+        let handlers =
+            install_handlers(&self.sandbox, &self.options, &pack).map_err(|e| e.to_string())?;
+        let version = pack.version.clone();
+        self.handlers.retain(|(p, _), _| p != name);
+        self.handlers.extend(handlers);
+        self.role_hooks.insert(name.to_owned(), hooks_of(&pack));
+        self.config.packs.insert(name.to_owned(), pack);
+        let logged = self.log_pack_loaded(name).map_err(|e| e.to_string())?;
+        // As at start: queue each of the pack's events whose handling is
+        // not finished, now with this version's hooks.
+        let events = self.log.read_all().map_err(|e| e.to_string())?;
+        for e in events.iter().filter(|e| e.scope.as_str() == name) {
+            self.enqueue(e);
+        }
+        Ok(json!({ "name": name, "version": version, "changed": logged }))
+    }
+
+    /// Stop running a pack. Refused while one of its goals is open: stop
+    /// those first. Its events stay in the log, and wait if it is loaded
+    /// again.
+    fn remove_pack(&mut self, name: &str) -> Result<Value, String> {
+        let scope = self.pack_named(Some(name))?.scope();
+        let open = self.open_goals(name);
+        if open > 0 {
+            return Err(format!(
+                "pack `{name}` has {open} open goal(s); it is removed once they are finished"
+            ));
+        }
+        self.config.packs.remove(name);
+        self.role_hooks.remove(name);
+        self.handlers.retain(|(p, _), _| p != name);
+        self.append(NewEvent::new(
+            "pack.removed",
+            scope,
+            Actor::Human,
+            json!({ "name": name }),
+        ))
+        .map_err(|e| e.to_string())?;
+        Ok(json!({ "removed": name }))
+    }
+
+    /// How many goals of a pack are not finished.
+    fn open_goals(&self, pack: &str) -> u64 {
+        self.state
+            .goals
+            .iter()
+            .filter(|(id, g)| g.pack == pack && !self.goal_finished(**id))
+            .count() as u64
+    }
+
+    fn pack_views(&self) -> Vec<PackView> {
+        self.config
+            .packs
+            .values()
+            .map(|p| PackView {
+                name: p.name.clone(),
+                version: p.version.clone(),
+                description: p.description.clone(),
+                open_goals: self.open_goals(&p.name),
+                policy: self.policy_view(&p.name),
+            })
+            .collect()
+    }
+
+    fn policy_view(&self, pack: &str) -> PolicyView {
+        let budgets = self.state.budgets(pack);
         PolicyView {
-            pack: self.scope.as_str().to_owned(),
-            threshold: self.state.threshold(self.scope.as_str()),
+            pack: pack.to_owned(),
+            threshold: self.state.threshold(pack),
             budget_spend_micros: budgets.spend_micros,
             budget_model_calls: budgets.model_calls,
             budget_actions: budgets.actions,
@@ -3485,6 +3629,7 @@ impl Kernel {
                 };
                 GoalView {
                     id: id.to_string(),
+                    pack: g.pack.clone(),
                     description: g.description.clone(),
                     status: status.into(),
                     detail,
@@ -3497,10 +3642,20 @@ impl Kernel {
             .into_iter()
             .map(|id| self.escalation_view(id))
             .collect::<Result<_, _>>()?;
+        let packs: Vec<PolicyView> = self
+            .config
+            .packs
+            .keys()
+            .map(|p| self.policy_view(p))
+            .collect();
         Ok(StatusView {
             goals,
             escalations,
-            policy: self.policy_view(),
+            policy: packs
+                .first()
+                .cloned()
+                .unwrap_or_else(|| self.policy_view("")),
+            packs,
             kill_switch: self.state.kill_switch.clone(),
         })
     }
@@ -3815,6 +3970,112 @@ fn lock_dir(data_dir: &Path) -> Result<File, KernelError> {
 /// the engine and the images are there, and prove from inside a container
 /// that every route but the tool's own folders is closed. No adapter asks:
 /// no sandbox, and no container engine needed.
+/// What a pack needs from the installation's registry and skill library,
+/// checked when it loads, at start or while the kernel runs: every skill
+/// and tool it names exists, every criterion is a class 0 tool, and it
+/// gives no tool a class below the declared one (FR-POL-6).
+fn admit(registry: &Registry, skills: &Library, pack: &Pack) -> Result<(), String> {
+    let name = &pack.name;
+    for role in &pack.roles {
+        for s in &role.skills {
+            if skills.get(s).is_none() {
+                return Err(format!(
+                    "pack `{name}`: role `{}` may load skill `{s}`, which is not in the library",
+                    role.name
+                ));
+            }
+        }
+        for t in &role.tools {
+            if registry.get(t).is_none() {
+                return Err(format!(
+                    "pack `{name}`: role `{}` is granted tool `{t}`, which is not registered",
+                    role.name
+                ));
+            }
+        }
+    }
+    for (role, list) in &pack.criteria {
+        for c in list {
+            match registry.get(&c.tool) {
+                Some(t) if t.class == Some(0) => {}
+                _ => {
+                    return Err(format!(
+                        "pack `{name}`: criterion `{}` of `{role}` uses `{}`, which is not a \
+                         registered tool declared class 0",
+                        c.name, c.tool
+                    ));
+                }
+            }
+        }
+    }
+    for (tool, class) in &pack.tool_classes {
+        let Some(t) = registry.get(tool) else {
+            return Err(format!(
+                "pack `{name}`: tool_classes names `{tool}`, which is not registered"
+            ));
+        };
+        let declared = t.class.unwrap_or(3);
+        if *class < declared {
+            return Err(format!(
+                "pack `{name}`: tool_classes gives `{tool}` class {class}, which would lower its \
+                 declared class {declared}; a pack may only raise a class (FR-POL-6)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Handler programs by (pack, role): the path in the sandbox and a hash of
+/// the program.
+type Handlers = HashMap<(String, String), (PathBuf, String)>;
+
+/// Install the handler programs of a pack's roles in the agent sandbox
+/// (D-39), by pack and role.
+fn install_handlers(
+    sandbox: &Sandbox,
+    options: &KernelOptions,
+    pack: &Pack,
+) -> Result<Handlers, KernelError> {
+    let mut out = HashMap::new();
+    for role in &pack.roles {
+        if let Some(h) = &role.handler {
+            let src = crate::tools::resolve_command(Path::new("."), &options.adapter_dir, h);
+            let bytes = std::fs::read(&src).map_err(|e| {
+                KernelError::Config(format!(
+                    "pack `{}`: handler of `{}`: {}: {e}",
+                    pack.name,
+                    role.name,
+                    src.display()
+                ))
+            })?;
+            let digest = <sha2::Sha256 as sha2::Digest>::digest(&bytes);
+            let version: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+            let path = sandbox
+                // Named by version, so a replaced pack never overwrites a
+                // handler that is still running.
+                .install(&format!("{}.{}-{version}", pack.name, role.name), &src)
+                .map_err(KernelError::Sandbox)?;
+            out.insert((pack.name.clone(), role.name.clone()), (path, version));
+        }
+    }
+    Ok(out)
+}
+
+/// A pack's role hooks: each role on the event types it subscribes to, and
+/// each checker on the work it checks.
+fn hooks_of(pack: &Pack) -> Vec<(String, Hook)> {
+    let mut hooks = Vec::new();
+    for role in &pack.roles {
+        for t in &role.subscribes {
+            hooks.push((t.clone(), Hook::Role(role.name.clone())));
+        }
+        if role.checks.is_some() {
+            hooks.push(("work.produced".into(), Hook::Checker(role.name.clone())));
+        }
+    }
+    hooks
+}
+
 fn prepare_tool_sandbox(
     config: &Config,
     registry: &Registry,
