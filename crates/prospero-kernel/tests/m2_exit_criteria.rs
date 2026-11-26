@@ -542,7 +542,14 @@ fn crash_and_resume(point: &str) -> Result<(), String> {
         };
     }
     if types(&events) != FULL_RUN {
-        return Err(format!("{point}: {:?}", types(&events)));
+        // An empty log means the first run failed before its planned crash:
+        // say why, rather than leave only the empty list.
+        return Err(format!(
+            "{point}: {:?}\n  first run: {}\n  restart: {}",
+            types(&events),
+            String::from_utf8_lossy(&crashed.stderr).trim(),
+            String::from_utf8_lossy(&resumed.stderr).trim()
+        ));
     }
     // No event has the same cause and type twice: nothing was doubled.
     let mut keys = HashSet::new();
