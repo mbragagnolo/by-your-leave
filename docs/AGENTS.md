@@ -80,6 +80,11 @@ Asking is cheaper than rebuilding. The event envelope and the process boundaries
 
   Run them before you change `container.rs`, `gateway.rs` or the sandbox. CI cannot run them.
 
+- **CI on Windows is opt-in** (B-76). Pull requests run only the Linux jobs (format, clippy, tests). Windows minutes cost twice as much, and the Windows job (the sandbox and the integration tests) repeats what you run locally, so:
+  - before every push, run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on Windows, and the tool sandbox's tests when you touched what they cover;
+  - before a release is tagged, add the `windows-ci` label to its pull request (`gh pr edit <n> --add-label windows-ci`) and merge only when that job passes too;
+  - to run it on any branch by hand: `gh workflow run CI --ref <branch>`.
+
 ## Known issues
 
 - **Intermittent sandbox start failures in full test runs: issue #6.** A full `cargo test --workspace` sometimes fails one or two M2 to M4 tests with `CreateProcessW in AppContainer: The system cannot find the file specified`. It predates M5 and is not caused by the change you are making. Rerun the suite; if it then passes, carry on. Do not try to fix it outside issue #6, and do not add retries, waits or workarounds for it in the kernel or the tests. If you learn something new about it, add it to the issue.
