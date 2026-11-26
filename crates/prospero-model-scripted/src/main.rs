@@ -10,8 +10,8 @@
 //! ```
 //! The first rule whose `when_contains` occurs in the request (system prompt
 //! and messages) wins; a rule without `when_contains` always matches. For
-//! fault injection a rule may also `sleep_ms` before answering, or `crash`
-//! (exit with no reply).
+//! fault injection a rule may also `sleep_ms` before answering, `crash`
+//! (exit with no reply), or give a `stop_reason` other than `end_turn`.
 
 use prospero_protocol::{
     AdapterCall, AdapterError, AdapterReply, Exchange, ModelResponse, check_protocol,
@@ -81,7 +81,10 @@ fn answer(call: &AdapterCall) -> AdapterReply {
         input_tokens: (haystack.len() as u64).div_ceil(4),
         output_tokens: (text.len() as u64).div_ceil(4),
         text: text.clone(),
-        stop_reason: "end_turn".into(),
+        stop_reason: rule["stop_reason"]
+            .as_str()
+            .unwrap_or("end_turn")
+            .to_owned(),
         model_version: format!("{model}-1"),
     };
     AdapterReply::Ok {

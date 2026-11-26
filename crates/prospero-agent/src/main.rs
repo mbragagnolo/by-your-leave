@@ -77,6 +77,20 @@ fn invoke(role: &RoleSpec, context: &Context, input: &mut impl BufRead, output: 
     send(output, &AgentToKernel::ModelRequest { request });
 
     let reply = match read_message(input) {
+        // `max_tokens` (Anthropic) and `length` (OpenAI-style) mean the reply
+        // was cut off; saying so tells the reader of the log which setting
+        // to raise, where a parse error would not.
+        Some(KernelToAgent::ModelResponse { response })
+            if matches!(response.stop_reason.as_str(), "max_tokens" | "length") =>
+        {
+            AgentToKernel::NoProposal {
+                reason: format!(
+                    "the model's reply was cut off at its output limit (stop reason \
+                     `{}`) after {} tokens; raise `max_tokens` in the model binding",
+                    response.stop_reason, response.output_tokens
+                ),
+            }
+        }
         Some(KernelToAgent::ModelResponse { response }) => match parse_json_reply(&response.text) {
             Ok(value) => AgentToKernel::Proposal { output: value },
             Err(reason) => AgentToKernel::NoProposal { reason },
