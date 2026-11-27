@@ -1492,6 +1492,29 @@ impl Kernel {
         .caused_by(cause.id);
         new.goal = Some(goal);
         self.append(new)?;
+        // Its roles stop working now. A model call already out is still
+        // logged when it comes back (FR-MOD-3); nothing they hand in is.
+        let working: Vec<EventId> = self
+            .live
+            .keys()
+            .filter(|id| {
+                self.state
+                    .invocations
+                    .get(id)
+                    .and_then(|i| i.goal)
+                    .is_some_and(|g| g.goal_id == goal.goal_id)
+            })
+            .copied()
+            .collect();
+        for id in working {
+            let stopped = Err(vec!["the goal was stopped".into()]);
+            match self.live.get_mut(&id) {
+                // The call is logged when it comes back, then the
+                // invocation ends.
+                Some(l) if l.pending_call => l.ended = Some(stopped),
+                _ => self.finish_invocation(id, stopped)?,
+            }
+        }
         Ok(())
     }
 
@@ -2165,6 +2188,11 @@ impl Kernel {
         let Some(invoked) = self.log.get(id)? else {
             return Ok(());
         };
+        // The goal ended while the role worked (cancelled, or stopped):
+        // what it hands in now belongs to no goal, and is dropped.
+        if self.goal_final(&invoked) {
+            return Ok(());
+        }
 
         if let Some((reason, provider)) = refused {
             // FR-MOD-5: the call was refused before it was made, and why is
@@ -3006,6 +3034,9 @@ impl Kernel {
         let Some(invoked) = self.log.get(id)? else {
             return Ok(());
         };
+        if self.goal_final(&invoked) {
+            return self.finish_invocation(id, Err(vec!["the goal has ended".into()]));
+        }
         let binding = self.config.models[&role.model].clone();
         let request_doc = json!({
             "adapter": binding.adapter,

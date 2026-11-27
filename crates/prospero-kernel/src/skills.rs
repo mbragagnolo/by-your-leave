@@ -138,15 +138,6 @@ pub fn parse_skill_md(text: &str) -> Result<(String, String, String), String> {
     ))
 }
 
-/// Whether `file` names a file inside a skill's folder: a relative path
-/// with no `..`, root or drive.
-pub fn plain_file(file: &str) -> bool {
-    !file.is_empty()
-        && Path::new(file)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
-}
-
 fn read_skill(dir: &Path) -> Result<Skill, String> {
     let path = dir.join("SKILL.md");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

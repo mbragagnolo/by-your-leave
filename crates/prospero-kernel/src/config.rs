@@ -611,18 +611,32 @@ pub fn routing_schema() -> Value {
     })
 }
 
-/// The learner's work (FR-LRN-1): the whole new text of one file of one of
-/// the skills it was given. Which skills those are is checked by the kernel.
+/// The learner's work (FR-LRN-1): a change to the `SKILL.md` of one of the
+/// skills it was given, as `edits` (each an `old` span of the text and its
+/// `new` text) or as the whole new `content`. Which skills those are, and
+/// that exactly one form is given, the kernel checks.
 pub fn learning_schema() -> Value {
     serde_json::json!({
         "type": "object",
         "properties": {
             "skill": { "type": "string", "minLength": 1 },
-            "file": { "type": "string", "minLength": 1 },
+            "edits": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "old": { "type": "string", "minLength": 1 },
+                        "new": { "type": "string" }
+                    },
+                    "required": ["old", "new"],
+                    "additionalProperties": false
+                }
+            },
             "content": { "type": "string", "minLength": 1 },
             "rationale": { "type": "string", "minLength": 1 }
         },
-        "required": ["skill", "content", "rationale"],
+        "required": ["skill", "rationale"],
         "additionalProperties": false
     })
 }

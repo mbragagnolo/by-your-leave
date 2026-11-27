@@ -45,7 +45,10 @@
 //!     A goal, its tasks and the goals beneath it.
 //! prospero samples --data DIR [--all]
 //! prospero review --data DIR SAMPLE ok|concern [--note TEXT]
-//!     Actions that ran without asking, sampled for review (FR-POL-8).
+//!     Actions a role proposed that the policy let through without asking,
+//!     sampled for review (FR-POL-8); with --all, those reviewed too. The
+//!     kernel's own runs of a pack's check criteria are not sampled: they
+//!     are the pack's checks, not a role's actions.
 //! prospero knowledge --data DIR [accept ID [--note TEXT] | reject ID --reason TEXT
 //!                    | revert SKILL --reason TEXT]
 //!     The learner's proposals (FR-HUM-4), and what to do with them.
@@ -404,12 +407,12 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     limit.map_or_else(|| "no limit".to_owned(), |l| format!("of {}", show(l)))
                 };
                 println!(
-                    "today (UTC), {whose}: {} spent ({}), {} model calls ({}), {} actions ({})",
+                    "today (UTC), {whose}: {} spent ({}), {} ({}), {} ({})",
                     dollars(d.used_spend_micros),
                     of(d.spend_micros, &dollars),
-                    d.used_model_calls,
+                    count(d.used_model_calls, "model call", "model calls"),
                     of(d.model_calls, &|n| n.to_string()),
-                    d.used_actions,
+                    count(d.used_actions, "action", "actions"),
                     of(d.actions, &|n| n.to_string()),
                 );
             }
@@ -648,8 +651,19 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                 println!("no sampled action waits for review");
             }
             for s in &samples {
+                let review = match s["reviewed"].as_object() {
+                    Some(r) => format!(
+                        "reviewed: {}{}",
+                        r["verdict"].as_str().unwrap_or("?"),
+                        r["note"]
+                            .as_str()
+                            .map(|n| format!(" ({n})"))
+                            .unwrap_or_default()
+                    ),
+                    None => "not reviewed".to_owned(),
+                };
                 println!(
-                    "sample {}  {} by role `{}` (class {}), pack `{}`",
+                    "sample {}  [{review}]  {} by role `{}` (class {}), pack `{}`",
                     s["id"].as_str().unwrap_or("?"),
                     s["tool"].as_str().unwrap_or("?"),
                     s["role"].as_str().unwrap_or("?"),
@@ -658,9 +672,6 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                 );
                 println!("  arguments: {}", s["arguments"]);
                 println!("  result: {}", s["result"]);
-                if let Some(r) = s["reviewed"].as_object() {
-                    println!("  reviewed: {} {}", r["verdict"], r["note"]);
-                }
                 for e in s["events"].as_array().into_iter().flatten() {
                     println!("    {}", event_line(e));
                 }
@@ -708,9 +719,11 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                         println!("  {}: {r}", p["status"].as_str().unwrap_or(""));
                     }
                     if p["status"] == "proposed" {
-                        let indent = |t: &Value| t.as_str().unwrap_or("").replace('\n', "\n    | ");
-                        println!("  now:\n    | {}", indent(&p["base_content"]));
-                        println!("  proposed:\n    | {}", indent(&p["content"]));
+                        println!("  the change, `-` the text now, `+` the text proposed:");
+                        print_diff(
+                            p["base_content"].as_str().unwrap_or(""),
+                            p["content"].as_str().unwrap_or(""),
+                        );
                     }
                     println!();
                 }
@@ -822,6 +835,68 @@ fn verify(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `1 model call`, `2 model calls`.
+fn count(n: u64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The lines two texts differ by, with two lines of context around each
+/// change: `-` the old text, `+` the new.
+fn print_diff(old: &str, new: &str) {
+    for line in diff_lines(old, new) {
+        println!("    {line}");
+    }
+}
+
+fn diff_lines(old: &str, new: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    // The longest common subsequence of lines, by dynamic programming.
+    let mut lcs = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i][j] = if a[i] == b[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let mut ops: Vec<(char, &str)> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && a[i] == b[j] {
+            ops.push((' ', a[i]));
+            i += 1;
+            j += 1;
+        } else if j < b.len() && (i == a.len() || lcs[i][j + 1] > lcs[i + 1][j]) {
+            ops.push(('+', b[j]));
+            j += 1;
+        } else {
+            ops.push(('-', a[i]));
+            i += 1;
+        }
+    }
+    let near = |k: usize| {
+        ops[k.saturating_sub(2)..(k + 3).min(ops.len())]
+            .iter()
+            .any(|(op, _)| *op != ' ')
+    };
+    let mut skipped = false;
+    for (k, (op, line)) in ops.iter().enumerate() {
+        if near(k) {
+            if skipped {
+                out.push("...".to_owned());
+                skipped = false;
+            }
+            out.push(format!("{op} {line}"));
+        } else {
+            skipped = true;
+        }
+    }
+    out
+}
+
 fn print_effects(effects: &Value, depth: usize) {
     for e in effects.as_array().into_iter().flatten() {
         println!("{}{}", "  ".repeat(depth), event_line(&e["event"]));
@@ -881,8 +956,12 @@ fn print_replay(r: &Value) {
         None => {}
     }
     println!(
-        "  {} model calls, ${:.6}",
-        r["calls"].as_array().map_or(0, |c| c.len()),
+        "  {}, ${:.6}",
+        count(
+            r["calls"].as_array().map_or(0, |c| c.len()) as u64,
+            "model call",
+            "model calls"
+        ),
         r["cost_micros"].as_u64().unwrap_or(0) as f64 / 1e6
     );
     if let Some(e) = r["error"].as_str() {
@@ -957,4 +1036,29 @@ fn print_escalation(v: &EscalationView, raw: bool) {
         }
     }
     println!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_diff_shows_the_changed_lines_with_two_lines_around_them() {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        let new = "a\nb\nc\nd\nE\nf\ng\nh\nI\n";
+        assert_eq!(
+            diff_lines(old, new),
+            [
+                "...", "  c", "  d", "- e", "+ E", "  f", "  g", "  h", "+ I"
+            ]
+        );
+        assert!(diff_lines("same\n", "same\n").is_empty());
+    }
+
+    #[test]
+    fn one_is_singular() {
+        assert_eq!(count(1, "model call", "model calls"), "1 model call");
+        assert_eq!(count(2, "model call", "model calls"), "2 model calls");
+        assert_eq!(count(0, "action", "actions"), "0 actions");
+    }
 }
