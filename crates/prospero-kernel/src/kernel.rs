@@ -4340,10 +4340,10 @@ impl Kernel {
              Reply with work of the form {\"goals\": [{\"pack\": NAME, \"description\": \
              ..., \"project\": NAME}]}: one goal per pack that has a part to do, each described \
              so that the pack can do its part alone. An empty list says that no pack can do \
-             it. `project` is optional: it names the project (a versioned workspace) the goal \
-             works in. A goal that leaves it out works in the project of the request or need \
-             it was routed for, or in none if that has none; name a project wherever a goal \
-             needs its own, or a different one.\nPacks:\n",
+             it. `project` is optional: it names the project (a versioned folder of files) \
+             the goal works in. A goal that leaves it out works in the project of the request \
+             or need it was routed for, or in none if that has none; name a project wherever \
+             a goal needs its own, or a different one.\nPacks:\n",
         );
         for p in self.config.user_packs() {
             out.push_str(&format!(
