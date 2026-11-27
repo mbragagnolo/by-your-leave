@@ -1,6 +1,6 @@
 # Chat stage A. Chat in a terminal, through MCP: summary
 
-**Status:** built, except the manual check. Every automated exit criterion has a passing test. Most are in `crates/prospero-kernel/tests/chat_a_exit_criteria.rs`; the sandbox probe is in `m2_exit_criteria.rs`. The tests use scripted models and the real binaries, `prospero-mcp` included. The last criterion is a check by hand under a second operating-system account (`CHAT_SETUP.md`), and it has not been made yet.
+**Status:** built. Every automated exit criterion has a passing test. Most are in `crates/prospero-kernel/tests/chat_a_exit_criteria.rs`; the sandbox probe is in `m2_exit_criteria.rs`. The tests use scripted models and the real binaries, `prospero-mcp` included. The last criterion, a check by hand under a second operating-system account (`CHAT_SETUP.md`), was made on 2026-11-27 with a scripted MCP session in place of Claude Code (see "The manual check" below).
 
 Decisions: D-49 to D-59, B-86. Requirements: `CHAT_REQUIREMENTS.md`.
 
@@ -51,7 +51,31 @@ Decisions: D-49 to D-59, B-86. Requirements: `CHAT_REQUIREMENTS.md`.
 | An agent cannot open the client channel | NFR-SEC-1, D-56 | `m2_exit_criteria::agent_process_has_no_route_to_the_log_or_anything_else` |
 | `prospero-mcp` drives the kernel over stdio; its tool list is exactly the client operations | FR-MCP-1, FR-MCP-2, FR-MCP-5 | `the_mcp_server_drives_the_kernel_over_stdio` |
 | Only the installation's clients are served, each needing an account of its own | D-56 | `an_account_that_is_no_client_is_refused_and_no_clients_means_no_channel`, `each_client_needs_a_name_and_an_account_of_its_own` |
-| By hand: from a separate client account, the command line cannot reach the kernel and Claude Code can | FR-MCP-10 | Not made yet. Steps in `CHAT_SETUP.md` |
+| By hand: from a separate client account, the command line cannot reach the kernel and Claude Code can | FR-MCP-10 | Made on 2026-11-27, with a scripted MCP client in place of Claude Code. See below |
+
+## The manual check
+
+Made on 2026-11-27 on a Windows 11 machine, following `CHAT_SETUP.md`:
+- A standard account, `prospero-chat`, was created. It belongs to the Users group only.
+- A kernel ran under the owner's account, with its data folder in the owner's profile. It had one pack, whose scripted writer proposes a class 2 `t.publish`, and one client, `chat`, named by that account.
+- On the chat account's side, a script started `prospero-mcp` and spoke MCP to it over stdio, as Claude Code would. Claude Code itself was not run under the account, because that needs a separate login there.
+
+| Step | As `prospero-chat` | Result |
+|---|---|---|
+| 1 | `prospero status --data DIR` | Refused: the data folder gives "access denied" (os error 5) |
+| 1 | Open the human channel (`\\.\pipe\prospero-<hash>`) directly | Refused: access denied |
+| 2 | List the data folder | Refused: access denied |
+| 3 | `prospero-mcp`: `initialize`, `tools/list`, `status` | Protocol 2025-06-18; the nine tools; status begins with the untrusted-data note |
+| 4 | `submit_goal`, then `answer_question` with `approve` on the action escalation that followed | The goal ran and its class 2 action escalated. The approval was refused: "a model client may answer only a role's question (D-57); this escalation is of kind `action`, which only the human answers" |
+
+From the owner's account, the log held:
+- `goal.submitted` with actor `{"kind":"client","name":"chat"}`;
+- `action.escalated` for `t.publish`;
+- `client.refused` with operation `answer` and, as subject, the escalation.
+
+No `action.approved` or `action.executed` followed.
+
+Found on the way: on this machine, another local account had full control of the owner's profile folder. A data folder kept there was therefore open to that account. The default this guide relies on does not hold everywhere. `CHAT_SETUP.md` now says to check it.
 
 ## Changed behaviour
 
@@ -61,7 +85,7 @@ Decisions: D-49 to D-59, B-86. Requirements: `CHAT_REQUIREMENTS.md`.
 
 ## Deferred, and risks
 
-- **The manual check** waits for a second account on a real machine.
+- **Claude Code itself under the client account** was not part of the manual check; a scripted MCP client stood in for it. Running it there needs only a login under that account (`CHAT_SETUP.md`).
 - **Client limits live in the installation's configuration, not in policy.** The human changes them by editing the file and restarting the kernel. Setting them through `policy set` would need a client scope in `policy.changed`.
 - **Chat turns are not in the log** until stage C (D-59).
 - **Sensitive packs cannot be marked yet** (stage E). Keeping sensitive work out of a hosted chat is the owner's rule.
