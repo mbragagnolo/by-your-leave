@@ -160,13 +160,15 @@ fn goal_events(k: &Kernel, goal: GoalId) -> Vec<Event> {
 }
 
 /// Event types in order. Left out: deadline timers (M4: each invocation and
-/// action sets one) and the pack loaded at start (M5); their own tests are in
-/// `m4_exit_criteria.rs` and `m5_exit_criteria.rs`.
+/// action sets one), the pack loaded at start (M5), and each invocation's
+/// recorded input and the sample of actions shown to the human (M8); their
+/// own tests are in `m4_exit_criteria.rs`, `m5_exit_criteria.rs` and
+/// `m8_exit_criteria.rs`.
 fn types(events: &[Event]) -> Vec<&str> {
     events
         .iter()
         .map(|e| e.event_type.as_str())
-        .filter(|t| *t != "timer.set" && *t != "pack.loaded")
+        .filter(|t| !["timer.set", "pack.loaded", "role.started", "review.sampled"].contains(t))
         .collect()
 }
 

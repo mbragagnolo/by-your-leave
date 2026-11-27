@@ -43,9 +43,45 @@ pub fn global_default(key: &str) -> Option<Value> {
     })
 }
 
+/// D-61: the share of actions that ran without asking which the human is
+/// shown afterwards (FR-POL-8), per pack and globally.
+pub const SAMPLE_RATE: &str = "review.sample_rate";
+pub const DEFAULT_SAMPLE_RATE: f64 = 0.05;
+
+/// D-60: how many days a blob is kept after the last event that refers to
+/// it. For the whole installation only; unset, nothing expires.
+pub const RETENTION_DAYS: &str = "retention.days";
+
 /// Keys that may be set for the whole installation, not for one pack.
 pub fn global_key(key: &str) -> bool {
-    matches!(key, DAY_SPEND | DAY_CALLS | DAY_ACTIONS)
+    matches!(
+        key,
+        DAY_SPEND | DAY_CALLS | DAY_ACTIONS | SAMPLE_RATE | RETENTION_DAYS
+    )
+}
+
+/// Keys set for the whole installation only.
+pub fn only_global(key: &str) -> bool {
+    key == RETENTION_DAYS
+}
+
+/// Whether the action `id` is in the sample at `rate` (FR-POL-8): decided
+/// from the identifier alone, so the same action is always decided the same
+/// way, and a replay of the log picks the same ones (D-61).
+pub fn sampled(id: &uuid::Uuid, rate: f64) -> bool {
+    use sha2::{Digest, Sha256};
+    if rate <= 0.0 {
+        return false;
+    }
+    if rate >= 1.0 {
+        return true;
+    }
+    let digest = Sha256::digest(id.as_bytes());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    // The top 53 bits, as a fraction in [0, 1).
+    let x = (u64::from_be_bytes(first) >> 11) as f64 / (1u64 << 53) as f64;
+    x < rate
 }
 
 /// The tool a `cumulative.` or `rate.` key is about.
@@ -71,9 +107,16 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             Some(v) if v <= 3 => Ok(()),
             _ => Err("`threshold` must be a class from 0 to 3: actions of that class and above wait for the human".into()),
         },
-        BUDGET_SPEND | BUDGET_CALLS | BUDGET_ACTIONS | DAY_SPEND | DAY_CALLS | DAY_ACTIONS => match value.as_u64() {
+        BUDGET_SPEND | BUDGET_CALLS | BUDGET_ACTIONS | DAY_SPEND | DAY_CALLS | DAY_ACTIONS
+        | RETENTION_DAYS => match value.as_u64() {
             Some(_) => Ok(()),
             None => Err(format!("`{key}` must be a whole number, 0 or more")),
+        },
+        SAMPLE_RATE => match value.as_f64() {
+            Some(v) if (0.0..=1.0).contains(&v) => Ok(()),
+            _ => Err(format!(
+                "`{SAMPLE_RATE}` must be a fraction from 0 to 1: 0.05 shows the human one action in twenty"
+            )),
         },
         k if tool_of_key(k, CUMULATIVE).is_some() || tool_of_key(k, RATE).is_some() => {
             match value.as_u64() {
@@ -82,7 +125,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             }
         }
         other => Err(format!(
-            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {CUMULATIVE}<tool> and {RATE}<tool>"
+            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {SAMPLE_RATE}, {RETENTION_DAYS}, {CUMULATIVE}<tool> and {RATE}<tool>"
         )),
     }
 }
@@ -91,6 +134,16 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
 /// threshold, smaller budgets, any cumulative or rate limit (the kernel has
 /// none). Only the human loosens policy (invariant 9).
 pub fn check_tightens(key: &str, value: &Value) -> Result<(), String> {
+    // More samples is stricter.
+    if key == SAMPLE_RATE {
+        return match value.as_f64() {
+            Some(v) if v < DEFAULT_SAMPLE_RATE => Err(format!(
+                "a pack may only tighten `{key}`: {v} samples fewer actions than the default, \
+                 {DEFAULT_SAMPLE_RATE}"
+            )),
+            _ => Ok(()),
+        };
+    }
     let (Some(v), Some(default)) = (value.as_u64(), default_value(key).and_then(|d| d.as_u64()))
     else {
         return Ok(());
@@ -233,7 +286,8 @@ pub fn decide(facts: &ActionFacts, threshold: u8) -> Decision {
     // through, from any front end.
     if facts.class >= IRREVERSIBLE {
         return Decision::Reject(format!(
-            "class {} actions are rejected, not escalated, until approvals are signed by an              owner device (D-58)",
+            "class {} actions are rejected, not escalated, until approvals are signed by an \
+             owner device (D-58)",
             facts.class
         ));
     }
@@ -313,7 +367,9 @@ mod tests {
                 let d = decide(&facts(class), threshold);
                 if class == IRREVERSIBLE {
                     assert!(
-                        matches!(&d, Decision::Reject(r) if r.contains("D-58")),
+                        matches!(&d, Decision::Reject(r) if r == "class 3 actions are \
+                            rejected, not escalated, until approvals are signed by an owner \
+                            device (D-58)"),
                         "{class} at {threshold}: {d:?}"
                     );
                 } else if class >= threshold {

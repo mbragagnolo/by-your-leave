@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::catalogue::Catalogue;
 use super::envelope::{Event, EventId, NewEvent};
 use super::error::LogError;
-use super::sqlite::{SqliteStore, Unsequenced};
+use super::sqlite::{ChainError, ChainReport, SqliteStore, Unsequenced};
 
 /// The append-only event log.
 ///
@@ -49,7 +49,7 @@ impl EventLog {
         let payload_json =
             serde_json::to_string(&new.payload).map_err(|e| LogError::Store(e.into()))?;
 
-        let seq = self.store.append(Unsequenced {
+        let appended = self.store.append(Unsequenced {
             id,
             time_ms,
             event_type: &new.event_type,
@@ -60,12 +60,11 @@ impl EventLog {
             actor_json,
             trust,
             payload_json,
-            prev_hash: None,
         })?;
 
         Ok(Event {
             id,
-            seq,
+            seq: appended.seq,
             time_ms,
             event_type: new.event_type,
             schema_version: new.schema_version,
@@ -75,8 +74,35 @@ impl EventLog {
             actor: new.actor,
             trust,
             payload: new.payload,
-            prev_hash: None,
+            prev_hash: Some(appended.prev_hash),
+            hash: Some(appended.hash),
         })
+    }
+
+    /// Check the hash chain from the first event to the last (FR-LOG-6).
+    pub fn verify(&self) -> Result<ChainReport, ChainError> {
+        self.store.verify()
+    }
+
+    /// The events `id` caused, in order.
+    pub fn effects_of(&self, id: EventId) -> Result<Vec<Event>, LogError> {
+        self.store.effects_of(id)
+    }
+
+    /// The hash of every stored blob.
+    pub fn blob_hashes(&self) -> Result<Vec<String>, LogError> {
+        self.store.blob_hashes()
+    }
+
+    /// Remove these blobs, recording that they expired (D-60). How many
+    /// were removed.
+    pub fn expire_blobs(&mut self, hashes: &[String]) -> Result<u64, LogError> {
+        self.store.expire_blobs(hashes, now_ms())
+    }
+
+    /// Whether a blob expired (D-60).
+    pub fn blob_expired(&self, hash: &str) -> Result<bool, LogError> {
+        self.store.blob_expired(hash)
     }
 
     pub fn get(&self, id: EventId) -> Result<Option<Event>, LogError> {
@@ -141,6 +167,16 @@ impl LogReader {
     pub fn read_after(&self, after_seq: u64, limit: usize) -> Result<Vec<Event>, LogError> {
         self.store.read_after(after_seq, limit)
     }
+}
+
+/// Check the hash chain of the log at `path` without opening it for
+/// writing (FR-LOG-6).
+pub fn verify(path: impl AsRef<Path>) -> Result<ChainReport, ChainError> {
+    let store = SqliteStore::open_read_only(path.as_ref()).map_err(|e| ChainError {
+        seq: 0,
+        reason: format!("the log cannot be opened: {e}"),
+    })?;
+    store.verify()
 }
 
 fn now_ms() -> i64 {

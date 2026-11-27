@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/knowledge.accepted/2",
+  "title": "knowledge.accepted",
+  "description": "The human accepted the proposal that caused this (FR-LRN-2). From the next load, roles are given its text under `new_version`, while the skill's folder keeps the version it had (D-62). `note` is the human's, if any.",
+  "type": "object",
+  "properties": {
+    "new_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "new_version"
+  ],
+  "additionalProperties": false
+}

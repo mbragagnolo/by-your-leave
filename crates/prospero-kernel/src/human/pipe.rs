@@ -118,6 +118,118 @@ pub fn account_sid(account: &str) -> Result<String, String> {
     }
 }
 
+/// The access rule of a data folder (NFR-SEC-3): the user's account,
+/// SYSTEM and the Administrators, inherited by everything in it and by
+/// nothing from above.
+fn data_dir_sddl() -> Result<String, String> {
+    Ok(format!(
+        "D:P(A;OICI;FA;;;{})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+        current_user_sid()?
+    ))
+}
+
+/// The entries of an access rule in SDDL, in a stable order, without the
+/// rule's own flags.
+fn aces(sddl: &str) -> Vec<String> {
+    let mut out: Vec<String> = sddl
+        .split('(')
+        .skip(1)
+        .map(|a| a.trim_end_matches(')').to_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+/// Close a folder to every account but the user's, SYSTEM and the
+/// Administrators (NFR-SEC-3): its access rule no longer inherits from the
+/// folder above, and what is in it, files already there included, inherits
+/// the new rule. A folder already closed so is left as it is.
+pub fn secure_dir(dir: &Path) -> Result<(), String> {
+    let sddl = data_dir_sddl()?;
+    if let Ok(now) = dacl_sddl(dir)
+        && now.starts_with("D:P")
+        && aces(&now) == aces(&sddl)
+    {
+        return Ok(());
+    }
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &HSTRING::from(sddl.as_str()),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+        .map_err(|e| win("ConvertStringSecurityDescriptorToSecurityDescriptorW", e))?;
+        let mut present = windows::core::BOOL(0);
+        let mut defaulted = windows::core::BOOL(0);
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let got = GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted)
+            .map_err(|e| win("GetSecurityDescriptorDacl", e));
+        let set = got.and_then(|()| {
+            let path = HSTRING::from(dir.as_os_str());
+            let r = SetNamedSecurityInfoW(
+                PCWSTR(path.as_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(dacl),
+                None,
+            );
+            if r == ERROR_SUCCESS {
+                Ok(())
+            } else {
+                Err(format!(
+                    "cannot close {} to other accounts: {}",
+                    dir.display(),
+                    windows::core::Error::from_hresult(r.to_hresult()).message()
+                ))
+            }
+        });
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        set
+    }
+}
+
+/// A file's or folder's access rule, in SDDL.
+pub fn dacl_sddl(path: &Path) -> Result<String, String> {
+    unsafe {
+        let p = HSTRING::from(path.as_os_str());
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        let r = GetNamedSecurityInfoW(
+            PCWSTR(p.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            &mut sd,
+        );
+        if r != ERROR_SUCCESS {
+            return Err(format!(
+                "cannot read the access rule of {}: {}",
+                path.display(),
+                windows::core::Error::from_hresult(r.to_hresult()).message()
+            ));
+        }
+        let mut text = PWSTR::null();
+        let out = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut text,
+            None,
+        )
+        .map_err(|e| win("ConvertSecurityDescriptorToStringSecurityDescriptorW", e))
+        .and_then(|()| text.to_string().map_err(|e| e.to_string()));
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        out
+    }
+}
+
 /// The access rule of the human channel: the current user only.
 fn owner_sddl() -> Result<String, String> {
     Ok(format!("D:P(A;;GA;;;{})", current_user_sid()?))

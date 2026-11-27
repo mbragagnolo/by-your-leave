@@ -141,6 +141,8 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## M8. Learner, full console, replay, tamper evidence
 
+**Built** (D-60 to D-63, B-87, B-88); see `milestones/M8.md`.
+
 **Build:** learner role and knowledge proposals with review, the full console (log search and navigation, sampled review), replay against another model, hash chain enforcement, read access control and retention.
 
 **Exit criteria**
@@ -210,10 +212,12 @@ D-56 to D-59 cover this stage.
 
 | Item | Until | Why |
 |---|---|---|
-| Learner | M8 | It needs a history of failures to learn from |
-| Hash chain enforcement | M8 | Append-only with restricted writes is enough while the builder is the only user |
+| Learner | M8 (built) | It needs a history of failures to learn from |
+| Hash chain enforcement | M8 (built) | Append-only with restricted writes is enough while the builder is the only user |
+| Signed checkpoints of the hash chain | Chat stage B | The chain shows an alteration not followed to the end of the log; a checkpoint needs a key the kernel's account cannot use, which comes with the owner's device |
+| Postmortem role (P-15) | The private distribution | It needs an issue tool, which belongs there (D-33, D-63) |
 | Cross-pack limits | M7 | Meaningless with one pack |
 | Orchestrator | M7 | The human can play goal-setter by hand. Its contract should survive two packs first |
-| Graphical console | M8, or chat stage C | A command line is enough to approve and inspect. A private dashboard is settled (D-52), and the rest of its shape is open (Q-18). Any shape is a client of the human channel (D-32) |
+| Graphical console | Chat stage C | A command line is enough to approve and inspect. A private dashboard is settled (D-52), and the rest of its shape is open (Q-18). Any shape is a client of the human channel (D-32) |
 | Signed approvals, and class 3 approvals | Chat stage B | Until an approval needs the owner's physical presence, a class 3 action is rejected (D-58) |
 | Chat turns in the log | Chat stage C | In stage A, Claude Code calls its model itself, not through the model gateway (D-59) |

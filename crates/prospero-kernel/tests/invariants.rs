@@ -35,10 +35,15 @@ fn invariant_1_no_code_path_rewrites_the_log() {
         "drop trigger",
         "alter table events",
     ];
+    // The one trigger the store may replace guards the blobs, not the
+    // events: from format 3 an expired blob may go once its expiry is
+    // recorded (D-60). Nothing else may drop a trigger.
+    let allowed = "drop trigger if exists blobs_no_delete;";
     for file in files {
         // Collapse whitespace so a statement split over lines is still caught.
         let text = std::fs::read_to_string(&file).unwrap().to_lowercase();
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = text.replacen(allowed, "", 1);
         for f in forbidden {
             assert!(!text.contains(f), "{} contains `{f}`", file.display());
         }

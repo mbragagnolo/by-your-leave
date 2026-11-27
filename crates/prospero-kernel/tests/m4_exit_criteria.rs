@@ -152,12 +152,14 @@ fn goal_events(k: &Kernel, goal: GoalId) -> Vec<Event> {
         .collect()
 }
 
-/// The workflow's events, without the deadline timers each step sets.
+/// The workflow's events, without the deadline timers each step sets, and
+/// without what M8 adds to every workflow: each invocation's recorded input
+/// and the sample of actions shown to the human (`m8_exit_criteria.rs`).
 fn types(events: &[Event]) -> Vec<&str> {
     events
         .iter()
         .map(|e| e.event_type.as_str())
-        .filter(|t| *t != "timer.set")
+        .filter(|t| !["timer.set", "role.started", "review.sampled"].contains(t))
         .collect()
 }
 

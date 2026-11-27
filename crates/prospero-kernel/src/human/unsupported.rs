@@ -38,3 +38,8 @@ pub fn connect_pipe(_name: &str) -> Result<File, String> {
 pub fn account_sid(_account: &str) -> Result<String, String> {
     Err(MESSAGE.into())
 }
+
+/// Closing a folder to other accounts waits for Linux support (D-26).
+pub fn secure_dir(_dir: &Path) -> Result<(), String> {
+    Err(MESSAGE.into())
+}

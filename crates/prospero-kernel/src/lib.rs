@@ -7,6 +7,7 @@ pub mod kernel;
 pub mod log;
 pub mod pack;
 pub mod policy;
+pub mod replays;
 pub use prospero_protocol as protocol;
 pub mod sandbox;
 pub mod services;

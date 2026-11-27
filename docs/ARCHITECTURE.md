@@ -56,6 +56,9 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 - **Written by:** the kernel only.
 - **Read by:** the kernel, projections, the console, replay.
 - **Never:** updated, deleted, or reachable from an agent process.
+- **Tamper evidence (FR-LOG-6):** each event carries the hash of the one before it, and has its own hash over its content and that link. The kernel checks the whole chain at every start and will not start on a log that fails; `prospero verify` checks it on demand, with or without a running kernel. Events written before M8 carry no hash; the chain begins at the first event after them.
+- **Retention (D-60):** events are never removed. The payloads they point to may expire after a period the human sets, unless something still needs them. An expired payload is recorded before it goes.
+- **Read access (NFR-SEC-3):** the kernel closes its data folder to every account but the user's, SYSTEM and the Administrators at every start.
 
 ### 4.2 Dispatcher  [FR-DSP]
 
@@ -117,7 +120,8 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 - **Format:** a folder with a `SKILL.md` (front matter with `name` and `description`, then the instructions) and any reference files. Its version is a hash of the folder (D-41).
 - **Loading:** on request. A role sees the name and description of each skill its pack lets it load and asks for one, or for one of its files. The kernel logs `skill.loaded` with the version and the exact text, then invokes the role again with it.
 - **A skill is not a tool.** A tool lets a role act. A skill changes what a role knows. A skill cannot grant a tool. A script inside a skill is a tool and must be registered as one.
-- **Written by:** humans, and by the learner after human acceptance.
+- **Written by:** humans. The learner proposes; an update the human accepts lives in the log, not in the folder: the kernel serves its text in place of the file, under a new version, until the human reverts it or changes the folder (D-62).
+- **The learner (FR-LRN-1)** is a role the kernel hosts, as it hosts the orchestrator. When one check has failed one role's work a set number of times in a pack, the kernel gives it those failures and the text of each skill that role may load, and it proposes a new text for one file (`knowledge.proposed`). Which failures count as alike is code. Only the human accepts, rejects or reverts a proposal, on the authority channel; one built on content from the environment is marked (FR-SKL-4).
 
 ### 4.11 Domain pack  [FR-PACK]
 
@@ -157,7 +161,7 @@ It refuses every other request and logs the refusal. The refusal is enforced by 
 
 ### 4.13 Human console  [FR-HUM]
 
-Answer escalations, change policy, engage the kill switch, read and search the log, review sampled actions and proposed knowledge updates. The kernel exposes these as typed operations over one local channel, a named pipe only the user's account can open (D-32). Every front end is a separate client of that channel: first a command line, later whatever shape is chosen (Q-18), with no kernel change. Until approvals are signed (chat stage B, `CHAT_REQUIREMENTS.md`), this channel is the authority channel, and a class 3 action is rejected rather than escalated (D-58).
+Answer escalations, change policy, engage the kill switch, read and search the log, follow an event to its causes and effects, see a goal's tree of tasks and goals, review sampled actions (FR-POL-8, D-61) and proposed knowledge updates (FR-HUM-4), replay an invocation, and check the hash chain. The kernel exposes these as typed operations over one local channel, a named pipe only the user's account can open (D-32). Every front end is a separate client of that channel: first a command line, later whatever shape is chosen (Q-18), with no kernel change. Until approvals are signed (chat stage B, `CHAT_REQUIREMENTS.md`), this channel is the authority channel, and a class 3 action is rejected rather than escalated (D-58).
 
 ### 4.14 Projects and the tool sandbox  [D-40, D-44]
 
@@ -209,7 +213,7 @@ Every event has these fields.
 | Actor | Who produced it: human, orchestrator, kernel, role, or tool. For a role: role name, model identifier and version, skill versions in context |
 | Trust | Authoritative (goal-setter, human, kernel), proposal (accepted role output), or observation (from the environment, untrusted). Derived by the kernel from the actor, never supplied by whoever produced the event |
 | Payload | The content, or references to stored payloads by content hash |
-| Previous hash | Hash of the previous event. Reserved from the start, enforced later |
+| Previous hash | Hash of the previous event. Reserved from the start, filled and checked from M8 (FR-LOG-6) |
 
 The envelope is the decision that is hardest to change, because the log cannot be rewritten. Payload schemas are versioned so that types can evolve.
 
@@ -219,12 +223,14 @@ The envelope is the decision that is hardest to change, because the log cannot b
 |---|---|
 | Goals | `goal.submitted`, `goal.completed`, `goal.failed`, `goal.cancelled`, `goals.routed` |
 | Planning | `plan.created`, `task.assigned`, `task.completed`, `task.failed`, `task.reopened`, `task.blocked`, `task.resumed`, `task.timed_out` |
-| Roles | `role.invoked`, `role.output_rejected`, `skill.loaded`, `model.called` |
+| Roles | `role.invoked`, `role.started`, `role.output_rejected`, `skill.loaded`, `model.called` |
 | Work | `work.produced`, `check.passed`, `check.failed` |
 | Actions | `action.proposed`, `action.classified`, `action.approved`, `action.rejected`, `action.escalated`, `action.executed`, `action.failed`, `action.undone`, `observation.recorded`, `project.synced` |
+| Sampled review | `review.sampled`, `sample.reviewed` (FR-POL-8) |
 | Human | `escalation.raised`, `escalation.answered`, `policy.changed`, `killswitch.engaged`, `killswitch.released` |
 | Model clients | `client.refused` (D-57) |
-| Learning | `knowledge.proposed`, `knowledge.accepted`, `knowledge.rejected` |
+| Learning | `knowledge.proposed`, `knowledge.accepted`, `knowledge.rejected`, `knowledge.reverted` |
+| Audit | `replay.finished` (FR-AUD-2), `retention.applied` (D-60) |
 | Time | `timer.set`, `timer.fired` |
 | Setup | `pack.loaded`, `pack.removed`, `tool.registered`, `skill.registered` |
 
@@ -300,6 +306,7 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 | Model adapters | One per model provider | No | Yes, its own only | Yes, its provider only |
 | Agent sandbox | Role runtime | No | No | No |
 | Orchestrator | Orchestrator LLM | No | No | No |
+| Learner | Learner LLM, a role the kernel hosts (FR-LRN-1) | No | No | No |
 | Console | Human interface, a client of the human channel (D-32) | Only as human events through the kernel | Human's own login | No |
 | Model client | A chat or other program a model drives, a client of the client channel (D-56), under its own operating-system account | Only as the client's events through the kernel, with orchestrator authority | No | Not through Prospero |
 
@@ -319,6 +326,14 @@ AppContainer alone does not reliably block localhost; that depends on which fire
 
 Because roles are stateless and every input is logged, any past invocation can be rebuilt exactly. Replay serves two purposes: explaining a decision, and running the same recorded history against another model to compare them. Replay never executes real actions, and its results are stored apart from the original history.
 
+How it is built (M8):
+- When the kernel starts an agent process for an invocation, it logs the exact message it sends as `role.started`. A replay starts a fresh sandboxed agent process and sends it that message.
+- **On the recorded responses**, each model call is answered from the log, and the replay reports whether every request was the one recorded.
+- **Against another model binding**, the calls go through the model gateway to that model.
+- Either way, what the role proposes is kept and nothing else happens to it: no action is classified, approved or run.
+- The model exchanges and the proposal go to a replay store beside the log (`replays.db`). The log gains only `replay.finished`, from the human, with the model calls and their cost, which count toward the day's spend.
+- An invocation from before M8 has no recorded input, and one whose payloads have expired (D-60) cannot be replayed; the kernel says which.
+
 ## 12. Reference flows
 
 **Script and calendar.** The orchestrator submits two goals. The content pack plans, drafts with a script-writing skill, fails a length check on a second model, revises, passes. The house pack reads the calendar (class 0), finds it full, and escalates with options. The human picks a slot. The pack creates the event (class 1, under threshold), a checker confirms it, and both goals complete.
@@ -332,6 +347,8 @@ Because roles are stateless and every input is logged, any past invocation can b
 - **Checkers share blind spots with doers** when both use the same model. Different models reduce this and do not remove it.
 - **Thresholds drift upward** during quiet periods. Policy changes are logged so that the drift can be seen.
 - **A clean record does not predict behaviour on new kinds of input.**
+- **The hash chain shows alteration, it does not prevent it.** Anyone who can write the log's file can rewrite an event and every hash after it, or cut the log short; the chain catches an alteration that is not followed through to the end. Signed checkpoints need a key the kernel's account cannot use, which comes with the owner's device (chat stage B).
+- **The learner is shown untrusted text.** The failures it learns from hold work and reasons that may come from the environment. Its proposal changes nothing until the human accepts it, and a proposal built on such content is marked (FR-SKL-4).
 - **A need carries a role's words to the orchestrator.** A role that read untrusted content can phrase a need from it, and the orchestrator turns needs into goals, which are authoritative. What bounds it: the goal runs under its pack's grants and policy, the depth limit, and the root goal's and the daily budgets.
 - **An agent process can see the user's screen.** Windows lets any AppContainer open the user's desktop, and from there see its windows and copy the screen. The private desktop keeps an agent's own windows off the screen and the job denies the clipboard, but this route stays open; the self-test reports it as a known limit (D-44). Tools that run code a role wrote run in the tool sandbox instead, which has no such route.
 

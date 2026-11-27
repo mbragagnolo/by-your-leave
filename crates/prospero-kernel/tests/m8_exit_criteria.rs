@@ -1,0 +1,1009 @@
+//! M8 exit criteria (`docs/ROADMAP.md`): the learner and knowledge updates
+//! under review (D-15, D-62), replay against the recorded history and a
+//! second model (FR-AUD-1 to FR-AUD-3), the hash chain (FR-LOG-6), sampled
+//! review of unescalated actions (FR-POL-8, D-61), the console's search and
+//! navigation (FR-HUM-1, FR-HUM-2), and read access and retention
+//! (NFR-SEC-3, D-60). They run the real binaries, with scripted models.
+//! Windows only until the Linux sandbox exists (D-26).
+#![cfg(windows)]
+
+use prospero_kernel::config::Config;
+use prospero_kernel::human;
+use prospero_kernel::kernel::{Kernel, KernelOptions};
+use prospero_kernel::log::{self, Actor, Event, EventId, GoalId};
+use prospero_kernel::policy;
+use prospero_kernel::protocol::human::{HumanRequest, HumanResponse};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn bin(name: &str) -> PathBuf {
+    static BUILT: std::sync::Once = std::sync::Once::new();
+    let dir = Path::new(env!("CARGO_BIN_EXE_prospero"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    BUILT.call_once(|| {
+        let mut cmd = Command::new(env!("CARGO"));
+        cmd.args(["build", "-q"]);
+        for p in [
+            "prospero-agent",
+            "prospero-model-scripted",
+            "prospero-tool-scripted",
+        ] {
+            cmd.args(["-p", p]);
+        }
+        if dir.ends_with("release") {
+            cmd.arg("--release");
+        }
+        assert!(cmd.status().unwrap().success(), "could not build helpers");
+    });
+    dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
+fn options() -> KernelOptions {
+    KernelOptions {
+        agent_exe: bin("prospero-agent"),
+        adapter_dir: bin("prospero-agent").parent().unwrap().to_owned(),
+        crash: None,
+        insecure_test_grants: vec![],
+        insecure_tool_args: vec![],
+    }
+}
+
+fn write_file(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn work(v: Value) -> String {
+    json!({ "work": v }).to_string()
+}
+
+fn act(tool: &str) -> String {
+    json!({ "action": { "tool": tool, "arguments": {} } }).to_string()
+}
+
+fn load(skill: &str) -> String {
+    json!({ "skill": skill }).to_string()
+}
+
+fn model(name: &str, rules: Value) -> Value {
+    json!({
+        "adapter": "scripted",
+        "settings": { "model": name, "rules": rules },
+        "price": { "input_micros_per_mtok": 0, "output_micros_per_mtok": 0 }
+    })
+}
+
+const WRITER: &str = "NOTES-WRITER";
+const CHECKER: &str = "NOTES-CHECKER";
+const LEARNER: &str = "LEARNER-RULE";
+const PLANNER: &str = "PLANNER-RULE";
+
+/// The skill `style` as its folder has it.
+const OLD_STYLE: &str =
+    "---\nname: style\ndescription: How to write notes\n---\nOLD-STYLE: write long notes.\n";
+/// The skill as the learner proposes it.
+const NEW_STYLE: &str =
+    "---\nname: style\ndescription: How to write notes\n---\nNEW-STYLE: write short notes.\n";
+
+/// An installation with the pack `notes` and the skill `style`.
+/// - `roles`: the pack's roles.
+/// - `models`: the model bindings.
+/// - `extra`: fields added to the installation's configuration (the
+///   learner, the orchestrator).
+fn setup(root: &Path, roles: Value, models: Value, extra: Value) -> PathBuf {
+    write_file(
+        &root.join("packs").join("notes").join("pack.json"),
+        &json!({
+            "format": 1, "name": "notes", "version": "1.0.0",
+            "description": "Writes short notes.",
+            "roles": roles
+        })
+        .to_string(),
+    );
+    write_file(
+        &root.join("skills").join("style").join("SKILL.md"),
+        OLD_STYLE,
+    );
+    let tool = |name: &str, class: u8| {
+        json!({
+            "name": name, "description": "a test tool",
+            "input_schema": { "type": "object" }, "class": class,
+            "class_from_arguments": false, "undo": null, "undo_window_s": null,
+            "cost_estimate_micros": 0, "simulator": false
+        })
+    };
+    write_file(
+        &root.join("tools").join("scripted").join("tool.json"),
+        &json!({
+            "format": 1, "adapter": "scripted", "version": "1",
+            "command": bin("prospero-tool-scripted"),
+            "tools": [tool("t.read", 0), tool("t.none", 0), tool("t.publish", 2)]
+        })
+        .to_string(),
+    );
+    let mut cfg = json!({
+        "packs": ["notes"],
+        "pack_dirs": ["packs"],
+        "tool_dirs": ["tools"],
+        "skill_dirs": ["skills"],
+        "adapters": { "scripted": { "command": bin("prospero-model-scripted") } },
+        "models": models,
+        "tool_settings": { "scripted": { "results": {
+            "t.read": { "text": "PAGE-TEXT from the web" },
+            "t.none": { "text": "NONE-DONE" },
+            "t.publish": { "text": "PUB-DONE" }
+        } } },
+    });
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        cfg[k] = v.clone();
+    }
+    let path = root.join("prospero.json");
+    write_file(&path, &cfg.to_string());
+    path
+}
+
+fn open(root: &Path, cfg: &Path) -> Kernel {
+    let config = Config::load(cfg).unwrap_or_else(|e| panic!("config did not load: {e}"));
+    Kernel::open(&root.join("data"), config, options())
+        .unwrap_or_else(|e| panic!("kernel did not open: {e}"))
+}
+
+fn ok(r: HumanResponse) -> Value {
+    match r {
+        HumanResponse::Ok { result } => result,
+        other => panic!("request failed: {other:?}"),
+    }
+}
+
+fn refused(r: HumanResponse) -> String {
+    match r {
+        HumanResponse::Error { message } => message,
+        other => panic!("expected a refusal: {other:?}"),
+    }
+}
+
+fn submit(k: &mut Kernel, description: &str) -> GoalId {
+    let r = ok(k.handle_human(HumanRequest::SubmitGoal {
+        description: description.into(),
+        project: None,
+        simulate: false,
+        pack: Some("notes".into()),
+    }));
+    r["goal"].as_str().unwrap().parse().unwrap()
+}
+
+fn events(k: &Kernel) -> Vec<Event> {
+    k.log().read_all().unwrap()
+}
+
+fn of_type<'a>(events: &'a [Event], event_type: &str) -> Vec<&'a Event> {
+    events
+        .iter()
+        .filter(|e| e.event_type == event_type)
+        .collect()
+}
+
+fn goal_events(k: &Kernel, goal: GoalId) -> Vec<Event> {
+    events(k)
+        .into_iter()
+        .filter(|e| e.goal.is_some_and(|g| g.goal_id == goal))
+        .collect()
+}
+
+fn status_of(k: &mut Kernel, goal: GoalId) -> String {
+    let r = ok(k.handle_human(HumanRequest::GoalResult {
+        goal: goal.to_string(),
+    }));
+    r["goal"]["status"].as_str().unwrap_or_default().to_owned()
+}
+
+/// The versions of `style` the writer loaded in a goal.
+fn style_versions(k: &Kernel, goal: GoalId) -> Vec<String> {
+    of_type(&goal_events(k, goal), "skill.loaded")
+        .iter()
+        .map(|e| e.payload["version"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The skill text the writer was given in a goal, from the log.
+fn style_texts(k: &Kernel, goal: GoalId) -> Vec<String> {
+    of_type(&goal_events(k, goal), "skill.loaded")
+        .iter()
+        .map(|e| {
+            let hash = e.payload["content"].as_str().unwrap();
+            k.log()
+                .get_json(hash)
+                .unwrap()
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// A writer that loads `style` and writes by it, and a checker that passes
+/// only the work written by the learner's version. The learner, on its own
+/// model, proposes `NEW_STYLE`.
+fn learning_setup(root: &Path, writer_reads_first: bool) -> PathBuf {
+    let mut writer_rules = vec![
+        json!({ "when_contains": "NEW-STYLE", "text": work(json!({ "summary": "WORK-B" })) }),
+        json!({ "when_contains": "OLD-STYLE", "text": work(json!({ "summary": "WORK-A" })) }),
+    ];
+    if writer_reads_first {
+        writer_rules.push(json!({ "when_contains": "PAGE-TEXT", "text": load("style") }));
+        writer_rules.push(json!({ "text": act("t.read") }));
+    } else {
+        writer_rules.push(json!({ "text": load("style") }));
+    }
+    setup(
+        root,
+        json!([
+            {
+                "name": "writer", "subscribes": ["goal.submitted"], "model": "w",
+                "instructions": WRITER, "skills": ["style"], "tools": ["t.read"],
+                "output_schema": { "type": "object", "required": ["summary"] }
+            },
+            {
+                "name": "checker", "checks": "writer", "model": "c",
+                "instructions": CHECKER
+            }
+        ]),
+        json!({
+            "w": model("scripted-w", json!(writer_rules)),
+            "c": model("scripted-c", json!([
+                { "when_contains": "WORK-B",
+                  "text": work(json!({ "passed": true, "reasons": [] })) },
+                { "text": work(json!({ "passed": false, "reasons": ["the note is too long"] })) }
+            ])),
+            "l": model("scripted-l", json!([
+                { "text": work(json!({
+                    "skill": "style",
+                    "content": NEW_STYLE,
+                    "rationale": "Three notes failed for being too long."
+                })) }
+            ]))
+        }),
+        json!({ "learner": { "model": "l", "instructions": LEARNER, "after_failures": 3 } }),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Repeated similar failures produce a proposed skill update, which takes
+// effect only after acceptance and can be reverted. [FR-LRN-1, FR-LRN-2,
+// FR-HUM-4, D-15, D-62]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn repeated_failures_produce_a_skill_update_that_applies_only_once_accepted_and_reverts() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = learning_setup(dir.path(), false);
+    let mut k = open(dir.path(), &cfg);
+
+    // The checker fails the writer's work three times: the goal goes to the
+    // human for review (D-36), and the learner is woken.
+    let first = submit(&mut k, "Write a note");
+    k.run_until_idle().unwrap();
+    let ev = events(&k);
+    let failures = of_type(&ev, "check.failed");
+    assert_eq!(failures.len(), 3, "{:?}", of_type(&ev, "check.failed"));
+    let proposed = of_type(&ev, "knowledge.proposed");
+    assert_eq!(proposed.len(), 1, "one proposal for the three failures");
+    let p = proposed[0];
+    assert!(matches!(&p.actor, Actor::Role { name, .. } if name == "learner"));
+    assert_eq!(p.payload["skill"], "style");
+    assert_eq!(p.payload["file"], "SKILL.md");
+    assert_eq!(p.payload["from_observation"], false);
+    let evidence: Vec<&str> = p.payload["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e.as_str().unwrap())
+        .collect();
+    for f in &failures {
+        assert!(evidence.contains(&f.id.to_string().as_str()));
+    }
+    let folder_version = style_versions(&k, first)[0].clone();
+    assert_eq!(p.payload["base_version"], folder_version.as_str());
+    // Shown to the human with both texts (FR-HUM-4).
+    let listed = ok(k.handle_human(HumanRequest::Knowledge));
+    let item = &listed.as_array().unwrap()[0];
+    assert_eq!(item["status"], "proposed");
+    assert_eq!(item["content"], NEW_STYLE);
+    assert_eq!(item["base_content"], OLD_STYLE);
+
+    // Not in effect until accepted: a new goal still sees the folder's text.
+    let before = submit(&mut k, "Write another note");
+    k.run_until_idle().unwrap();
+    assert_eq!(style_versions(&k, before)[0], folder_version);
+    assert!(style_texts(&k, before)[0].contains("OLD-STYLE"));
+    // Its three failures are a new pattern: a second proposal, which the
+    // human rejects.
+    let second = of_type(&events(&k), "knowledge.proposed")[1].id;
+    ok(k.handle_human(HumanRequest::RejectKnowledge {
+        proposal: second.to_string(),
+        reason: "One proposal is enough.".into(),
+    }));
+
+    // Accepted: the next goal is given the learner's text, under a new
+    // version, and passes its check.
+    let r = ok(k.handle_human(HumanRequest::AcceptKnowledge {
+        proposal: p.id.to_string(),
+        note: None,
+    }));
+    let new_version = r["version"].as_str().unwrap().to_owned();
+    assert_ne!(new_version, folder_version);
+    let accepted = of_type(&events(&k), "knowledge.accepted")[0].clone();
+    assert_eq!(accepted.actor, Actor::Human);
+    assert_eq!(accepted.caused_by, Some(p.id));
+    let after = submit(&mut k, "Write a third note");
+    k.run_until_idle().unwrap();
+    assert_eq!(style_versions(&k, after), vec![new_version.clone()]);
+    assert!(style_texts(&k, after)[0].contains("NEW-STYLE"));
+    assert_eq!(status_of(&mut k, after), "completed");
+    // The folder was not written (D-62).
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("skills").join("style").join("SKILL.md")).unwrap(),
+        OLD_STYLE
+    );
+    // An accepted proposal cannot be accepted again.
+    refused(k.handle_human(HumanRequest::AcceptKnowledge {
+        proposal: p.id.to_string(),
+        note: None,
+    }));
+
+    // Reverted: the folder's version again.
+    ok(k.handle_human(HumanRequest::RevertKnowledge {
+        skill: "style".into(),
+        reason: "Back to the original.".into(),
+    }));
+    let reverted = of_type(&events(&k), "knowledge.reverted")[0].clone();
+    assert_eq!(reverted.caused_by, Some(accepted.id));
+    let last = submit(&mut k, "Write a fourth note");
+    k.run_until_idle().unwrap();
+    assert_eq!(style_versions(&k, last)[0], folder_version);
+    let listed = ok(k.handle_human(HumanRequest::Knowledge));
+    let statuses: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["status"].as_str().unwrap())
+        .collect();
+    assert!(statuses.contains(&"reverted") && statuses.contains(&"rejected"));
+
+    // It all holds across a restart: the projection is rebuilt from the log.
+    drop(k);
+    let mut k = open(dir.path(), &cfg);
+    let again = submit(&mut k, "Write a fifth note");
+    k.run_until_idle().unwrap();
+    assert_eq!(style_versions(&k, again)[0], folder_version);
+}
+
+// ---------------------------------------------------------------------------
+// A proposal built from an untrusted observation cannot be applied without
+// review: it is marked, nothing applies it, and only the human may accept
+// it. [FR-SKL-4]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_proposal_built_from_an_observation_waits_for_the_human_and_is_marked() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = learning_setup(dir.path(), true);
+    let mut k = open(dir.path(), &cfg);
+    let goal = submit(&mut k, "Read a page, then write a note");
+    k.run_until_idle().unwrap();
+    let ev = events(&k);
+    assert!(!of_type(&ev, "observation.recorded").is_empty());
+    let p = of_type(&ev, "knowledge.proposed")[0].clone();
+    assert_eq!(p.payload["from_observation"], true);
+    // Nothing applies it: no acceptance, and a new goal sees the folder.
+    assert!(of_type(&ev, "knowledge.accepted").is_empty());
+    let v = style_versions(&k, goal)[0].clone();
+    let next = submit(&mut k, "Read again, then write");
+    k.run_until_idle().unwrap();
+    assert_eq!(style_versions(&k, next)[0], v);
+    let listed = ok(k.handle_human(HumanRequest::Knowledge));
+    assert_eq!(listed[0]["from_observation"], true);
+
+    // A model client cannot accept it, nor reach any other M8 operation;
+    // each refusal is logged (D-57).
+    let mut cfg_v: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    cfg_v["clients"] = json!([{ "name": "chat", "account": human::current_user_sid().unwrap() }]);
+    write_file(&cfg, &cfg_v.to_string());
+    drop(k);
+    let mut k = open(dir.path(), &cfg);
+    for request in [
+        HumanRequest::AcceptKnowledge {
+            proposal: p.id.to_string(),
+            note: None,
+        },
+        HumanRequest::RevertKnowledge {
+            skill: "style".into(),
+            reason: "x".into(),
+        },
+        HumanRequest::Knowledge,
+        HumanRequest::Samples { all: false },
+        HumanRequest::Replay {
+            invocation: p.caused_by.unwrap().to_string(),
+            model: None,
+        },
+        HumanRequest::SearchLog {
+            event_type: None,
+            goal: None,
+            text: None,
+            after_seq: None,
+            limit: None,
+        },
+        HumanRequest::Verify,
+    ] {
+        refused(k.handle_client("chat", request));
+    }
+    let ev = events(&k);
+    assert_eq!(of_type(&ev, "client.refused").len(), 7);
+    assert!(of_type(&ev, "knowledge.accepted").is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Any past role invocation can be replayed with identical inputs, and against
+// a second model, without executing any real action; its results are kept
+// apart from the history. [FR-AUD-1, FR-AUD-2, FR-AUD-3]
+// ---------------------------------------------------------------------------
+
+fn replay_setup(root: &Path) -> PathBuf {
+    setup(
+        root,
+        json!([{
+            "name": "writer", "subscribes": ["goal.submitted"], "model": "w",
+            "instructions": WRITER, "tools": ["t.read", "t.publish"],
+            "output_schema": { "type": "object", "required": ["summary"] }
+        }]),
+        json!({
+            "w": model("scripted-w", json!([
+                { "when_contains": "PAGE-TEXT", "text": work(json!({ "summary": "read it" })) },
+                { "text": act("t.read") }
+            ])),
+            "w2": model("scripted-w2", json!([
+                { "text": act("t.publish") }
+            ]))
+        }),
+        json!({}),
+    )
+}
+
+fn replay(k: &mut Kernel, invocation: EventId, model: Option<&str>) -> HumanResponse {
+    k.handle_human(HumanRequest::Replay {
+        invocation: invocation.to_string(),
+        model: model.map(str::to_owned),
+    })
+}
+
+#[test]
+fn any_invocation_replays_with_its_inputs_and_against_a_second_model_without_acting() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = replay_setup(dir.path());
+    let mut k = open(dir.path(), &cfg);
+    let goal = submit(&mut k, "Read a page and sum it up");
+    k.run_until_idle().unwrap();
+    assert_eq!(status_of(&mut k, goal), "produced");
+    let ev = goal_events(&k, goal);
+    let invoked = of_type(&ev, "role.invoked");
+    assert_eq!(invoked.len(), 2);
+    // Each invocation's exact input is in the log (FR-AUD-1).
+    let started = of_type(&ev, "role.started");
+    assert_eq!(started.len(), 2);
+    assert_eq!(started[0].caused_by, Some(invoked[0].id));
+    let before = events(&k);
+    let actions_before = before
+        .iter()
+        .filter(|e| e.event_type.starts_with("action."))
+        .count();
+
+    // The first invocation, with the recorded responses: the same input, the
+    // same model requests, the same proposal.
+    let same = ok(replay(&mut k, invoked[0].id, None));
+    assert_eq!(same["identical"], true, "{same}");
+    assert_eq!(same["input"], started[0].payload["input"]);
+    assert_eq!(same["model"], "w");
+    assert_eq!(same["calls"].as_array().unwrap().len(), 1);
+    assert_eq!(same["calls"][0]["matches"], true);
+    assert_eq!(same["proposal"]["action"]["tool"], "t.read");
+    assert_eq!(same["original"]["type"], "action.proposed");
+    assert_eq!(same["original"]["payload"]["tool"], "t.read");
+
+    // The second, whose context holds the first's observation, against
+    // another model: it proposes publishing, and nothing is published.
+    let other = ok(replay(&mut k, invoked[1].id, Some("w2")));
+    assert_eq!(other["model"], "w2");
+    assert_eq!(other["proposal"]["action"]["tool"], "t.publish");
+    assert_eq!(other["original"]["type"], "work.produced");
+    assert!(other["identical"].is_null());
+
+    // Never a real action (FR-AUD-3), and the results are not in the goal's
+    // history (FR-AUD-2): the log gains only one record per replay, without
+    // the replay's content.
+    let after = events(&k);
+    let actions_after = after
+        .iter()
+        .filter(|e| e.event_type.starts_with("action."))
+        .count();
+    assert_eq!(actions_after, actions_before);
+    let new: Vec<&Event> = after[before.len()..].iter().collect();
+    assert_eq!(
+        new.iter()
+            .map(|e| e.event_type.as_str())
+            .collect::<Vec<_>>(),
+        vec!["replay.finished", "replay.finished"]
+    );
+    assert!(
+        new.iter()
+            .all(|e| e.goal.is_none() && e.actor == Actor::Human)
+    );
+    assert_eq!(goal_events(&k, goal).len(), ev.len());
+    // They are kept apart and can be read again.
+    let kept = ok(k.handle_human(HumanRequest::Replays {
+        invocation: Some(invoked[1].id.to_string()),
+    }));
+    assert_eq!(kept.as_array().unwrap().len(), 1);
+    assert_eq!(kept[0]["proposal"]["action"]["tool"], "t.publish");
+    assert!(dir.path().join("data").join("replays.db").exists());
+
+    // Not every event is an invocation, and a model must be configured.
+    let msg = refused(replay(&mut k, ev[0].id, None));
+    assert!(msg.contains("not a role invocation"), "{msg}");
+    let msg = refused(replay(&mut k, invoked[0].id, Some("nope")));
+    assert!(msg.contains("nope"), "{msg}");
+}
+
+// ---------------------------------------------------------------------------
+// Altering a stored event is detected, at that event. [FR-LOG-6]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn altering_or_removing_a_stored_event_is_detected_where_it_happened() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = replay_setup(dir.path());
+    let mut k = open(dir.path(), &cfg);
+    let goal = submit(&mut k, "Read a page and sum it up");
+    k.run_until_idle().unwrap();
+    let ev = events(&k);
+    // Every event is chained to the one before it.
+    for pair in ev.windows(2) {
+        assert_eq!(pair[1].prev_hash, pair[0].hash);
+        assert!(pair[1].hash.is_some());
+    }
+    let ok_report = ok(k.handle_human(HumanRequest::Verify));
+    assert_eq!(ok_report["chained_from"], 1);
+    assert_eq!(ok_report["events"], ev.len());
+    let submitted = goal_events(&k, goal)[0].seq;
+    drop(k);
+    let db = dir.path().join("data").join("log.db");
+    assert!(log::verify(&db).is_ok());
+
+    // Rewrite a goal's description behind the kernel's back.
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        c.execute_batch(
+            "DROP TRIGGER events_no_update;
+             UPDATE events SET payload = '{\"description\":\"Something else\"}'
+             WHERE type = 'goal.submitted';",
+        )
+        .unwrap();
+    }
+    let err = log::verify(&db).unwrap_err();
+    assert_eq!(err.seq, submitted, "{err}");
+    let config = Config::load(&cfg).unwrap();
+    let opened = Kernel::open(&dir.path().join("data"), config, options());
+    let msg = opened
+        .err()
+        .expect("the kernel refuses an altered log")
+        .to_string();
+    assert!(msg.contains(&format!("event {submitted}")), "{msg}");
+
+    // Removing an event is detected at the one that followed it.
+    let dir2 = tempfile::tempdir().unwrap();
+    let cfg2 = replay_setup(dir2.path());
+    let mut k = open(dir2.path(), &cfg2);
+    submit(&mut k, "Read a page and sum it up");
+    k.run_until_idle().unwrap();
+    let ev = events(&k);
+    drop(k);
+    let db2 = dir2.path().join("data").join("log.db");
+    let gone = ev[ev.len() / 2].seq;
+    {
+        let c = rusqlite::Connection::open(&db2).unwrap();
+        c.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             DROP TRIGGER events_no_delete;
+             DELETE FROM events WHERE seq = {gone};"
+        ))
+        .unwrap();
+    }
+    let err = log::verify(&db2).unwrap_err();
+    assert_eq!(err.seq, gone + 1, "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// The human is shown a random sample of unescalated actions at the
+// configured rate. [FR-POL-8, D-61]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_sample_rate_is_honoured_over_a_long_run() {
+    for rate in [0.05, 0.2] {
+        let n = 20_000;
+        let hits = (0..n)
+            .filter(|_| policy::sampled(&uuid::Uuid::now_v7(), rate))
+            .count();
+        let seen = hits as f64 / n as f64;
+        assert!((seen - rate).abs() < 0.01, "rate {rate}: {seen}");
+    }
+    let id = uuid::Uuid::now_v7();
+    assert!(!policy::sampled(&id, 0.0));
+    assert!(policy::sampled(&id, 1.0));
+    // The same action is always sampled the same way.
+    assert_eq!(policy::sampled(&id, 0.5), policy::sampled(&id, 0.5));
+    assert_eq!(policy::DEFAULT_SAMPLE_RATE, 0.05);
+}
+
+#[test]
+fn unescalated_actions_are_sampled_for_the_human_and_escalated_ones_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(
+        dir.path(),
+        json!([{
+            "name": "writer", "subscribes": ["goal.submitted"], "model": "w",
+            "instructions": WRITER, "tools": ["t.none", "t.publish"],
+            "output_schema": { "type": "object", "required": ["summary"] }
+        }]),
+        json!({ "w": model("scripted-w", json!([
+            { "when_contains": "PUB-DONE", "text": work(json!({ "summary": "done" })) },
+            { "when_contains": "NONE-DONE", "text": act("t.publish") },
+            { "text": act("t.none") }
+        ])) }),
+        json!({}),
+    );
+    let mut k = open(dir.path(), &cfg);
+    let bad = refused(k.handle_human(HumanRequest::SetPolicy {
+        key: "review.sample_rate".into(),
+        value: json!(1.5),
+        pack: Some("notes".into()),
+        global: false,
+    }));
+    assert!(bad.contains("0 to 1"), "{bad}");
+    ok(k.handle_human(HumanRequest::SetPolicy {
+        key: "review.sample_rate".into(),
+        value: json!(1.0),
+        pack: Some("notes".into()),
+        global: false,
+    }));
+    let goal = submit(&mut k, "Do two things");
+    k.run_until_idle().unwrap();
+    let esc = ok(k.handle_human(HumanRequest::Escalations));
+    let id = esc[0]["id"].as_str().unwrap().to_owned();
+    ok(k.handle_human(HumanRequest::Answer {
+        escalation: id,
+        answer: "approve".into(),
+        note: None,
+    }));
+    k.run_until_idle().unwrap();
+    assert_eq!(status_of(&mut k, goal), "produced");
+
+    // Only `t.none`, which ran without asking, is sampled.
+    let ev = goal_events(&k, goal);
+    let sampled = of_type(&ev, "review.sampled");
+    assert_eq!(sampled.len(), 1);
+    let proposed = of_type(&ev, "action.proposed");
+    assert_eq!(
+        sampled[0].payload["action"],
+        proposed[0].id.to_string().as_str()
+    );
+    assert_eq!(proposed[0].payload["tool"], "t.none");
+    // Shown with its raw events, through the outcome (FR-HUM-1).
+    let samples = ok(k.handle_human(HumanRequest::Samples { all: false }));
+    let s = &samples.as_array().unwrap()[0];
+    assert_eq!(s["tool"], "t.none");
+    assert_eq!(s["class"], 0);
+    let types: Vec<&str> = s["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["event_type"].as_str().unwrap())
+        .collect();
+    for t in [
+        "action.proposed",
+        "action.classified",
+        "action.approved",
+        "action.executed",
+    ] {
+        assert!(types.contains(&t), "{types:?}");
+    }
+    // Reviewed after the fact; nothing waited for it.
+    ok(k.handle_human(HumanRequest::ReviewSample {
+        sample: s["id"].as_str().unwrap().into(),
+        verdict: "ok".into(),
+        note: Some("fine".into()),
+    }));
+    let reviewed = of_type(&events(&k), "sample.reviewed")[0].clone();
+    assert_eq!(reviewed.actor, Actor::Human);
+    assert_eq!(reviewed.payload["verdict"], "ok");
+    assert!(
+        ok(k.handle_human(HumanRequest::Samples { all: false }))
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        ok(k.handle_human(HumanRequest::Samples { all: true }))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let bad = refused(k.handle_human(HumanRequest::ReviewSample {
+        sample: sampled[0].id.to_string(),
+        verdict: "maybe".into(),
+        note: None,
+    }));
+    assert!(bad.contains("ok") && bad.contains("concern"), "{bad}");
+
+    // At a rate of zero, nothing is sampled.
+    ok(k.handle_human(HumanRequest::SetPolicy {
+        key: "review.sample_rate".into(),
+        value: json!(0),
+        pack: Some("notes".into()),
+        global: false,
+    }));
+    let quiet = submit(&mut k, "Do it again");
+    k.run_until_idle().unwrap();
+    assert!(of_type(&goal_events(&k, quiet), "review.sampled").is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// The human can search the log, follow any event to its causes and effects,
+// and navigate a goal's task tree. [FR-HUM-2, FR-HUM-1]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_log_is_searched_and_any_event_followed_to_its_causes_effects_and_task_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(
+        dir.path(),
+        json!([
+            {
+                "name": "planner", "subscribes": ["goal.submitted"], "model": "w",
+                "instructions": PLANNER, "plans": true
+            },
+            {
+                "name": "writer", "model": "w", "instructions": WRITER,
+                "tools": ["t.read"],
+                "output_schema": { "type": "object", "required": ["summary"] }
+            }
+        ]),
+        json!({ "w": model("scripted-w", json!([
+            { "when_contains": PLANNER, "text": work(json!({ "items": [
+                { "id": "read", "role": "writer", "brief": "Read the page", "after": [] },
+                { "id": "sum", "role": "writer", "brief": "Sum it up", "after": ["read"] }
+            ] })) },
+            { "when_contains": "PAGE-TEXT", "text": work(json!({ "summary": "read it" })) },
+            { "text": act("t.read") }
+        ])) }),
+        json!({}),
+    );
+    let mut k = open(dir.path(), &cfg);
+    let goal = submit(&mut k, "Read a page and sum it up");
+    k.run_until_idle().unwrap();
+    let other = submit(&mut k, "Another goal");
+    k.run_until_idle().unwrap();
+
+    // Search by type, by goal, by text, and page through.
+    let search = |k: &mut Kernel, t: Option<&str>, g: Option<GoalId>, text: Option<&str>| {
+        ok(k.handle_human(HumanRequest::SearchLog {
+            event_type: t.map(str::to_owned),
+            goal: g.map(|g| g.to_string()),
+            text: text.map(str::to_owned),
+            after_seq: None,
+            limit: None,
+        }))
+    };
+    let executed = search(&mut k, Some("action.executed"), Some(goal), None);
+    let executed = executed["events"].as_array().unwrap().clone();
+    assert!(!executed.is_empty());
+    assert!(
+        executed
+            .iter()
+            .all(|e| e["event_type"] == "action.executed")
+    );
+    let submitted = search(&mut k, Some("goal.submitted"), None, None);
+    assert_eq!(submitted["events"].as_array().unwrap().len(), 2);
+    let by_text = search(&mut k, None, None, Some("Another goal"));
+    assert_eq!(
+        by_text["events"][0]["goal"]["goal_id"],
+        other.to_string().as_str()
+    );
+    let all = search(&mut k, Some("action.*"), Some(goal), None);
+    assert!(all["events"].as_array().unwrap().len() > executed.len());
+    let page = ok(k.handle_human(HumanRequest::SearchLog {
+        event_type: None,
+        goal: None,
+        text: None,
+        after_seq: Some(2),
+        limit: Some(3),
+    }));
+    assert_eq!(page["events"].as_array().unwrap().len(), 3);
+    assert_eq!(page["events"][0]["seq"], 3);
+    assert_eq!(page["more"], true);
+
+    // From an executed action back to the goal, and on to what it caused.
+    let id = executed[0]["id"].as_str().unwrap().to_owned();
+    let trace = ok(k.handle_human(HumanRequest::Trace { event: id.clone() }));
+    let causes: Vec<&str> = trace["causes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["event_type"].as_str().unwrap())
+        .collect();
+    assert_eq!(causes.first(), Some(&"goal.submitted"), "{causes:?}");
+    assert_eq!(causes.last(), Some(&"action.approved"), "{causes:?}");
+    assert!(causes.contains(&"action.proposed") && causes.contains(&"role.invoked"));
+    let effects = trace["effects"].as_array().unwrap();
+    assert!(
+        effects
+            .iter()
+            .any(|e| e["event"]["event_type"] == "observation.recorded"),
+        "{effects:?}"
+    );
+    // The effects go on down: the observation woke the writer again.
+    let observed = effects
+        .iter()
+        .find(|e| e["event"]["event_type"] == "observation.recorded")
+        .unwrap();
+    assert!(
+        observed["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["event"]["event_type"] == "role.invoked")
+    );
+    refused(k.handle_human(HumanRequest::Trace {
+        event: uuid::Uuid::now_v7().to_string(),
+    }));
+
+    // The task tree: two items, the second after the first, both done.
+    let tree = ok(k.handle_human(HumanRequest::GoalTree {
+        goal: goal.to_string(),
+    }));
+    assert_eq!(tree["goal"]["id"], goal.to_string().as_str());
+    let tasks = tree["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0]["item"], "read");
+    assert_eq!(tasks[1]["after"], json!(["read"]));
+    assert!(
+        tasks.iter().all(|t| t["status"] == "completed"),
+        "{tasks:?}"
+    );
+    assert!(tasks[0]["events"].as_u64().unwrap() > 0);
+    assert!(tree["goals"].as_array().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Read access to the log is restricted, and a retention period is
+// configurable: old content expires, events and the chain stay. [NFR-SEC-3,
+// D-60]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_data_folder_is_open_to_its_owner_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = replay_setup(dir.path());
+    // A folder that already exists, opened to every user.
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let st = Command::new("icacls")
+        .arg(&data)
+        .args(["/grant", "*S-1-5-32-545:(OI)(CI)R"])
+        .output()
+        .unwrap();
+    assert!(st.status.success());
+    assert!(human::dacl_sddl(&data).unwrap().contains(";;;BU)"));
+    let k = open(dir.path(), &cfg);
+    let me = human::current_user_sid().unwrap();
+    for path in [data.clone(), data.join("log.db")] {
+        let sddl = human::dacl_sddl(&path).unwrap();
+        let aces: Vec<&str> = sddl
+            .trim_start_matches("D:")
+            .trim_start_matches(['P', 'A', 'I'])
+            .split(')')
+            .filter(|a| !a.is_empty())
+            .collect();
+        let sids: Vec<&str> = aces.iter().map(|a| a.rsplit(';').next().unwrap()).collect();
+        for sid in &sids {
+            assert!(
+                [me.as_str(), "SY", "BA"].contains(sid),
+                "{} is open to {sid}: {sddl}",
+                path.display()
+            );
+        }
+        assert!(sids.contains(&me.as_str()), "{sddl}");
+    }
+    assert!(human::dacl_sddl(&data).unwrap().starts_with("D:P"));
+    drop(k);
+}
+
+#[test]
+fn retention_expires_old_content_but_keeps_every_event_and_the_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(
+        dir.path(),
+        json!([{
+            "name": "writer", "subscribes": ["goal.submitted"], "model": "w",
+            "instructions": WRITER, "tools": ["t.read", "t.publish"],
+            "output_schema": { "type": "object", "required": ["summary"] }
+        }]),
+        json!({ "w": model("scripted-w", json!([
+            { "when_contains": "Publish", "text": act("t.publish") },
+            { "when_contains": "PAGE-TEXT", "text": work(json!({ "summary": "read it" })) },
+            { "text": act("t.read") }
+        ])) }),
+        json!({}),
+    );
+    let mut k = open(dir.path(), &cfg);
+    let done = submit(&mut k, "Read a page and sum it up");
+    k.run_until_idle().unwrap();
+    // A goal still open: its action waits for the human.
+    let open_goal = submit(&mut k, "Publish a note");
+    k.run_until_idle().unwrap();
+    assert_eq!(status_of(&mut k, done), "produced");
+    let hash_of = |k: &Kernel, goal: GoalId, t: &str, key: &str| -> String {
+        of_type(&goal_events(k, goal), t)[0].payload[key]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let observation = hash_of(&k, done, "observation.recorded", "content");
+    let old_input = hash_of(&k, done, "role.started", "input");
+    let open_input = hash_of(&k, open_goal, "role.started", "input");
+    let done_invocation = of_type(&goal_events(&k, done), "role.invoked")[0].id;
+    let open_invocation = of_type(&goal_events(&k, open_goal), "role.invoked")[0].id;
+    let count = events(&k).len();
+
+    // Unset, nothing expires. Global only.
+    let bad = refused(k.handle_human(HumanRequest::SetPolicy {
+        key: "retention.days".into(),
+        value: json!(0),
+        pack: Some("notes".into()),
+        global: false,
+    }));
+    assert!(bad.contains("global"), "{bad}");
+    ok(k.handle_human(HumanRequest::SetPolicy {
+        key: "retention.days".into(),
+        value: json!(0),
+        pack: None,
+        global: true,
+    }));
+    let ev = events(&k);
+    let applied = of_type(&ev, "retention.applied");
+    assert_eq!(applied.len(), 1);
+    assert!(applied[0].payload["expired"].as_u64().unwrap() > 0);
+    // Every event is still there, and the chain holds.
+    assert!(ev.len() > count);
+    let report = ok(k.handle_human(HumanRequest::Verify));
+    assert_eq!(report["events"], ev.len());
+    // The finished goal's content is gone; the open goal's is kept.
+    assert!(k.log().get_json(&observation).unwrap().is_none());
+    assert!(k.log().get_json(&old_input).unwrap().is_none());
+    assert!(k.log().get_json(&open_input).unwrap().is_some());
+    let msg = refused(replay(&mut k, done_invocation, None));
+    assert!(msg.contains("expired"), "{msg}");
+    ok(replay(&mut k, open_invocation, None));
+    // The kernel restarts on a log whose old content has expired, and the
+    // open goal carries on.
+    drop(k);
+    let mut k = open(dir.path(), &cfg);
+    let esc = ok(k.handle_human(HumanRequest::Escalations));
+    assert_eq!(esc.as_array().unwrap().len(), 1);
+    assert!(log::verify(dir.path().join("data").join("log.db")).is_ok());
+    drop(k);
+}

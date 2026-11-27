@@ -102,11 +102,25 @@ impl Library {
     }
 }
 
-fn read_skill(dir: &Path) -> Result<Skill, String> {
-    let path = dir.join("SKILL.md");
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let (front, body) =
-        split_front_matter(&text).ok_or_else(|| format!("{}: no front matter", path.display()))?;
+impl Library {
+    /// The whole text of one file of a skill, `SKILL.md` with its front
+    /// matter included.
+    pub fn raw(&self, name: &str, file: &str) -> Result<String, String> {
+        if file == "SKILL.md" {
+            let skill = self
+                .get(name)
+                .ok_or_else(|| format!("there is no skill `{name}`"))?;
+            let path = skill.dir.join("SKILL.md");
+            return std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()));
+        }
+        self.read(&format!("{name}/{file}"))
+            .map(|(_, _, text)| text)
+    }
+}
+
+/// A `SKILL.md`: its name, description and instructions.
+pub fn parse_skill_md(text: &str) -> Result<(String, String, String), String> {
+    let (front, body) = split_front_matter(text).ok_or("no front matter")?;
     let field = |key: &str| -> Result<String, String> {
         front
             .lines()
@@ -115,13 +129,34 @@ fn read_skill(dir: &Path) -> Result<Skill, String> {
                 (k.trim() == key).then(|| unquote(v.trim()))
             })
             .filter(|v| !v.is_empty())
-            .ok_or_else(|| format!("{}: front matter needs `{key}`", path.display()))
+            .ok_or_else(|| format!("front matter needs `{key}`"))
     };
+    Ok((
+        field("name")?,
+        field("description")?,
+        body.trim_start_matches(['\r', '\n']).to_owned(),
+    ))
+}
+
+/// Whether `file` names a file inside a skill's folder: a relative path
+/// with no `..`, root or drive.
+pub fn plain_file(file: &str) -> bool {
+    !file.is_empty()
+        && Path::new(file)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+}
+
+fn read_skill(dir: &Path) -> Result<Skill, String> {
+    let path = dir.join("SKILL.md");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (name, description, body) =
+        parse_skill_md(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Skill {
-        name: field("name")?,
-        description: field("description")?,
+        name,
+        description,
         version: folder_hash(dir).map_err(|e| format!("{}: {e}", dir.display()))?,
-        body: body.trim_start_matches(['\r', '\n']).to_owned(),
+        body,
         dir: dir.to_owned(),
     })
 }
