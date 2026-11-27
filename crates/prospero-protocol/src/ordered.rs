@@ -100,7 +100,7 @@ mod tests {
                 "additionalProperties": false
             }),
         };
-        let schema = proposal::model_schema(&json!({ "type": "object" }), &[write], &[]);
+        let schema = proposal::model_schema(&json!({ "type": "object" }), &[write], &[], false);
         let sent = to_string(&schema);
         assert!(
             sent.contains(r#""properties":{"tool":{"#),

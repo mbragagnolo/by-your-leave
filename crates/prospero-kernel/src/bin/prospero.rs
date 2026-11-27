@@ -54,7 +54,7 @@ fn main() -> ExitCode {
         Some("run") => run(rest),
         Some(
             cmd @ ("submit" | "undo" | "status" | "escalations" | "answer" | "policy" | "pack"
-            | "kill" | "release" | "events" | "watch"),
+            | "kill" | "release" | "events" | "watch" | "result"),
         ) => client(cmd, rest),
         _ => Err(USAGE.into()),
     };
@@ -77,7 +77,8 @@ const USAGE: &str = "usage:
   prospero status --data DIR
   prospero escalations --data DIR [--raw]
   prospero answer --data DIR ID ANSWER [--note TEXT]
-  prospero policy --data DIR [set KEY VALUE] [--pack NAME]
+  prospero policy --data DIR [set KEY VALUE] [--pack NAME | --global]
+  prospero result --data DIR GOAL
   prospero pack --data DIR [load NAME | remove NAME]
   prospero kill --data DIR --reason TEXT
   prospero release --data DIR --reason TEXT
@@ -300,6 +301,13 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
             )?;
             println!("goal {}", r["goal"].as_str().unwrap_or("?"));
         }
+        "result" => {
+            let [goal, ..] = pos.as_slice() else {
+                return Err("usage: prospero result --data DIR GOAL".into());
+            };
+            let r = ask(&data, HumanRequest::GoalResult { goal: goal.clone() })?;
+            println!("{}", serde_json::to_string_pretty(&r).unwrap_or_default());
+        }
         "undo" => {
             let [action, ..] = pos.as_slice() else {
                 return Err("usage: prospero undo --data DIR ACTION".into());
@@ -324,8 +332,31 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     "goal {}  {}{detail}  [{}]\n  {}",
                     g.id, g.status, g.pack, g.description
                 );
+                if let Some(parent) = &g.parent {
+                    println!(
+                        "  for goal {parent} (root {})",
+                        g.root.as_deref().unwrap_or("?")
+                    );
+                }
             }
             println!();
+            for d in &v.days {
+                let whose = if d.scope == "kernel" {
+                    "every pack together".to_owned()
+                } else {
+                    format!("pack `{}`", d.scope)
+                };
+                println!(
+                    "today (UTC), {whose}: ${:.2} of ${:.2} spent, {} of {} model calls, {} of {} \
+                     actions",
+                    d.used_spend_micros as f64 / 1e6,
+                    d.spend_micros as f64 / 1e6,
+                    d.used_model_calls,
+                    d.model_calls,
+                    d.used_actions,
+                    d.actions
+                );
+            }
             for p in &v.packs {
                 println!(
                     "pack `{}`: actions of class {} and above wait for you",
@@ -392,6 +423,7 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                         key: key.clone(),
                         value,
                         pack: flag(args, "--pack"),
+                        global: has(args, "--global"),
                     },
                 )?;
                 if r["changed"] == true {
@@ -402,7 +434,8 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
             }
             _ => {
                 return Err(
-                    "usage: prospero policy --data DIR [set KEY VALUE] [--pack NAME]".into(),
+                    "usage: prospero policy --data DIR [set KEY VALUE] [--pack NAME | --global]"
+                        .into(),
                 );
             }
         },

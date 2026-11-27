@@ -34,14 +34,15 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use crate::clock::Clock;
-use crate::config::{Config, Pack, RoleConfig};
+use crate::config::{Config, ORCHESTRATOR, Pack, RoleConfig};
 use crate::container::ToolSandbox;
 use crate::gateway::{self, AgentGuard, Supervisor};
 use crate::human;
 use crate::log::{Actor, Event, EventId, EventLog, GoalId, LogError, LogReader, NewEvent, Scope};
 use crate::policy::{self, ActionFacts, Decision};
 use crate::protocol::human::{
-    EscalationView, GoalView, HumanRequest, HumanResponse, PackView, PolicyView, StatusView,
+    DayView, EscalationView, GoalView, HumanRequest, HumanResponse, PackView, PolicyView,
+    StatusView,
 };
 use crate::protocol::proposal::Proposal;
 use crate::protocol::tool::{ToolCall, ToolReply};
@@ -221,8 +222,9 @@ struct Live {
     /// Model calls answered so far: the index of the next.
     calls: usize,
     model_version: String,
-    /// Why a budget refused a model call, if one did.
-    refused: Option<String>,
+    /// Why a model call was refused, if one was, and whether by the
+    /// provider's usage limit rather than a budget.
+    refused: Option<(String, bool)>,
     /// A model call is out. If the agent ends meanwhile, its outcome waits
     /// here until the call is back and logged, so the log shows the call
     /// before what followed it.
@@ -235,6 +237,7 @@ const INVOCATION_TIMEOUT: &str = "invocation.timeout";
 const ACTION_TIMEOUT: &str = "action.timeout";
 const ESCALATION_DEADLINE: &str = "escalation.deadline";
 const UNDO_WINDOW: &str = "undo.window";
+const NEED_TIMEOUT: &str = "need.timeout";
 
 /// The answer to a failed task that sends an earlier one back (K-4):
 /// `rework <item>`.
@@ -286,6 +289,18 @@ enum Hook {
     UndoWindow,
     /// Ask the human what to do about a failed task (on `task.failed`).
     TaskFailed,
+    /// Wake the orchestrator on a need (on `task.blocked`, D-48).
+    Route,
+    /// Set a need's deadline (on `task.blocked`).
+    NeedDeadline,
+    /// Submit the goals the orchestrator routed (on `goals.routed`, D-46).
+    Submit,
+    /// A goal the orchestrator submitted is finished: once every goal of
+    /// its routing is, resume the need or finish the goal it was for (on
+    /// `goal.completed`, `goal.failed`, `work.produced`).
+    Settle,
+    /// Invoke the role whose need is settled (on `task.resumed`).
+    Resume,
 }
 
 pub struct Kernel {
@@ -405,6 +420,13 @@ impl Kernel {
             ("skill.loaded", Hook::Skill),
             ("action.executed", Hook::UndoWindow),
             ("task.failed", Hook::TaskFailed),
+            ("task.blocked", Hook::Route),
+            ("task.blocked", Hook::NeedDeadline),
+            ("goals.routed", Hook::Submit),
+            ("goal.completed", Hook::Settle),
+            ("goal.failed", Hook::Settle),
+            ("work.produced", Hook::Settle),
+            ("task.resumed", Hook::Resume),
         ] {
             hooks.push((t.into(), h));
         }
@@ -695,22 +717,32 @@ impl Kernel {
 
     /// The pack a goal-setter names, or the only one loaded.
     fn pack_named(&self, name: Option<&str>) -> Result<&Pack, String> {
+        let packs: Vec<&Pack> = self.config.user_packs().collect();
         match name {
-            Some(n) => self
-                .config
-                .packs
-                .get(n)
+            Some(n) => packs
+                .into_iter()
+                .find(|p| p.name == n)
                 .ok_or_else(|| format!("there is no pack `{n}` loaded")),
-            None if self.config.packs.len() == 1 => Ok(self.config.packs.values().next().unwrap()),
+            None if packs.len() == 1 => Ok(packs[0]),
             None => Err(format!(
                 "several packs are loaded ({}): name the pack",
-                self.config
-                    .packs
-                    .keys()
-                    .map(String::as_str)
+                packs
+                    .iter()
+                    .map(|p| p.name.as_str())
                     .collect::<Vec<_>>()
                     .join(", ")
             )),
+        }
+    }
+
+    /// Where a goal goes: the pack named; with none, the orchestrator if
+    /// there is one (D-46), else the one pack loaded.
+    fn goal_scope(&self, pack: Option<&str>) -> Result<Scope, String> {
+        match pack {
+            None if self.config.orchestrator().is_some() => {
+                Scope::pack(ORCHESTRATOR).map_err(|e| e.to_string())
+            }
+            _ => Ok(self.pack_named(pack)?.scope()),
         }
     }
 
@@ -764,7 +796,7 @@ impl Kernel {
         project: Option<&str>,
         simulate: bool,
     ) -> Result<GoalId, KernelError> {
-        let scope = self.pack_named(pack).map_err(KernelError::Config)?.scope();
+        let scope = self.goal_scope(pack).map_err(KernelError::Config)?;
         if let Some(p) = project
             && !valid_project_name(p)
         {
@@ -887,6 +919,23 @@ impl Kernel {
                 }
                 Hook::UndoWindow => self.open_undo_window(&event)?,
                 Hook::TaskFailed => self.ask_about_failed_task(&event)?,
+                Hook::Route => self.route_need(&event)?,
+                Hook::NeedDeadline => {
+                    let after = self.pack_of(&event).unwrap().deadlines.need_s;
+                    self.set_timer(&event, NEED_TIMEOUT, after)?
+                }
+                Hook::Submit => self.submit_routed(&event)?,
+                Hook::Settle => self.settle(&event)?,
+                Hook::Resume => {
+                    let need = event.payload["blocked"]
+                        .as_str()
+                        .and_then(|b| b.parse::<EventId>().ok())
+                        .and_then(|b| self.state.needs.get(&b))
+                        .map(|n| (n.role.clone(), n.goal));
+                    if let Some((role, Some(goal))) = need {
+                        self.invoke_again(&event, &role, goal)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -928,6 +977,9 @@ impl Kernel {
             }
             return Ok(());
         }
+        if t.purpose == NEED_TIMEOUT {
+            return self.need_timed_out(timer, &t);
+        }
         if t.purpose != ESCALATION_DEADLINE {
             return Ok(());
         }
@@ -968,7 +1020,7 @@ impl Kernel {
             .state
             .reviews
             .get(&subject)
-            .is_some_and(|r| r.failed_task.is_some());
+            .is_some_and(|r| r.failed_task.is_some() || r.hold.is_some());
         if action.is_some() {
             self.append(kernel_event(
                 &fired,
@@ -986,6 +1038,14 @@ impl Kernel {
     /// A line of work cannot go on: the task fails if the event is in one,
     /// and the human is asked what to do; otherwise the goal fails.
     fn fail(&mut self, cause: &Event, reason: String) -> Result<(), KernelError> {
+        // The orchestrator could not route a need: the need is not met, and
+        // the role that had it goes on (D-48).
+        if cause.scope.as_str() == ORCHESTRATOR
+            && let Some(need) = self.need_routed_by(cause)
+        {
+            let reason = format!("the orchestrator could not route it: {reason}");
+            return self.resume_need(need, cause, false, vec![], Some(reason));
+        }
         let in_task = cause.goal.is_some_and(|g| g.task_id.is_some());
         let event_type = if in_task {
             "task.failed"
@@ -1443,6 +1503,32 @@ impl Kernel {
             }
             Hook::Skill => s.consumed.contains(&event.id) || self.goal_final(event),
             Hook::TaskFailed => s.consumed.contains(&event.id) || self.goal_final(event),
+            Hook::Route => {
+                s.started.contains(&(event.id, ORCHESTRATOR.to_owned()))
+                    || s.needs.get(&event.id).is_none_or(|n| n.resumed.is_some())
+                    || self.goal_final(event)
+            }
+            Hook::NeedDeadline => s.timer_for(event.id, NEED_TIMEOUT).is_some(),
+            Hook::Submit => {
+                let n = event.payload["goals"].as_array().map_or(0, |a| a.len());
+                let r = s.routings.get(&event.id);
+                let settled = r.is_none_or(|r| match r.need {
+                    Some(need) => s.needs.get(&need).is_none_or(|n| n.resumed.is_some()),
+                    None => r.goal.is_some_and(|g| self.goal_finished(g.goal_id)),
+                });
+                settled || r.is_some_and(|r| n > 0 && r.goals.len() >= n)
+            }
+            Hook::Settle => {
+                let Some(goal) = event.goal.map(|g| g.goal_id) else {
+                    return true;
+                };
+                !self.goal_finished(goal)
+                    || s.routed_goal
+                        .get(&goal)
+                        .and_then(|r| s.routings.get(r))
+                        .is_none_or(|r| self.routing_settled(r))
+            }
+            Hook::Resume => s.consumed.contains(&event.id) || self.goal_final(event),
             Hook::UndoWindow => {
                 // An undo with no window can be asked for at any time.
                 let undoable = action()
@@ -1736,17 +1822,18 @@ impl Kernel {
             .map_or(self.config.max_invocations_per_goal, |p| {
                 p.max_invocations_per_goal
             });
-        let stop = if used >= max {
-            Some(format!(
-                "the goal used its {max} role invocations without finishing"
-            ))
-        } else {
-            policy::model_call_refused(spent, budgets)
-                .or_else(|| policy::action_refused(spent, budgets))
-                .map(|r| format!("stopped: {r}"))
-        };
-        if let Some(reason) = stop {
-            self.fail(event, reason)?;
+        if used >= max {
+            return self.fail(
+                event,
+                format!("the goal used its {max} role invocations without finishing"),
+            );
+        }
+        let budget = policy::model_call_refused(spent, budgets)
+            .or_else(|| policy::action_refused(spent, budgets))
+            .or_else(|| self.day_refusal(event.scope.as_str(), false))
+            .or_else(|| self.day_refusal(event.scope.as_str(), true));
+        if let Some(reason) = budget {
+            self.hold(event, role, reason, false)?;
         } else {
             self.append(kernel_event(
                 event,
@@ -1817,7 +1904,12 @@ impl Kernel {
             protocol: PROTOCOL_VERSION,
             role: RoleSpec {
                 name: role.name.clone(),
-                instructions: role.instructions.clone(),
+                instructions: if role.routes {
+                    self.routing_instructions(&role)
+                } else {
+                    role.instructions.clone()
+                },
+                needs: self.may_need(&role),
                 output_schema: role.work_schema(),
                 tools,
                 skills: role
@@ -1936,10 +2028,15 @@ impl Kernel {
             return Ok(());
         };
 
-        if let Some(reason) = refused {
-            // FR-MOD-5: the call was refused before it was made, and why is logged.
-            self.fail(&invoked, format!("model call refused: {reason}"))?;
-            return Ok(());
+        if let Some((reason, provider)) = refused {
+            // FR-MOD-5: the call was refused before it was made, and why is
+            // logged. The work waits for the human (B-84).
+            return self.hold(
+                &invoked,
+                &role.name,
+                format!("model call refused: {reason}"),
+                provider,
+            );
         }
         if self.supervisor.timed_out(id) {
             self.log_timeout(id, INVOCATION_TIMEOUT)?;
@@ -1961,6 +2058,13 @@ impl Kernel {
         let actor = self.role_actor(invoked.scope.as_str(), &role, &model_version, invoked.goal);
         match proposal {
             Ok(Proposal::Work(output)) => match validate(&role.work_schema(), &output) {
+                Ok(()) if role.routes => match self.route_errors(&output) {
+                    errors if errors.is_empty() => {
+                        self.append(role_event(&invoked, actor, "goals.routed", output))?;
+                        Ok(())
+                    }
+                    errors => self.reject(&invoked, &role.name, attempt, errors),
+                },
                 Ok(()) if role.checks.is_some() => self.record_verdict(&invoked, actor, &output),
                 Ok(()) if role.plans => match self.plan_errors(&invoked, &output) {
                     errors if errors.is_empty() => self.record_plan(&invoked, actor, &output),
@@ -1988,8 +2092,420 @@ impl Kernel {
                 Ok(())
             }
             Ok(Proposal::Skill(request)) => self.load_skill(&invoked, &role, attempt, &request),
+            Ok(Proposal::Need(text)) if self.may_need(&role) => {
+                self.append(role_event(
+                    &invoked,
+                    actor,
+                    "task.blocked",
+                    json!({ "need": text }),
+                ))?;
+                Ok(())
+            }
+            Ok(Proposal::Need(_)) => self.reject(
+                &invoked,
+                &role.name,
+                attempt,
+                vec!["this role may not propose a need: there is no orchestrator to route it, or                       the role routes or checks"
+                    .into()],
+            ),
             Err(reasons) => self.reject(&invoked, &role.name, attempt, reasons),
         }
+    }
+
+    /// A role may propose a need while an orchestrator is there to route it,
+    /// unless it is the orchestrator or a checker (D-48).
+    fn may_need(&self, role: &RoleConfig) -> bool {
+        self.config.orchestrator().is_some() && !role.routes && role.checks.is_none()
+    }
+
+    /// What the schema cannot say about a routing: each goal is for a pack
+    /// that is loaded, and names a plain project if any (D-46).
+    fn route_errors(&self, routing: &Value) -> Vec<String> {
+        let mut errors = Vec::new();
+        for g in routing["goals"].as_array().into_iter().flatten() {
+            let pack = g["pack"].as_str().unwrap_or_default();
+            if self.pack_named(Some(pack)).is_err() {
+                errors.push(format!(
+                    "there is no pack `{pack}`; route only to the packs listed"
+                ));
+            }
+            if let Some(p) = g["project"].as_str()
+                && !valid_project_name(p)
+            {
+                errors.push(format!("`{p}` is not a project name"));
+            }
+        }
+        errors
+    }
+
+    /// The need an orchestrator's event is routing, if it routes one.
+    fn need_routed_by(&self, event: &Event) -> Option<EventId> {
+        let s = &self.state;
+        let inv = if s.invocations.contains_key(&event.id) {
+            Some(event.id)
+        } else {
+            event.caused_by.filter(|c| s.invocations.contains_key(c))
+        }?;
+        let trigger = s.invocations[&inv].trigger;
+        s.needs.contains_key(&trigger).then_some(trigger)
+    }
+
+    /// Wake the orchestrator on a need (D-48): its invocation is in the
+    /// orchestrator's scope, toward the goal that has the need.
+    fn route_need(&mut self, blocked: &Event) -> Result<(), KernelError> {
+        if self.goal_final(blocked) {
+            return Ok(());
+        }
+        if self.config.orchestrator().is_none() {
+            return self.resume_need(
+                blocked.id,
+                blocked,
+                false,
+                vec![],
+                Some("there is no orchestrator to route it".into()),
+            );
+        }
+        let mut new = NewEvent::new(
+            "role.invoked",
+            Scope::pack(ORCHESTRATOR)?,
+            Actor::Kernel,
+            json!({ "role": ORCHESTRATOR, "attempt": 1 }),
+        )
+        .caused_by(blocked.id);
+        new.goal = blocked.goal;
+        self.append(new)?;
+        Ok(())
+    }
+
+    /// Submit the goals the orchestrator routed, each to its pack, with its
+    /// parent and depth (FR-UP-4, FR-UP-5). Nothing to submit, or a tree
+    /// already at its depth limit, settles at once.
+    fn submit_routed(&mut self, routed: &Event) -> Result<(), KernelError> {
+        let Some(r) = self.state.routings.get(&routed.id).cloned() else {
+            return Ok(());
+        };
+        let Some(ctx) = r.goal else { return Ok(()) };
+        let proposals = routed.payload["goals"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let parent = self.state.goals.get(&ctx.goal_id).cloned();
+        let depth = parent.as_ref().map_or(0, |g| g.depth) + 1;
+        let unsettled = |why: String| (why, r.need);
+        let stop = if proposals.is_empty() {
+            Some(unsettled(match r.need {
+                Some(_) => "no pack can meet this need".into(),
+                None => "no pack can take this goal".into(),
+            }))
+        } else if depth > self.config.max_goal_depth {
+            Some(unsettled(format!(
+                "the tree of goals is at its depth limit of {} (FR-UP-5)",
+                self.config.max_goal_depth
+            )))
+        } else {
+            None
+        };
+        if let Some((why, need)) = stop {
+            return match need {
+                Some(need) => self.resume_need(need, routed, false, vec![], Some(why)),
+                None => {
+                    let mut new = kernel_event(routed, "goal.failed", json!({ "reason": why }));
+                    new.goal = Some(crate::log::GoalContext {
+                        task_id: None,
+                        ..ctx
+                    });
+                    self.append(new)?;
+                    Ok(())
+                }
+            };
+        }
+        for g in proposals.iter().skip(r.goals.len()) {
+            let pack = g["pack"].as_str().unwrap_or_default();
+            let mut payload = json!({
+                "description": g["description"],
+                "parent": ctx.goal_id.to_string(),
+                "depth": depth,
+            });
+            let project = g["project"]
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| parent.as_ref().and_then(|p| p.project.clone()));
+            if let Some(p) = project {
+                payload["project"] = json!(p);
+            }
+            if parent.as_ref().is_some_and(|p| p.simulate) {
+                payload["simulate"] = json!(true);
+            }
+            self.append(
+                NewEvent::new(
+                    "goal.submitted",
+                    Scope::pack(pack)?,
+                    Actor::Orchestrator,
+                    payload,
+                )
+                .schema_version(3)
+                .in_goal(ctx.root_goal_id, GoalId::new())
+                .caused_by(routed.id),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Whether what a routing was for is settled: its need resumed, or the
+    /// goal it was for finished.
+    fn routing_settled(&self, r: &crate::state::Routing) -> bool {
+        match r.need {
+            Some(need) => self
+                .state
+                .needs
+                .get(&need)
+                .is_none_or(|n| n.resumed.is_some() || n.timed_out.is_some()),
+            None => r.goal.is_none_or(|g| self.goal_finished(g.goal_id)),
+        }
+    }
+
+    /// A goal the orchestrator submitted has finished. Once every goal of
+    /// its routing has, resume the need with their outcomes, or finish the
+    /// goal they were for: completed if each of them is (D-46, D-48).
+    fn settle(&mut self, finished: &Event) -> Result<(), KernelError> {
+        let Some(goal) = finished.goal.map(|g| g.goal_id) else {
+            return Ok(());
+        };
+        let Some(rid) = self.state.routed_goal.get(&goal).copied() else {
+            return Ok(());
+        };
+        let r = self.state.routings[&rid].clone();
+        let proposed = self
+            .log
+            .get(rid)?
+            .and_then(|e| e.payload["goals"].as_array().map(|a| a.len()))
+            .unwrap_or(0);
+        if r.goals.len() < proposed || !r.goals.iter().all(|g| self.goal_finished(*g)) {
+            return Ok(());
+        }
+        let mut outcomes = Vec::new();
+        let mut failed = Vec::new();
+        for g in &r.goals {
+            let state = &self.state.goals[g];
+            let (status, summary) = match self.goal_result(*g)? {
+                Some((GoalStatus::Failed { reason }, _)) => ("failed", reason),
+                Some((_, output)) => (
+                    "completed",
+                    output
+                        .and_then(|o| o["summary"].as_str().map(str::to_owned))
+                        .unwrap_or_default(),
+                ),
+                None => ("failed", String::new()),
+            };
+            if status == "failed" {
+                failed.push(format!("`{}`: {summary}", state.pack));
+            }
+            outcomes.push(json!({
+                "goal": g.to_string(),
+                "pack": state.pack,
+                "status": status,
+                "summary": summary,
+            }));
+        }
+        let met = failed.is_empty();
+        let reason = (!met).then(|| format!("a goal routed for it failed: {}", failed.join("; ")));
+        match r.need {
+            Some(need) => self.resume_need(need, finished, met, outcomes, reason),
+            None => {
+                let Some(ctx) = r.goal else { return Ok(()) };
+                if self.goal_finished(ctx.goal_id) {
+                    return Ok(());
+                }
+                let (event_type, payload) = if met {
+                    let summary = format!(
+                        "all {} goals are done: {}",
+                        outcomes.len(),
+                        outcomes
+                            .iter()
+                            .map(|o| format!(
+                                "`{}`: {}",
+                                o["pack"].as_str().unwrap_or_default(),
+                                o["summary"].as_str().unwrap_or_default()
+                            ))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    );
+                    ("goal.completed", json!({ "summary": summary }))
+                } else {
+                    ("goal.failed", json!({ "reason": reason.unwrap() }))
+                };
+                let mut new = NewEvent::new(
+                    event_type,
+                    Scope::pack(ORCHESTRATOR)?,
+                    Actor::Kernel,
+                    payload,
+                )
+                .caused_by(finished.id);
+                new.goal = Some(crate::log::GoalContext {
+                    task_id: None,
+                    ..ctx
+                });
+                self.append(new)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Resume the task blocked on `need` (FR-UP-3), once: met or not, with
+    /// the outcomes of the goals routed for it.
+    fn resume_need(
+        &mut self,
+        need: EventId,
+        cause: &Event,
+        met: bool,
+        outcomes: Vec<Value>,
+        reason: Option<String>,
+    ) -> Result<(), KernelError> {
+        let Some(n) = self.state.needs.get(&need).cloned() else {
+            return Ok(());
+        };
+        if n.resumed.is_some() || n.timed_out.is_some() {
+            return Ok(());
+        }
+        let Some(blocked) = self.log.get(need)? else {
+            return Ok(());
+        };
+        let mut payload = json!({ "blocked": need.to_string(), "met": met, "outcomes": outcomes });
+        if let Some(r) = reason {
+            payload["reason"] = json!(r);
+        }
+        let mut new = NewEvent::new(
+            "task.resumed",
+            blocked.scope.clone(),
+            Actor::Kernel,
+            payload,
+        )
+        .schema_version(2)
+        .caused_by(cause.id);
+        new.goal = n.goal;
+        self.append(new)?;
+        Ok(())
+    }
+
+    /// A need's deadline: unless it is settled, the task times out and
+    /// fails as any task does (FR-UP-3).
+    fn need_timed_out(
+        &mut self,
+        timer: EventId,
+        t: &crate::state::TimerState,
+    ) -> Result<(), KernelError> {
+        let Some(subject) = t.subject else {
+            return Ok(());
+        };
+        let open = self
+            .state
+            .needs
+            .get(&subject)
+            .is_some_and(|n| n.resumed.is_none() && n.timed_out.is_none());
+        if !open {
+            return Ok(());
+        }
+        let Some(set) = self.log.get(timer)? else {
+            return Ok(());
+        };
+        let fired = self.append(kernel_event(
+            &set,
+            "timer.fired",
+            json!({ "timer_id": t.timer_id }),
+        ))?;
+        let timed_out = self.append(kernel_event(
+            &fired,
+            "task.timed_out",
+            json!({ "timer_id": t.timer_id }),
+        ))?;
+        let after = self
+            .pack_of(&set)
+            .map_or(self.config.deadlines.need_s, |p| p.deadlines.need_s);
+        self.fail(
+            &timed_out,
+            format!("the need was not met within its deadline of {after} s (FR-UP-3)"),
+        )
+    }
+
+    /// Any budget that refuses more work toward `root` in `scope`: the root
+    /// goal's, then the daily ones.
+    fn budget_refusal(&self, scope: &str, root: GoalId) -> Option<String> {
+        let spent = self.state.used(root);
+        let budgets = self.state.budgets(scope);
+        policy::model_call_refused(spent, budgets)
+            .or_else(|| policy::action_refused(spent, budgets))
+            .or_else(|| self.day_refusal(scope, false))
+            .or_else(|| self.day_refusal(scope, true))
+    }
+
+    /// A budget stopped `role`'s work: it waits for the human, who may
+    /// raise the budget and answer `continue`, or `stop` the goal (B-84).
+    /// Nothing is lost meanwhile; with no answer by the escalation deadline
+    /// the goal stops (D-36).
+    /// `provider`: the model provider's usage limit stopped it, not a
+    /// budget; it can only be waited out.
+    fn hold(
+        &mut self,
+        cause: &Event,
+        role: &str,
+        reason: String,
+        provider: bool,
+    ) -> Result<(), KernelError> {
+        if self.goal_final(cause) {
+            return Ok(());
+        }
+        let pack = cause
+            .goal
+            .and_then(|g| self.state.goals.get(&g.goal_id))
+            .map(|g| g.pack.clone())
+            .unwrap_or_default();
+        let question = if provider {
+            format!(
+                "The model provider's usage limit stopped the work of `{role}`: {reason}. It \
+                 waits for you. Answer `continue` once the limit has reset, or `stop` to stop \
+                 the goal."
+            )
+        } else {
+            format!(
+                "A budget stopped the work of `{role}`: {reason}. It waits for you. Raise the \
+                 budget (`prospero policy set KEY VALUE --pack {pack}` for the pack's, or \
+                 `--global` for the daily ones every pack shares), then answer `continue`; or \
+                 answer `stop` to stop the goal."
+            )
+        };
+        self.append(
+            kernel_event(
+                cause,
+                "escalation.raised",
+                json!({
+                    "question": question,
+                    "options": ["continue", "stop"],
+                    "hold": { "role": role, "reason": reason },
+                }),
+            )
+            .schema_version(2),
+        )?;
+        Ok(())
+    }
+
+    /// Why a daily budget refuses the next model call or action in `scope`
+    /// (D-47): the pack's own, then the installation's.
+    fn day_refusal(&self, scope: &str, action: bool) -> Option<String> {
+        let day = crate::state::day_of(self.clock.now());
+        let kernel = Scope::Kernel.as_str();
+        let pack = self.state.day_budgets(scope).and_then(|b| {
+            policy::day_refused(
+                self.state.day_used(scope, day),
+                b,
+                action,
+                &format!("pack `{scope}`'s"),
+            )
+        });
+        pack.or_else(|| {
+            self.state.day_budgets(kernel).and_then(|b| {
+                policy::day_refused(self.state.day_used(kernel, day), b, action, "the global")
+            })
+        })
     }
 
     /// A role asks for a skill, or one file of it (D-41, FR-SKL-2). Only a
@@ -2090,11 +2606,24 @@ impl Kernel {
             .and_then(|g| self.state.goals.get(&g.goal_id))
             .map(|g| g.description.clone());
         let mut history = Vec::new();
-        let steps = inv
+        // The orchestrator routes on the request or the need, the
+        // descriptors and its own steps, never on a pack's work (D-46).
+        let own = |id: &EventId| {
+            let s = &self.state;
+            s.actions
+                .get(id)
+                .map(|a| &a.role)
+                .or_else(|| s.questions.get(id).map(|q| &q.role))
+                .is_some_and(|r| *r == role.name)
+        };
+        let steps: Vec<EventId> = inv
             .goal
             .and_then(|g| self.state.steps.get(&g.thread()))
             .cloned()
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| !role.routes || own(id))
+            .collect();
         for id in steps {
             if let Some(a) = self.state.actions.get(&id) {
                 let outcome = if let Some((_, hash)) = &a.observation {
@@ -2135,6 +2664,16 @@ impl Kernel {
                     passed: c.passed,
                     reasons: c.reasons.clone(),
                 });
+            } else if let Some(n) = self.state.needs.get(&id) {
+                let resumed = n.resumed.as_ref();
+                history.push(Step::Need {
+                    text: n.text.clone(),
+                    met: resumed.map(|r| r.1),
+                    outcomes: resumed
+                        .and_then(|r| r.2["outcomes"].as_array().cloned())
+                        .unwrap_or_default(),
+                    reason: resumed.and_then(|r| r.2["reason"].as_str().map(str::to_owned)),
+                });
             }
         }
         // A checker is given the work to check: its thread's latest.
@@ -2149,7 +2688,11 @@ impl Kernel {
             },
             None => None,
         };
-        let (task, plan, inputs) = self.plan_context(inv.goal)?;
+        let (task, plan, inputs) = if role.routes {
+            (None, None, vec![])
+        } else {
+            self.plan_context(inv.goal)?
+        };
         let mut skills = Vec::new();
         let loaded = inv
             .goal
@@ -2256,6 +2799,7 @@ impl Kernel {
             self.state.used(goal.root_goal_id),
             self.state.budgets(invoked.scope.as_str()),
         )
+        .or_else(|| self.day_refusal(invoked.scope.as_str(), false))
     }
 
     /// The agent asks for a model call (FR-MOD-3). If the log already holds
@@ -2300,7 +2844,7 @@ impl Kernel {
         }
         if let Some(reason) = self.call_refusal(&invoked) {
             if let Some(l) = self.live.get_mut(&id) {
-                l.refused = Some(reason);
+                l.refused = Some((reason, false));
             }
             return self.finish_invocation(id, Err(vec!["a budget refused the model call".into()]));
         }
@@ -2404,9 +2948,9 @@ impl Kernel {
         if let AdapterReply::Error { error } = &reply
             && error.kind == "usage_limit"
         {
-            live.refused = Some(format!(
-                "the model's usage limit was reached: {}",
-                error.message
+            live.refused = Some((
+                format!("the model's usage limit was reached: {}", error.message),
+                true,
             ));
         }
         match live.ended.take() {
@@ -2977,9 +3521,15 @@ impl Kernel {
                 .map(|t| argument_errors(&t.input_schema, &a.arguments))
                 .unwrap_or_default(),
             class: a.classified.as_ref().map_or(3, |c| c.1),
-            over_budget: a.goal.and_then(|g| {
-                policy::action_refused(self.state.used(g.root_goal_id), self.state.budgets(scope))
-            }),
+            over_budget: a
+                .goal
+                .and_then(|g| {
+                    policy::action_refused(
+                        self.state.used(g.root_goal_id),
+                        self.state.budgets(scope),
+                    )
+                })
+                .or_else(|| self.day_refusal(scope, true)),
             cumulative,
             rate,
         };
@@ -3115,6 +3665,27 @@ impl Kernel {
     }
 
     fn apply_answer(&mut self, answered: &Event) -> Result<(), KernelError> {
+        let hold = answered
+            .caused_by
+            .and_then(|c| self.state.reviews.get(&c))
+            .and_then(|r| r.hold.clone());
+        if let Some((role, _)) = hold {
+            let Some(goal) = answered.goal else {
+                return Ok(());
+            };
+            if answered.payload["answer"] == "continue" {
+                return self.invoke_again(answered, &role, goal);
+            }
+            // Stop the goal the work was toward, under its own pack.
+            let mut cause = answered.clone();
+            if let Some(g) = self.state.goals.get(&goal.goal_id) {
+                cause.scope = Scope::pack(&g.pack)?;
+            }
+            let why = answered.payload["note"]
+                .as_str()
+                .unwrap_or("the human stopped it when a budget ran out");
+            return self.stop_goal(&cause, why);
+        }
         let review = answered
             .caused_by
             .is_some_and(|c| self.state.reviews.contains_key(&c));
@@ -3299,9 +3870,40 @@ impl Kernel {
             HumanRequest::Packs => Ok(to_value(self.pack_views())),
             HumanRequest::LoadPack { name } => self.load_pack(&name),
             HumanRequest::RemovePack { name } => self.remove_pack(&name),
-            HumanRequest::SetPolicy { key, value, pack } => {
+            HumanRequest::GoalResult { goal } => {
+                let id: GoalId = goal.parse().map_err(|_| "not a goal id".to_owned())?;
+                let (status, output) = self
+                    .goal_result(id)
+                    .map_err(err)?
+                    .ok_or_else(|| format!("there is no goal {goal}"))?;
+                let view = self
+                    .goal_view(id)
+                    .ok_or_else(|| format!("there is no goal {goal}"))?;
+                let _ = status;
+                Ok(
+                    json!({ "goal": to_value(view), "finished": self.goal_finished(id), "output": output }),
+                )
+            }
+            HumanRequest::SetPolicy {
+                key,
+                value,
+                pack,
+                global,
+            } => {
                 policy::check_value(&key, &value)?;
-                let scope = self.pack_named(pack.as_deref())?.scope();
+                let scope = if global {
+                    if pack.is_some() {
+                        return Err("a global policy names no pack".into());
+                    }
+                    if !policy::global_key(&key) {
+                        return Err(format!(
+                            "only the daily budgets are global (D-47); `{key}` is set per pack"
+                        ));
+                    }
+                    Scope::Kernel
+                } else {
+                    self.pack_named(pack.as_deref())?.scope()
+                };
                 let old = self
                     .state
                     .policy_value(scope.as_str(), &key)
@@ -3507,6 +4109,22 @@ impl Kernel {
                     r.options.join(", ")
                 )));
             }
+            if r.hold.is_some()
+                && answer == "continue"
+                && let Some(g) = r.goal
+            {
+                let scope = self
+                    .log
+                    .get(id)?
+                    .map(|e| e.scope.as_str().to_owned())
+                    .unwrap_or_default();
+                if let Some(still) = self.budget_refusal(&scope, g.root_goal_id) {
+                    return Err(KernelError::Config(format!(
+                        "the budget still refuses: {still}. Raise it first, then answer \
+                         `continue`"
+                    )));
+                }
+            }
             if let (Some(item), Some(t)) = (answer.strip_prefix(REWORK), r.failed_task) {
                 let failed = self.state.tasks[&t].item.clone();
                 if let Some(open) = self.rework_blocked(r.goal, item, &failed) {
@@ -3616,8 +4234,7 @@ impl Kernel {
 
     fn pack_views(&self) -> Vec<PackView> {
         self.config
-            .packs
-            .values()
+            .user_packs()
             .map(|p| PackView {
                 name: p.name.clone(),
                 version: p.version.clone(),
@@ -3643,23 +4260,8 @@ impl Kernel {
         let goals = self
             .state
             .goals
-            .iter()
-            .map(|(id, g)| {
-                let (status, detail) = match &g.status {
-                    GoalStatus::Submitted => ("submitted", None),
-                    GoalStatus::Working => ("working", None),
-                    GoalStatus::Produced { work } => ("produced", Some(work.to_string())),
-                    GoalStatus::Completed { work } => ("completed", work.map(|w| w.to_string())),
-                    GoalStatus::Failed { reason } => ("failed", Some(reason.clone())),
-                };
-                GoalView {
-                    id: id.to_string(),
-                    pack: g.pack.clone(),
-                    description: g.description.clone(),
-                    status: status.into(),
-                    detail,
-                }
-            })
+            .keys()
+            .filter_map(|id| self.goal_view(*id))
             .collect();
         let escalations = self
             .state
@@ -3669,12 +4271,29 @@ impl Kernel {
             .collect::<Result<_, _>>()?;
         let packs: Vec<PolicyView> = self
             .config
-            .packs
-            .keys()
-            .map(|p| self.policy_view(p))
+            .user_packs()
+            .map(|p| self.policy_view(&p.name))
+            .collect();
+        let day = crate::state::day_of(self.clock.now());
+        let days = std::iter::once(Scope::Kernel.as_str().to_owned())
+            .chain(self.config.packs.keys().cloned())
+            .filter_map(|scope| {
+                let b = self.state.day_budgets(&scope)?;
+                let u = self.state.day_used(&scope, day);
+                Some(DayView {
+                    scope,
+                    spend_micros: b.spend_micros,
+                    model_calls: b.model_calls,
+                    actions: b.actions,
+                    used_spend_micros: u.spend_micros,
+                    used_model_calls: u.model_calls,
+                    used_actions: u.actions,
+                })
+            })
             .collect();
         Ok(StatusView {
             goals,
+            days,
             escalations,
             policy: packs
                 .first()
@@ -3683,6 +4302,55 @@ impl Kernel {
             packs,
             kill_switch: self.state.kill_switch.clone(),
         })
+    }
+
+    /// One goal as a goal-setter sees it, with its parent and root (FR-UP-4).
+    fn goal_view(&self, id: GoalId) -> Option<GoalView> {
+        let g = self.state.goals.get(&id)?;
+        let (status, detail) = match &g.status {
+            GoalStatus::Submitted => ("submitted", None),
+            GoalStatus::Working => ("working", None),
+            GoalStatus::Produced { work } => ("produced", Some(work.to_string())),
+            GoalStatus::Completed { work } => ("completed", work.map(|w| w.to_string())),
+            GoalStatus::Failed { reason } => ("failed", Some(reason.clone())),
+        };
+        let mut root = id;
+        while let Some(p) = self.state.goals.get(&root).and_then(|g| g.parent) {
+            root = p;
+        }
+        Some(GoalView {
+            id: id.to_string(),
+            pack: g.pack.clone(),
+            description: g.description.clone(),
+            status: status.into(),
+            detail,
+            parent: g.parent.map(|p| p.to_string()),
+            root: g.parent.map(|_| root.to_string()),
+        })
+    }
+
+    /// The orchestrator's instructions, with the capability descriptor of
+    /// every pack it may route to (FR-UP-2): its name and description, and
+    /// nothing else of it.
+    fn routing_instructions(&self, role: &RoleConfig) -> String {
+        let mut out = role.instructions.trim().to_owned();
+        out.push_str(
+            "\n\nYou route work to packs. Each pack takes goals of one kind, described below. \
+             Reply with work of the form {\"goals\": [{\"pack\": NAME, \"description\": \
+             ...}]}: one goal per pack that has a part to do, each described so that the pack \
+             can do its part alone. An empty list says that no pack can do it.\nPacks:\n",
+        );
+        for p in self.config.user_packs() {
+            out.push_str(&format!(
+                "- {}: {}\n",
+                p.name,
+                p.description
+                    .as_deref()
+                    .unwrap_or("(no description)")
+                    .trim()
+            ));
+        }
+        out
     }
 
     /// An escalation with what it rests on: the proposed action, its class
@@ -3710,7 +4378,9 @@ impl Kernel {
         if let Some(r) = self.state.reviews.get(&id) {
             return Ok(EscalationView {
                 id: id.to_string(),
-                kind: if r.failed_task.is_some() {
+                kind: if r.hold.is_some() {
+                    "budget".into()
+                } else if r.failed_task.is_some() {
                     "task_failed".into()
                 } else {
                     "review".into()

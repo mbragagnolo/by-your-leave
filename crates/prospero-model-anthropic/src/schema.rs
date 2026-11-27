@@ -246,7 +246,7 @@ mod tests {
             name: "style".into(),
             description: "d".into(),
         }];
-        let full = proposal::model_schema(&work, &workspace_tools(), &skills);
+        let full = proposal::model_schema(&work, &workspace_tools(), &skills, true);
         let sent = for_api(&full).unwrap();
         let mut found = Vec::new();
         refused(&sent, &mut found);

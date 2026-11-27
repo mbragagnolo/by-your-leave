@@ -1,7 +1,8 @@
 //! What a role may propose (D-3, `ARCHITECTURE.md` 6): a work product, an
-//! action with a tool, a question for the human (FR-ROLE-6), or a skill to
-//! load before going on (D-41). A proposal is one JSON object with exactly
-//! one of the keys `work`, `action`, `question`, `skill`.
+//! action with a tool, a question for the human (FR-ROLE-6), a skill to load
+//! before going on (D-41), or a need outside its grants (FR-PACK-4, D-48). A
+//! proposal is one JSON object with exactly one of the keys `work`,
+//! `action`, `question`, `skill`, `need`.
 //!
 //! Nothing a role proposes has any effect until the kernel has validated and
 //! logged it (invariant 3). An action in particular is only a request: the
@@ -26,12 +27,15 @@ pub enum Proposal {
     },
     /// `name`, or `name/path` for one file of the skill.
     Skill(String),
+    /// Something outside the role's grants, described with no provider: the
+    /// orchestrator routes it (D-48).
+    Need(String),
 }
 
 impl Proposal {
     pub fn parse(value: &Value) -> Result<Self, String> {
         const SHAPE: &str = "a proposal must be a JSON object with exactly one of `work`, \
-                             `action`, `question` or `skill`";
+                             `action`, `question`, `skill` or `need`";
         let Some(obj) = value.as_object() else {
             return Err(SHAPE.into());
         };
@@ -85,16 +89,28 @@ impl Proposal {
                 .filter(|s| !s.is_empty())
                 .map(|s| Proposal::Skill(s.to_owned()))
                 .ok_or_else(|| "a skill request must name the skill".into()),
+            "need" => inner["text"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(|t| Proposal::Need(t.to_owned()))
+                .ok_or_else(|| "a need needs a non-empty `text`".into()),
             _ => Err(SHAPE.into()),
         }
     }
 }
 
 /// The JSON Schema a model is asked to follow: one branch for work, one per
-/// granted tool, one for a question, and one for a skill if the role may load
-/// any. It guides the model; the kernel's own checks are `Proposal::parse`,
-/// the role's output schema, its grants and the action gateway.
-pub fn model_schema(work_schema: &Value, tools: &[ToolSpec], skills: &[SkillSpec]) -> Value {
+/// granted tool, one for a question, one for a skill if the role may load
+/// any, and one for a need if it may have one. It guides the model; the
+/// kernel's own checks are `Proposal::parse`, the role's output schema, its
+/// grants and the action gateway.
+pub fn model_schema(
+    work_schema: &Value,
+    tools: &[ToolSpec],
+    skills: &[SkillSpec],
+    needs: bool,
+) -> Value {
     let mut branches = vec![json!({
         "type": "object",
         "properties": { "work": work_schema },
@@ -143,6 +159,21 @@ pub fn model_schema(work_schema: &Value, tools: &[ToolSpec], skills: &[SkillSpec
             "additionalProperties": false
         }));
     }
+    if needs {
+        branches.push(json!({
+            "type": "object",
+            "properties": {
+                "need": {
+                    "type": "object",
+                    "properties": { "text": { "type": "string", "minLength": 1 } },
+                    "required": ["text"],
+                    "additionalProperties": false
+                }
+            },
+            "required": ["need"],
+            "additionalProperties": false
+        }));
+    }
     json!({ "anyOf": branches })
 }
 
@@ -161,6 +192,11 @@ mod tests {
             Ok(Proposal::Skill("style/reference/words.md".into()))
         );
         assert!(Proposal::parse(&json!({ "skill": " " })).is_err());
+        assert_eq!(
+            Proposal::parse(&json!({ "need": { "text": "a calendar slot" } })),
+            Ok(Proposal::Need("a calendar slot".into()))
+        );
+        assert!(Proposal::parse(&json!({ "need": { "text": "" } })).is_err());
         assert_eq!(
             Proposal::parse(&json!({ "question": { "text": "Which?", "options": ["a", "b"] } })),
             Ok(Proposal::Question {

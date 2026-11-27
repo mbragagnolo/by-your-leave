@@ -426,19 +426,32 @@ fn a_usage_limit_stops_the_goal_without_retrying() {
     let goal = k.submit_goal("anything").unwrap();
     k.run_until_idle().unwrap();
     let events = k.log().read_all().unwrap();
+    // Not retried: the work waits for the human until the limit resets
+    // (B-84), where before M7 the goal failed.
     assert_eq!(
         types(&events),
         [
             "goal.submitted",
             "role.invoked",
             "model.called",
-            "goal.failed"
+            "escalation.raised"
         ]
     );
-    let failed = events.last().unwrap();
-    let reason = failed.payload.to_string();
+    let held = events
+        .iter()
+        .rfind(|e| e.event_type == "escalation.raised")
+        .unwrap();
+    let reason = held.payload.to_string();
     assert!(reason.contains("usage limit"), "{reason}");
     assert!(reason.contains("session limit"), "{reason}");
+    assert!(reason.contains("once the limit has reset"), "{reason}");
+    let stopped = k.handle_human(HumanRequest::Answer {
+        escalation: held.id.to_string(),
+        answer: "stop".into(),
+        note: None,
+    });
+    assert!(matches!(stopped, HumanResponse::Ok { .. }), "{stopped:?}");
+    k.run_until_idle().unwrap();
     assert!(matches!(
         k.goal_result(goal).unwrap().unwrap().0,
         GoalStatus::Failed { .. }

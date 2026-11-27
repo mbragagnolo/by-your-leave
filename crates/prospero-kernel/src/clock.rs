@@ -84,6 +84,12 @@ impl Clock {
     }
 
     /// The time `delay_ms` from now, for a new timer.
+    /// The time now, in milliseconds since the Unix epoch: for what is
+    /// decided by the day, such as the daily budgets (D-47).
+    pub fn now(&self) -> i64 {
+        now_ms()
+    }
+
     pub fn after(&self, delay_ms: u64) -> i64 {
         now_ms().saturating_add(delay_ms as i64)
     }

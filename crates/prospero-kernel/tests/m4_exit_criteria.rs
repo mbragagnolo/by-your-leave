@@ -175,6 +175,7 @@ fn set_policy(k: &mut Kernel, key: &str, value: Value) {
         key: key.into(),
         value,
         pack: None,
+        global: false,
     }));
 }
 
@@ -384,23 +385,44 @@ fn a_budget_of_zero_refuses_the_next_model_call_and_logs_why() {
         ),
     );
 
-    // Spend budget zero: the first call is refused and the goal fails.
+    // Spend budget zero: the first call is refused, and the work waits for
+    // the human with the reason (B-84). No model is called.
     set_policy(&mut k, "budget.spend_micros", json!(0));
     let zero = k.submit_goal("goal-spend").unwrap();
     k.run_until_idle().unwrap();
     let ev = goal_events(&k, zero);
     assert_eq!(
         types(&ev),
-        ["goal.submitted", "role.invoked", "goal.failed"]
+        ["goal.submitted", "role.invoked", "escalation.raised"]
     );
-    let reason = ev.last().unwrap().payload["reason"].as_str().unwrap();
+    let held = ev
+        .iter()
+        .rfind(|e| e.event_type == "escalation.raised")
+        .unwrap();
+    let reason = held.payload["hold"]["reason"].as_str().unwrap();
     assert!(
         reason.contains("model call refused") && reason.contains("spend budget"),
         "{reason}"
     );
+    assert_eq!(held.payload["options"], json!(["continue", "stop"]));
     assert_eq!(k.metrics().snapshot().1, 0, "no model was called");
+    assert!(!status(&k, zero).is_final());
+    // `continue` is refused while the budget still refuses; `stop` ends it.
+    let still = k.handle_human(answer(held, "continue"));
+    assert!(
+        matches!(&still, HumanResponse::Error { message } if message.contains("still refuses")),
+        "{still:?}"
+    );
+    ok(k.handle_human(answer(held, "stop")));
+    k.run_until_idle().unwrap();
+    assert!(
+        matches!(status(&k, zero), GoalStatus::Failed { reason } if reason.contains("stopped")),
+        "{:?}",
+        status(&k, zero)
+    );
 
-    // A call budget of one: the doer's call is made, the checker's is refused.
+    // A call budget of one: the doer's call is made, the checker's is
+    // refused and waits; raised, the work continues and the goal completes.
     set_policy(&mut k, "budget.spend_micros", json!(1_000_000));
     set_policy(&mut k, "budget.model_calls", json!(1));
     let one = k.submit_goal("goal-calls").unwrap();
@@ -414,18 +436,29 @@ fn a_budget_of_zero_refuses_the_next_model_call_and_logs_why() {
             "model.called",
             "work.produced",
             "role.invoked",
-            "goal.failed"
+            "escalation.raised"
         ]
     );
+    let held = ev
+        .iter()
+        .rfind(|e| e.event_type == "escalation.raised")
+        .unwrap();
     assert!(
-        ev.last().unwrap().payload["reason"]
+        held.payload["hold"]["reason"]
             .as_str()
             .unwrap()
             .contains("1 model calls")
     );
-
-    // An action budget of zero: the action is refused, and the goal stops.
     set_policy(&mut k, "budget.model_calls", json!(40));
+    ok(k.handle_human(answer(held, "continue")));
+    k.run_until_idle().unwrap();
+    assert!(
+        matches!(status(&k, one), GoalStatus::Completed { .. }),
+        "{:?}",
+        status(&k, one)
+    );
+
+    // An action budget of zero: the action is refused, and the work waits.
     set_policy(&mut k, "budget.actions", json!(0));
     let acts = k.submit_goal("goal-act").unwrap();
     k.run_until_idle().unwrap();
@@ -441,9 +474,18 @@ fn a_budget_of_zero_refuses_the_next_model_call_and_logs_why() {
             .contains("0 actions")
     );
     assert!(!types(&ev).contains(&"action.executed"));
+    let held = ev
+        .iter()
+        .rfind(|e| e.event_type == "escalation.raised")
+        .unwrap();
     assert!(
-        matches!(status(&k, acts), GoalStatus::Failed { reason } if reason.contains("0 actions"))
+        held.payload["hold"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("0 actions")
     );
+    let view = k.escalation_view(held.id).unwrap();
+    assert_eq!(view.kind, "budget");
 
     // The budgets are policy, set by the human and logged.
     let changes = k
@@ -454,6 +496,15 @@ fn a_budget_of_zero_refuses_the_next_model_call_and_logs_why() {
         .filter(|e| e.event_type == "policy.changed")
         .count();
     assert_eq!(changes, 5);
+}
+
+/// The human's answer to an escalation.
+fn answer(escalation: &Event, answer: &str) -> HumanRequest {
+    HumanRequest::Answer {
+        escalation: escalation.id.to_string(),
+        answer: answer.into(),
+        note: None,
+    }
 }
 
 // ---------------------------------------------------------------------------

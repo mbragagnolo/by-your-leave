@@ -141,7 +141,9 @@ Domain event subtypes are not used yet: no pack has needed one. They are left fo
 
 ### 4.12 Upward interface  [FR-UP]
 
-Four operations, the same for every pack: submit a goal, read status, answer an escalation, fetch the result. The orchestrator sees each pack as one capability behind one contract. They are a subset of the human channel's operations (D-32), so the orchestrator can be served over the same channel.
+Four operations, the same for every pack: submit a goal, read status, answer an escalation, fetch the result (`submit_goal`, `status`, `answer`, `goal_result`). The orchestrator sees each pack as one capability behind one contract. They are a subset of the human channel's operations (D-32), served over the same channel.
+
+**The orchestrator is a role the kernel hosts (M7, D-46).** The installation configures it (`orchestrator`: a model or a handler, and instructions). It runs in the agent sandbox like any role, so it has no route to the log, the policy store, tools or credentials, and its model calls are logged. Its events are under the reserved scope `orchestrator`. It is woken by a goal submitted to no pack, and by a need. It sees the request or the need, each pack's capability descriptor (the pack's name and `description`) and its own earlier steps, never a pack's work. Its only work is a list of goals, each for one pack; the kernel checks that each pack is loaded, then submits the goals itself, with the orchestrator as actor.
 
 ### 4.13 Human console  [FR-HUM]
 
@@ -205,7 +207,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 
 | Group | Types |
 |---|---|
-| Goals | `goal.submitted`, `goal.completed`, `goal.failed`, `goal.cancelled` |
+| Goals | `goal.submitted`, `goal.completed`, `goal.failed`, `goal.cancelled`, `goals.routed` |
 | Planning | `plan.created`, `task.assigned`, `task.completed`, `task.failed`, `task.reopened`, `task.blocked`, `task.resumed`, `task.timed_out` |
 | Roles | `role.invoked`, `role.output_rejected`, `skill.loaded`, `model.called` |
 | Work | `work.produced`, `check.passed`, `check.failed` |
@@ -267,11 +269,12 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 
 ## 9. Orchestration across packs
 
-- The orchestrator splits a request into goals by area, using capability descriptors, and submits each to one pack. Independent goals run in parallel.
-- A pack that discovers a need outside its grants emits `task.blocked` with a description of the need and no addressee. The task waits.
-- The orchestrator, hooked on that event, turns the need into a new goal for a pack that can meet it. On completion it emits `task.resumed`.
-- Sub-goals carry their parent and root goal IDs. Depth and spend are bounded per root goal.
-- Two packs act on one world, so limits exist per pack and globally. Otherwise two packs each within their limits could together exceed what the human would accept.
+- The orchestrator splits a request into goals by area, using capability descriptors, and proposes each for one pack (`goals.routed`); the kernel submits them. Independent goals run in parallel. The request is completed when every goal routed for it is, and fails when one fails.
+- A role that needs something outside its grants proposes a need (`{"need": {"text": ...}}`). The kernel logs `task.blocked` with the text and no addressee, sets the need's deadline (`deadlines.need_s`), and the task waits.
+- The orchestrator, woken by that event, routes the need to goals for packs that can meet it. When every one of them is finished, the kernel logs `task.resumed` with whether the need was met and each goal's outcome, and the role is invoked again with them in its history. A need no pack can meet, or one past the depth limit, resumes at once as not met. A need with no outcome by its deadline logs `task.timed_out`, and the task fails (D-48).
+- Sub-goals carry their parent (`goal.submitted` version 3) and root goal IDs. Depth is bounded by `max_goal_depth` (default 3), and spend per root goal by the root-goal budgets, which every goal of the tree shares.
+- Two packs act on one world, so limits exist per pack and globally, per UTC day: `budget.day.spend_micros`, `budget.day.model_calls` and `budget.day.actions` (D-47). Otherwise two packs each within their limits could together exceed what the human would accept.
+- A budget that runs out does not fail the work: the kernel holds it as an escalation for the human, who may raise the budget and continue, or stop the goal (B-84). The orchestrator cannot overrule a budget; only the human changes policy.
 - When a goal is underspecified for the situation found, the gap goes back to the goal-setter as an escalation with options. Filling it is not the pack's decision.
 
 ## 10. Trust and process boundaries
@@ -315,6 +318,7 @@ Because roles are stateless and every input is logged, any past invocation can b
 - **Checkers share blind spots with doers** when both use the same model. Different models reduce this and do not remove it.
 - **Thresholds drift upward** during quiet periods. Policy changes are logged so that the drift can be seen.
 - **A clean record does not predict behaviour on new kinds of input.**
+- **A need carries a role's words to the orchestrator.** A role that read untrusted content can phrase a need from it, and the orchestrator turns needs into goals, which are authoritative. What bounds it: the goal runs under its pack's grants and policy, the depth limit, and the root goal's and the daily budgets.
 - **An agent process can see the user's screen.** Windows lets any AppContainer open the user's desktop, and from there see its windows and copy the screen. The private desktop keeps an agent's own windows off the screen and the job denies the clipboard, but this route stays open; the self-test reports it as a known limit (D-44). Tools that run code a role wrote run in the tool sandbox instead, which has no such route.
 
 ## 14. Glossary

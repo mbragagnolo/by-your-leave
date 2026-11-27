@@ -68,6 +68,7 @@ pub struct PackDeadlines {
     pub invocation_s: Option<u64>,
     pub action_s: Option<u64>,
     pub escalation_s: Option<u64>,
+    pub need_s: Option<u64>,
 }
 
 /// Find the pack `name` in `dirs`: its folder, its file and a hash of the

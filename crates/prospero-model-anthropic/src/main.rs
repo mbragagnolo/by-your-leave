@@ -418,7 +418,7 @@ mod tests {
             "properties": { "path": { "type": "string", "pattern": "^notes/[a-z0-9-]+[.]md$" } },
             "required": ["path"]
         });
-        prospero_protocol::proposal::model_schema(&work, &tools, &skills)
+        prospero_protocol::proposal::model_schema(&work, &tools, &skills, false)
     }
 
     /// B-74: in the bytes sent, every action names its tool before its

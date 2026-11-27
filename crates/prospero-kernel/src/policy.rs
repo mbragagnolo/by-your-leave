@@ -27,6 +27,27 @@ pub const CUMULATIVE: &str = "cumulative.";
 /// approved in one minute before the next one escalates.
 pub const RATE: &str = "rate.";
 
+/// D-47: budgets per UTC day, per pack and globally (FR-POL-3).
+pub const DAY_SPEND: &str = "budget.day.spend_micros";
+pub const DAY_CALLS: &str = "budget.day.model_calls";
+pub const DAY_ACTIONS: &str = "budget.day.actions";
+
+/// The global daily budgets until the human sets them (D-47). A pack has
+/// none until the human or the pack sets one.
+pub fn global_default(key: &str) -> Option<Value> {
+    Some(match key {
+        DAY_SPEND => json!(10_000_000u64),
+        DAY_CALLS => json!(400u64),
+        DAY_ACTIONS => json!(400u64),
+        _ => return None,
+    })
+}
+
+/// Keys that may be set for the whole installation, not for one pack.
+pub fn global_key(key: &str) -> bool {
+    matches!(key, DAY_SPEND | DAY_CALLS | DAY_ACTIONS)
+}
+
 /// The tool a `cumulative.` or `rate.` key is about.
 pub fn tool_of_key<'a>(key: &'a str, prefix: &str) -> Option<&'a str> {
     key.strip_prefix(prefix).filter(|t| !t.is_empty())
@@ -50,7 +71,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             Some(v) if v <= 3 => Ok(()),
             _ => Err("`threshold` must be a class from 0 to 3: actions of that class and above wait for the human".into()),
         },
-        BUDGET_SPEND | BUDGET_CALLS | BUDGET_ACTIONS => match value.as_u64() {
+        BUDGET_SPEND | BUDGET_CALLS | BUDGET_ACTIONS | DAY_SPEND | DAY_CALLS | DAY_ACTIONS => match value.as_u64() {
             Some(_) => Ok(()),
             None => Err(format!("`{key}` must be a whole number, 0 or more")),
         },
@@ -61,7 +82,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             }
         }
         other => Err(format!(
-            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND},              {BUDGET_CALLS}, {BUDGET_ACTIONS}, {CUMULATIVE}<tool> and {RATE}<tool>"
+            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {CUMULATIVE}<tool> and {RATE}<tool>"
         )),
     }
 }
@@ -83,7 +104,7 @@ pub fn check_tightens(key: &str, value: &Value) -> Result<(), String> {
 }
 
 /// What a root goal has used so far.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize)]
 pub struct Used {
     pub spend_micros: u64,
     pub model_calls: u64,
@@ -116,6 +137,17 @@ pub fn model_call_refused(used: Used, budgets: Budgets) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Why a daily budget refuses the next model call or action (D-47):
+/// `whose` names the pack, or the installation.
+pub fn day_refused(used: Used, budgets: Budgets, action: bool, whose: &str) -> Option<String> {
+    let refused = if action {
+        action_refused(used, budgets)
+    } else {
+        model_call_refused(used, budgets)
+    };
+    refused.map(|r| format!("{whose} daily budget: {r} today (UTC)"))
 }
 
 /// Why the next action may not run, if it may not.

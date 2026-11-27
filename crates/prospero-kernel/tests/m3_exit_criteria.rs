@@ -374,6 +374,7 @@ fn the_class_an_agent_claims_is_ignored_and_an_undeclared_tool_is_class_3() {
         key: "threshold".into(),
         value: json!(3),
         pack: None,
+        global: false,
     }));
     let goals: Vec<GoalId> = ["goal-claim", "goal-undeclared", "goal-unsure", "goal-maybe"]
         .iter()
@@ -712,6 +713,7 @@ fn an_agent_cannot_change_policy_and_a_human_change_is_logged() {
             key: key.into(),
             value,
             pack: None,
+            global: false,
         });
         assert!(matches!(r, HumanResponse::Error { .. }));
     }
