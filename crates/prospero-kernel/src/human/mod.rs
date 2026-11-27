@@ -18,7 +18,7 @@ mod pipe;
 #[cfg(windows)]
 pub use pipe::{
     Server, account_sid, clients_sddl, connect, connect_pipe, create_instance,
-    create_instance_with, current_user_sid, dacl_sddl, secure_dir,
+    create_instance_with, current_user_sid, dacl_sddl, data_dir_rule, secure_dir,
 };
 
 #[cfg(not(windows))]

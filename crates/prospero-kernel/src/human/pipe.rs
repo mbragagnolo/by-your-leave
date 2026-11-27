@@ -128,6 +128,44 @@ fn data_dir_sddl() -> Result<String, String> {
     ))
 }
 
+/// The access rule `secure_dir` gives a data folder, as Windows writes it
+/// back: well-known accounts by their alias (the built-in Administrator's
+/// SID, for one, is written `LA`), so it can be compared with a folder's.
+pub fn data_dir_rule() -> Result<String, String> {
+    let sddl = data_dir_sddl()?;
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &HSTRING::from(sddl.as_str()),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+        .map_err(|e| win("ConvertStringSecurityDescriptorToSecurityDescriptorW", e))?;
+        let out = sd_text(sd);
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        out
+    }
+}
+
+/// A security descriptor's access rule, in SDDL.
+unsafe fn sd_text(sd: PSECURITY_DESCRIPTOR) -> Result<String, String> {
+    unsafe {
+        let mut text = PWSTR::null();
+        let out = ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            DACL_SECURITY_INFORMATION,
+            &mut text,
+            None,
+        )
+        .map_err(|e| win("ConvertSecurityDescriptorToStringSecurityDescriptorW", e))
+        .and_then(|()| text.to_string().map_err(|e| e.to_string()));
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        out
+    }
+}
+
 /// The entries of an access rule in SDDL, in a stable order, without the
 /// rule's own flags.
 fn aces(sddl: &str) -> Vec<String> {
@@ -148,7 +186,7 @@ pub fn secure_dir(dir: &Path) -> Result<(), String> {
     let sddl = data_dir_sddl()?;
     if let Ok(now) = dacl_sddl(dir)
         && now.starts_with("D:P")
-        && aces(&now) == aces(&sddl)
+        && aces(&now) == aces(&data_dir_rule()?)
     {
         return Ok(());
     }
@@ -214,17 +252,7 @@ pub fn dacl_sddl(path: &Path) -> Result<String, String> {
                 windows::core::Error::from_hresult(r.to_hresult()).message()
             ));
         }
-        let mut text = PWSTR::null();
-        let out = ConvertSecurityDescriptorToStringSecurityDescriptorW(
-            sd,
-            SDDL_REVISION_1,
-            DACL_SECURITY_INFORMATION,
-            &mut text,
-            None,
-        )
-        .map_err(|e| win("ConvertSecurityDescriptorToStringSecurityDescriptorW", e))
-        .and_then(|()| text.to_string().map_err(|e| e.to_string()));
-        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        let out = sd_text(sd);
         let _ = LocalFree(Some(HLOCAL(sd.0)));
         out
     }

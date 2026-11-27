@@ -909,24 +909,35 @@ fn the_data_folder_is_open_to_its_owner_alone() {
     assert!(st.status.success());
     assert!(human::dacl_sddl(&data).unwrap().contains(";;;BU)"));
     let k = open(dir.path(), &cfg);
-    let me = human::current_user_sid().unwrap();
+    // The accounts the rule names, as Windows writes them: the user (by an
+    // alias when it is a well-known account, as the built-in Administrator
+    // is on a CI runner), SYSTEM and the Administrators.
+    let sids_of = |sddl: &str| -> Vec<String> {
+        sddl.split('(')
+            .skip(1)
+            .map(|a| {
+                a.trim_end_matches(')')
+                    .rsplit(';')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    };
+    let rule = human::data_dir_rule().unwrap();
+    let allowed = sids_of(&rule);
+    assert_eq!(allowed.len(), 3, "{rule}");
     for path in [data.clone(), data.join("log.db")] {
         let sddl = human::dacl_sddl(&path).unwrap();
-        let aces: Vec<&str> = sddl
-            .trim_start_matches("D:")
-            .trim_start_matches(['P', 'A', 'I'])
-            .split(')')
-            .filter(|a| !a.is_empty())
-            .collect();
-        let sids: Vec<&str> = aces.iter().map(|a| a.rsplit(';').next().unwrap()).collect();
+        let sids = sids_of(&sddl);
         for sid in &sids {
             assert!(
-                [me.as_str(), "SY", "BA"].contains(sid),
+                allowed.contains(sid),
                 "{} is open to {sid}: {sddl}",
                 path.display()
             );
         }
-        assert!(sids.contains(&me.as_str()), "{sddl}");
+        assert!(sids.contains(&allowed[0]), "{sddl}");
     }
     assert!(human::dacl_sddl(&data).unwrap().starts_with("D:P"));
     drop(k);
