@@ -185,6 +185,13 @@ pub enum Command {
         request: HumanRequest,
         reply: Sender<HumanResponse>,
     },
+    /// From the client channel (D-56): a model client's request, by the
+    /// client's name.
+    Client {
+        client: String,
+        request: HumanRequest,
+        reply: Sender<HumanResponse>,
+    },
     /// A timer has come due, from the clock (FR-DSP-3).
     TimerDue { timer: EventId },
     /// Return from `serve`.
@@ -307,6 +314,8 @@ pub struct Kernel {
     // Declared first, so it is dropped first: stop taking requests before
     // anything else goes.
     _channel: Option<human::Server>,
+    /// The client channel (D-56), when the installation names clients.
+    _clients: Option<human::Server>,
     /// Services the adapters need (D-37). Stopped when the kernel stops.
     services: Services,
     log: EventLog,
@@ -461,9 +470,35 @@ impl Kernel {
             ),
         )
         .map_err(KernelError::Channel)?;
+        let clients = if config.clients.is_empty() {
+            None
+        } else {
+            let mut by_sid = BTreeMap::new();
+            for c in &config.clients {
+                let sid = human::account_sid(&c.account)
+                    .map_err(|e| KernelError::Config(format!("client `{}`: {e}", c.name)))?;
+                if by_sid.insert(sid, c.name.clone()).is_some() {
+                    return Err(KernelError::Config(format!(
+                        "client `{}` shares its account with another client; each client \
+                         needs an account of its own",
+                        c.name
+                    )));
+                }
+            }
+            let sids: Vec<String> = by_sid.keys().cloned().collect();
+            Some(
+                human::Server::start_for_clients(
+                    &human::client_pipe_name(data_dir).map_err(KernelError::Channel)?,
+                    &sids,
+                    client_handler(commands_tx.clone(), supervisor.clone(), by_sid),
+                )
+                .map_err(KernelError::Channel)?,
+            )
+        };
 
         let mut kernel = Kernel {
             _channel: Some(channel),
+            _clients: clients,
             services,
             log,
             config,
@@ -796,6 +831,18 @@ impl Kernel {
         project: Option<&str>,
         simulate: bool,
     ) -> Result<GoalId, KernelError> {
+        self.submit_as(Actor::Human, pack, description, project, simulate)
+    }
+
+    /// Append a goal from `actor`: the human, or a model client (D-56).
+    fn submit_as(
+        &mut self,
+        actor: Actor,
+        pack: Option<&str>,
+        description: &str,
+        project: Option<&str>,
+        simulate: bool,
+    ) -> Result<GoalId, KernelError> {
         let scope = self.goal_scope(pack).map_err(KernelError::Config)?;
         if let Some(p) = project
             && !valid_project_name(p)
@@ -813,7 +860,7 @@ impl Kernel {
             payload["simulate"] = json!(true);
         }
         self.append(
-            NewEvent::new("goal.submitted", scope, Actor::Human, payload)
+            NewEvent::new("goal.submitted", scope, actor, payload)
                 .schema_version(2)
                 .in_goal(goal, goal),
         )?;
@@ -841,13 +888,24 @@ impl Kernel {
         // from the kernel's own worker threads are part of work in hand.
         if matches!(
             command,
-            Command::Human { .. } | Command::TimerDue { .. } | Command::Shutdown
+            Command::Human { .. }
+                | Command::Client { .. }
+                | Command::TimerDue { .. }
+                | Command::Shutdown
         ) {
             self.metrics.wakeups.fetch_add(1, Ordering::SeqCst);
         }
         match command {
             Command::Human { request, reply } => {
                 let response = self.handle_human(request);
+                let _ = reply.send(response);
+            }
+            Command::Client {
+                client,
+                request,
+                reply,
+            } => {
+                let response = self.handle_client(&client, request);
                 let _ = reply.send(response);
             }
             Command::TimerDue { timer } => self.timer_due(timer)?,
@@ -2431,13 +2489,14 @@ impl Kernel {
         let spent = self.state.used(root);
         let budgets = self.state.budgets(scope);
         let calls = || {
-            policy::model_call_refused(spent, budgets).or_else(|| self.day_refusal(scope, false))
+            policy::model_call_refused(spent, budgets)
+                .or_else(|| self.day_refusal(scope, Some(root), false))
         };
         calls_model
             .then(calls)
             .flatten()
             .or_else(|| policy::action_refused(spent, budgets))
-            .or_else(|| self.day_refusal(scope, true))
+            .or_else(|| self.day_refusal(scope, Some(root), true))
     }
 
     /// Whether `role`, in `event`'s pack, calls a model: every role but a
@@ -2498,10 +2557,22 @@ impl Kernel {
     }
 
     /// Why a daily budget refuses the next model call or action in `scope`
-    /// (D-47): the pack's own, then the installation's.
-    fn day_refusal(&self, scope: &str, action: bool) -> Option<String> {
+    /// (D-47): the pack's own, then that of the client whose goal `root`
+    /// is (D-56), then the installation's.
+    fn day_refusal(&self, scope: &str, root: Option<GoalId>, action: bool) -> Option<String> {
         let day = crate::state::day_of(self.clock.now());
         let kernel = Scope::Kernel.as_str();
+        let client = || {
+            root.and_then(|r| self.client_day_budgets(r))
+                .and_then(|(name, b)| {
+                    policy::day_refused(
+                        self.state.day_used(&client_scope(&name), day),
+                        b,
+                        action,
+                        &format!("client `{name}`'s"),
+                    )
+                })
+        };
         let pack = self.state.day_budgets(scope).and_then(|b| {
             policy::day_refused(
                 self.state.day_used(scope, day),
@@ -2510,7 +2581,7 @@ impl Kernel {
                 &format!("pack `{scope}`'s"),
             )
         });
-        pack.or_else(|| {
+        pack.or_else(client).or_else(|| {
             self.state.day_budgets(kernel).and_then(|b| {
                 policy::day_refused(self.state.day_used(kernel, day), b, action, "the global")
             })
@@ -2657,10 +2728,18 @@ impl Kernel {
                     outcome,
                 });
             } else if let Some(q) = self.state.questions.get(&id) {
+                let answered_by_client = match &q.answered {
+                    Some((answered, _)) => match self.log.get(*answered)?.map(|e| e.actor) {
+                        Some(Actor::Client { name }) => Some(name),
+                        _ => None,
+                    },
+                    None => None,
+                };
                 history.push(Step::Question {
                     text: q.text.clone(),
                     options: q.options.clone(),
                     answer: q.answered.as_ref().map(|(_, a)| a.clone()),
+                    answered_by_client,
                 });
             } else if let Some((author, hash)) = self.state.works.get(&id) {
                 history.push(Step::Work {
@@ -2808,7 +2887,7 @@ impl Kernel {
             self.state.used(goal.root_goal_id),
             self.state.budgets(invoked.scope.as_str()),
         )
-        .or_else(|| self.day_refusal(invoked.scope.as_str(), false))
+        .or_else(|| self.day_refusal(invoked.scope.as_str(), Some(goal.root_goal_id), false))
     }
 
     /// The agent asks for a model call (FR-MOD-3). If the log already holds
@@ -3538,7 +3617,7 @@ impl Kernel {
                         self.state.budgets(scope),
                     )
                 })
-                .or_else(|| self.day_refusal(scope, true)),
+                .or_else(|| self.day_refusal(scope, a.goal.map(|g| g.root_goal_id), true)),
             cumulative,
             rate,
         };
@@ -3835,6 +3914,264 @@ impl Kernel {
         }
     }
 
+    /// One request from a model client on the client channel (D-56). It
+    /// may submit, read, answer a role's question, engage the kill switch
+    /// and cancel a goal it submitted; every other request is refused, and
+    /// the refusal logged (D-57). Its events have it as actor, never the
+    /// human (FR-AUTH-10).
+    pub fn handle_client(&mut self, client: &str, request: HumanRequest) -> HumanResponse {
+        match self.client_op(client, request) {
+            Ok(result) => HumanResponse::Ok { result },
+            Err(message) => HumanResponse::Error { message },
+        }
+    }
+
+    fn client_op(&mut self, client: &str, request: HumanRequest) -> Result<Value, String> {
+        let err = |e: KernelError| e.to_string();
+        let actor = Actor::Client {
+            name: client.to_owned(),
+        };
+        let operation = operation_name(&request);
+        match request {
+            HumanRequest::Status
+            | HumanRequest::Escalations
+            | HumanRequest::GoalResult { .. }
+            | HumanRequest::GoalEvents { .. }
+            | HumanRequest::Packs => self.human_op(request),
+            HumanRequest::SubmitGoal {
+                description,
+                project,
+                simulate,
+                pack,
+            } => {
+                if description.trim().is_empty() {
+                    return Err("a goal needs a description".into());
+                }
+                if project.as_ref().is_some_and(|p| p.trim().is_empty()) {
+                    return Err("a project needs a name".into());
+                }
+                if let Some(why) = self.client_limit(client) {
+                    return self.refuse(client, operation, why, None);
+                }
+                let goal = self
+                    .submit_as(
+                        actor,
+                        pack.as_deref(),
+                        &description,
+                        project.as_deref(),
+                        simulate,
+                    )
+                    .map_err(err)?;
+                Ok(json!({ "goal": goal.to_string() }))
+            }
+            HumanRequest::Answer {
+                escalation,
+                answer,
+                note,
+            } => {
+                // Only a role's question: an answer to one is data for the
+                // role, and authorises nothing (FR-MCP-8). Every other kind
+                // decides something, and is the human's.
+                let question = escalation
+                    .parse::<EventId>()
+                    .ok()
+                    .filter(|id| self.state.questions.contains_key(id));
+                if question.is_none() {
+                    let kind = escalation
+                        .parse::<EventId>()
+                        .ok()
+                        .and_then(|id| self.escalation_view(id).ok())
+                        .map(|v| v.kind);
+                    let why = match kind {
+                        Some(kind) => format!(
+                            "a model client may answer only a role's question (D-57); this \
+                             escalation is of kind `{kind}`, which only the human answers"
+                        ),
+                        None => "no question with that id is waiting".to_owned(),
+                    };
+                    return self.refuse(client, operation, why, Some(escalation));
+                }
+                self.answer_as(actor, &escalation, &answer, note)
+                    .map_err(err)
+            }
+            HumanRequest::EngageKillSwitch { reason } => {
+                if reason.trim().is_empty() {
+                    return Err("give a reason".into());
+                }
+                self.supervisor.engage_by(&reason, Some(client));
+                self.log_kill_switch().map_err(err)?;
+                Ok(json!({ "engaged": true }))
+            }
+            HumanRequest::CancelGoal { goal, reason } => {
+                let own = goal
+                    .parse::<GoalId>()
+                    .ok()
+                    .and_then(|g| self.state.goals.get(&g))
+                    .is_some_and(|g| g.client.as_deref() == Some(client));
+                if !own {
+                    return self.refuse(
+                        client,
+                        operation,
+                        "a model client may cancel only a goal it submitted (FR-MCP-9)".into(),
+                        Some(goal),
+                    );
+                }
+                self.cancel_goal(actor, &goal, &reason).map_err(err)
+            }
+            _ => self.refuse(
+                client,
+                operation,
+                format!(
+                    "`{operation}` is not open to a model client: it is for the human, on the \
+                     authority channel (D-57)"
+                ),
+                None,
+            ),
+        }
+    }
+
+    /// Log a refused client request (`client.refused`) and answer it.
+    fn refuse(
+        &mut self,
+        client: &str,
+        operation: &str,
+        reason: String,
+        subject: Option<String>,
+    ) -> Result<Value, String> {
+        let mut payload = json!({ "operation": operation, "reason": reason });
+        if let Some(s) = subject.filter(|s| !s.is_empty()) {
+            payload["subject"] = json!(s);
+        }
+        self.append(NewEvent::new(
+            "client.refused",
+            Scope::Kernel,
+            Actor::Client {
+                name: client.to_owned(),
+            },
+            payload,
+        ))
+        .map_err(|e| e.to_string())?;
+        Err(reason)
+    }
+
+    /// Why a client may not submit another goal now: its goals in the last
+    /// hour, or a daily budget of its own already used up (D-56).
+    fn client_limit(&self, client: &str) -> Option<String> {
+        let c = self.config.clients.iter().find(|c| c.name == client)?;
+        let now = self.clock.now();
+        let hour = self
+            .state
+            .client_goals
+            .get(client)
+            .map_or(0, |t| t.iter().filter(|&&t| t > now - 3_600_000).count())
+            as u64;
+        if hour >= c.goals_per_hour {
+            return Some(format!(
+                "client `{client}` has submitted {hour} goals in the last hour, its limit"
+            ));
+        }
+        let day = crate::state::day_of(now);
+        let used = self.state.day_used(&client_scope(client), day);
+        let full = |limit: Option<u64>, used: u64| limit.is_some_and(|l| used >= l);
+        if full(c.day.spend_micros, used.spend_micros)
+            || full(c.day.model_calls, used.model_calls)
+            || full(c.day.actions, used.actions)
+        {
+            return Some(format!(
+                "client `{client}`'s daily budget is used up (UTC day)"
+            ));
+        }
+        None
+    }
+
+    /// The daily budgets of the client whose goal `root` is, if it has
+    /// any (D-56).
+    fn client_day_budgets(&self, root: GoalId) -> Option<(String, crate::policy::Budgets)> {
+        let client = self.state.root_client(root)?;
+        let c = self.config.clients.iter().find(|c| c.name == client)?;
+        let d = &c.day;
+        if d.spend_micros.is_none() && d.model_calls.is_none() && d.actions.is_none() {
+            return None;
+        }
+        Some((
+            client.to_owned(),
+            crate::policy::Budgets {
+                spend_micros: d.spend_micros.unwrap_or(u64::MAX),
+                model_calls: d.model_calls.unwrap_or(u64::MAX),
+                actions: d.actions.unwrap_or(u64::MAX),
+            },
+        ))
+    }
+
+    /// Withdraw a goal and every unfinished goal beneath it: each gets
+    /// `goal.cancelled` from `actor` and is then stopped as any goal is.
+    fn cancel_goal(
+        &mut self,
+        actor: Actor,
+        goal: &str,
+        reason: &str,
+    ) -> Result<Value, KernelError> {
+        let bad = |m: &str| KernelError::Config(m.to_owned());
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(bad("give a reason"));
+        }
+        let id: GoalId = goal.parse().map_err(|_| bad("not a goal id"))?;
+        if !self.state.goals.contains_key(&id) {
+            return Err(bad("there is no such goal"));
+        }
+        if self.goal_finished(id) {
+            return Err(bad("that goal is already finished"));
+        }
+        // The goal first, then the goals beneath it, so nothing it was
+        // waiting for resumes it.
+        let mut tree = vec![id];
+        let mut i = 0;
+        while i < tree.len() {
+            let parent = tree[i];
+            let mut children: Vec<GoalId> = self
+                .state
+                .goals
+                .iter()
+                .filter(|(_, g)| g.parent == Some(parent))
+                .map(|(c, _)| *c)
+                .collect();
+            children.sort();
+            tree.extend(children);
+            i += 1;
+        }
+        let who = match &actor {
+            Actor::Client { name } => format!("client `{name}`"),
+            _ => "the human".to_owned(),
+        };
+        let root = self
+            .log
+            .read_all()?
+            .iter()
+            .find(|e| e.event_type == "goal.submitted" && e.goal.is_some_and(|g| g.goal_id == id))
+            .and_then(|e| e.goal)
+            .map_or(id, |g| g.root_goal_id);
+        let mut cancelled = Vec::new();
+        for g in tree {
+            if self.goal_finished(g) {
+                continue;
+            }
+            let scope = Scope::pack(self.state.goals[&g].pack.clone())?;
+            let event = self.append(
+                NewEvent::new(
+                    "goal.cancelled",
+                    scope,
+                    actor.clone(),
+                    json!({ "reason": reason }),
+                )
+                .in_goal(root, g),
+            )?;
+            self.stop_goal(&event, &format!("cancelled by {who}: {reason}"))?;
+            cancelled.push(g.to_string());
+        }
+        Ok(json!({ "cancelled": cancelled }))
+    }
+
     fn human_op(&mut self, request: HumanRequest) -> Result<Value, String> {
         let err = |e: KernelError| e.to_string();
         match request {
@@ -3871,7 +4208,9 @@ impl Kernel {
                 escalation,
                 answer,
                 note,
-            } => self.answer(&escalation, &answer, note).map_err(err),
+            } => self
+                .answer_as(Actor::Human, &escalation, &answer, note)
+                .map_err(err),
             HumanRequest::Policy => {
                 let pack = self.pack_named(None)?.name.clone();
                 Ok(to_value(self.policy_view(&pack)))
@@ -3969,6 +4308,9 @@ impl Kernel {
                         .collect(),
                 ))
             }
+            HumanRequest::CancelGoal { goal, reason } => {
+                self.cancel_goal(Actor::Human, &goal, &reason).map_err(err)
+            }
             HumanRequest::Subscribe { .. } => {
                 Err("subscribe through the channel, not as a single request".into())
             }
@@ -4065,8 +4407,14 @@ impl Kernel {
     }
 
     /// Log the kill switch as engaged, once, with the reason it was engaged for.
+    /// Logged as from whoever engaged it first: the human, or a model
+    /// client (D-57).
     fn log_kill_switch(&mut self) -> Result<(), KernelError> {
         if self.state.kill_switch.is_none() {
+            let actor = match self.supervisor.engaged_by_client() {
+                Some(name) => Actor::Client { name },
+                None => Actor::Human,
+            };
             let reason = self
                 .supervisor
                 .reason()
@@ -4074,15 +4422,16 @@ impl Kernel {
             self.append(NewEvent::new(
                 "killswitch.engaged",
                 Scope::Kernel,
-                Actor::Human,
+                actor,
                 json!({ "reason": reason }),
             ))?;
         }
         Ok(())
     }
 
-    fn answer(
+    fn answer_as(
         &mut self,
+        actor: Actor,
         escalation: &str,
         answer: &str,
         note: Option<String>,
@@ -4160,8 +4509,7 @@ impl Kernel {
             .get(id)?
             .map(|e| e.scope)
             .ok_or_else(|| bad("no escalation with that id is waiting"))?;
-        let mut new =
-            NewEvent::new("escalation.answered", scope, Actor::Human, payload).caused_by(id);
+        let mut new = NewEvent::new("escalation.answered", scope, actor, payload).caused_by(id);
         new.goal = goal;
         let e = self.append(new)?;
         Ok(json!({ "answered": e.id.to_string() }))
@@ -4291,6 +4639,18 @@ impl Kernel {
                     used_actions: u.actions,
                 })
             })
+            .chain(self.config.clients.iter().map(|c| {
+                let u = self.state.day_used(&client_scope(&c.name), day);
+                DayView {
+                    scope: client_scope(&c.name),
+                    spend_micros: c.day.spend_micros,
+                    model_calls: c.day.model_calls,
+                    actions: c.day.actions,
+                    used_spend_micros: u.spend_micros,
+                    used_model_calls: u.model_calls,
+                    used_actions: u.actions,
+                }
+            }))
             .collect();
         Ok(StatusView {
             goals,
@@ -4597,6 +4957,76 @@ fn channel_handler(
             }
         },
     )
+}
+
+/// Requests from the client channel (D-56): the caller's account names the
+/// client; one no client has is refused before the dispatcher hears of it.
+/// The kill switch is engaged at once, as from the human channel.
+fn client_handler(
+    commands: Sender<Command>,
+    kill: Arc<Supervisor>,
+    by_sid: BTreeMap<String, String>,
+) -> Arc<human::ClientHandler> {
+    let commands = std::sync::Mutex::new(commands);
+    Arc::new(
+        move |sid: &str, request: HumanRequest, send: &mut dyn FnMut(&HumanResponse) -> bool| {
+            let Some(client) = by_sid.get(sid).cloned() else {
+                send(&HumanResponse::Error {
+                    message: "this account is not one of the installation's clients".into(),
+                });
+                return;
+            };
+            if let HumanRequest::EngageKillSwitch { reason } = &request
+                && !reason.trim().is_empty()
+            {
+                kill.engage_by(reason, Some(&client));
+            }
+            let tx = commands.lock().unwrap().clone();
+            let (reply, response) = std::sync::mpsc::channel();
+            let r = if tx
+                .send(Command::Client {
+                    client,
+                    request,
+                    reply,
+                })
+                .is_ok()
+            {
+                response.recv().ok()
+            } else {
+                None
+            };
+            send(&r.unwrap_or_else(|| HumanResponse::Error {
+                message: "the kernel has stopped".into(),
+            }));
+        },
+    )
+}
+
+/// A request's operation, as the protocol names it (`op`).
+fn operation_name(request: &HumanRequest) -> &'static str {
+    match request {
+        HumanRequest::SubmitGoal { .. } => "submit_goal",
+        HumanRequest::Undo { .. } => "undo",
+        HumanRequest::Status => "status",
+        HumanRequest::Escalations => "escalations",
+        HumanRequest::Answer { .. } => "answer",
+        HumanRequest::Policy => "policy",
+        HumanRequest::SetPolicy { .. } => "set_policy",
+        HumanRequest::GoalResult { .. } => "goal_result",
+        HumanRequest::Packs => "packs",
+        HumanRequest::LoadPack { .. } => "load_pack",
+        HumanRequest::RemovePack { .. } => "remove_pack",
+        HumanRequest::EngageKillSwitch { .. } => "engage_kill_switch",
+        HumanRequest::ReleaseKillSwitch { .. } => "release_kill_switch",
+        HumanRequest::GoalEvents { .. } => "goal_events",
+        HumanRequest::CancelGoal { .. } => "cancel_goal",
+        HumanRequest::Subscribe { .. } => "subscribe",
+    }
+}
+
+/// The day-count scope of a model client (D-56).
+pub fn client_scope(client: &str) -> String {
+    format!("client:{client}")
 }
 
 /// The work a timer stops when it fires: an invocation or an action past its

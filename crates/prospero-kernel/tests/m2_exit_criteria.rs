@@ -289,9 +289,11 @@ fn agent_process_has_no_route_to_the_log_or_anything_else() {
     drop(EventLog::open(&log_path).unwrap());
     let sb = Sandbox::prepare(&bin("prospero-agent"), &dir.path().join("bin")).unwrap();
     let report = sandbox::self_test(&sb, &log_path, dir.path()).unwrap();
-    // 13 routes since M3, and four onto the user's desktop since D-44.
-    assert_eq!(report.checks.len(), 17);
+    // 13 routes since M3, four onto the user's desktop since D-44, and the
+    // client channel since D-56.
+    assert_eq!(report.checks.len(), 18);
     for route in [
+        "open the client channel",
         "see the user's windows",
         "copy the screen",
         "read the clipboard",

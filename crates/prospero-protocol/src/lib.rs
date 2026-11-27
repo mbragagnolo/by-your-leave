@@ -224,8 +224,12 @@ pub enum Step {
     Question {
         text: String,
         options: Vec<String>,
-        /// The human's answer, once given.
+        /// The answer, once given.
         answer: Option<String>,
+        /// The model client that gave it (D-57), if the human did not. Its
+        /// answer is data, never the human's authority (FR-MCP-8).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered_by_client: Option<String>,
     },
     /// Work a role handed in.
     Work { role: String, output: Value },

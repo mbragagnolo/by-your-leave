@@ -16,16 +16,24 @@ use crate::protocol::{MAX_LINE_BYTES, PROTOCOL_VERSION};
 #[cfg(windows)]
 mod pipe;
 #[cfg(windows)]
-pub use pipe::{Server, connect, create_instance};
+pub use pipe::{
+    Server, account_sid, clients_sddl, connect, connect_pipe, create_instance,
+    create_instance_with, current_user_sid,
+};
 
 #[cfg(not(windows))]
 mod unsupported;
 #[cfg(not(windows))]
-pub use unsupported::{Server, connect};
+pub use unsupported::{Server, account_sid, connect, connect_pipe};
 
 /// Handles one request. Calls `send` once, or for a subscription once per
 /// event until `send` returns false (the client has gone).
 pub type Handler = dyn Fn(HumanRequest, &mut dyn FnMut(&HumanResponse) -> bool) + Send + Sync;
+
+/// Handles one request on the client channel (D-56), given the SID of the
+/// account that sent it.
+pub type ClientHandler =
+    dyn Fn(&str, HumanRequest, &mut dyn FnMut(&HumanResponse) -> bool) + Send + Sync;
 
 /// The channel's name for a data folder: one kernel per folder (B-20), so one
 /// channel per folder.
@@ -35,6 +43,12 @@ pub fn pipe_name(data_dir: &Path) -> Result<String, String> {
     let digest = Sha256::digest(canonical.to_string_lossy().to_lowercase().as_bytes());
     let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!(r"\\.\pipe\prospero-{hex}"))
+}
+
+/// The client channel's name for a data folder (D-56): the human channel's,
+/// with `-clients`.
+pub fn client_pipe_name(data_dir: &Path) -> Result<String, String> {
+    Ok(format!("{}-clients", pipe_name(data_dir)?))
 }
 
 fn line(request: HumanRequest) -> String {
@@ -64,6 +78,22 @@ fn read_response(reader: &mut impl std::io::BufRead) -> Result<Option<HumanRespo
 pub fn request(data_dir: &Path, request: HumanRequest) -> Result<HumanResponse, String> {
     use std::io::Write;
     let mut pipe = connect(data_dir)?;
+    writeln!(pipe, "{}", line(request)).map_err(|e| format!("send to the kernel: {e}"))?;
+    let mut reader = std::io::BufReader::new(pipe);
+    read_response(&mut reader)?.ok_or_else(|| "the kernel closed the channel".into())
+}
+
+/// Send one request on the pipe `name`, such as the client channel, and
+/// wait for its answer.
+pub fn request_on(name: &str, request: HumanRequest) -> Result<HumanResponse, String> {
+    use std::io::Write;
+    let mut pipe = connect_pipe(name).map_err(|e| {
+        if e.is_empty() {
+            format!("no kernel serves {name}")
+        } else {
+            e
+        }
+    })?;
     writeln!(pipe, "{}", line(request)).map_err(|e| format!("send to the kernel: {e}"))?;
     let mut reader = std::io::BufReader::new(pipe);
     read_response(&mut reader)?.ok_or_else(|| "the kernel closed the channel".into())

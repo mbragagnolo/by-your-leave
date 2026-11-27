@@ -145,9 +145,19 @@ Four operations, the same for every pack: submit a goal, read status, answer an 
 
 **The orchestrator is a role the kernel hosts (M7, D-46).** The installation configures it (`orchestrator`: a model or a handler, and instructions). It runs in the agent sandbox like any role, so it has no route to the log, the policy store, tools or credentials, and its model calls are logged. Its events are under the reserved scope `orchestrator`. It is woken by a goal submitted to no pack, and by a need. It sees the request or the need, each pack's capability descriptor (the pack's name and `description`) and its own earlier steps, never a pack's work. Its only work is a list of goals, each for one pack; the kernel checks that each pack is loaded, then submits the goals itself, with the orchestrator as actor.
 
+**Model clients use the client channel (chat stage A, D-56, D-57).** A model client is a program outside the kernel that a model drives, such as a chat. The first one is `prospero-mcp`, the MCP server that Claude Code starts. It reaches the kernel through the client channel, a second named pipe that only the operating-system accounts named as clients can open. The kernel identifies each client by its account. The client is the actor on every event it causes, with orchestrator authority and its own budgets and goal rate. On this channel the kernel accepts:
+
+- submitting a goal;
+- reading status, results, events, pending escalations and pack descriptors;
+- answering a role's clarifying question;
+- engaging the kill switch;
+- cancelling a goal the same client submitted.
+
+It refuses every other request and logs the refusal. The refusal is enforced by the kernel, whichever front end sends the request. Conversation and authority are separate channels (D-49): an approval never travels through a model.
+
 ### 4.13 Human console  [FR-HUM]
 
-Answer escalations, change policy, engage the kill switch, read and search the log, review sampled actions and proposed knowledge updates. The kernel exposes these as typed operations over one local channel, a named pipe only the user's account can open (D-32). Every front end is a separate client of that channel: first a command line, later whatever shape is chosen (Q-18), with no kernel change.
+Answer escalations, change policy, engage the kill switch, read and search the log, review sampled actions and proposed knowledge updates. The kernel exposes these as typed operations over one local channel, a named pipe only the user's account can open (D-32). Every front end is a separate client of that channel: first a command line, later whatever shape is chosen (Q-18), with no kernel change. Until approvals are signed (chat stage B, `CHAT_REQUIREMENTS.md`), this channel is the authority channel, and a class 3 action is rejected rather than escalated (D-58).
 
 ### 4.14 Projects and the tool sandbox  [D-40, D-44]
 
@@ -213,6 +223,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 | Work | `work.produced`, `check.passed`, `check.failed` |
 | Actions | `action.proposed`, `action.classified`, `action.approved`, `action.rejected`, `action.escalated`, `action.executed`, `action.failed`, `action.undone`, `observation.recorded`, `project.synced` |
 | Human | `escalation.raised`, `escalation.answered`, `policy.changed`, `killswitch.engaged`, `killswitch.released` |
+| Model clients | `client.refused` (D-57) |
 | Learning | `knowledge.proposed`, `knowledge.accepted`, `knowledge.rejected` |
 | Time | `timer.set`, `timer.fired` |
 | Setup | `pack.loaded`, `pack.removed`, `tool.registered`, `skill.registered` |
@@ -263,6 +274,8 @@ Rules  [FR-ACT-3 to FR-ACT-5, FR-POL-4, FR-POL-6]:
 - A pack may raise a class in its own scope. Only the human may lower one.
 - The same measure is applied to sequences, so that many class 1 actions that add up to a class 3 effect are caught.
 
+Until approvals are signed by an owner device (chat stage B), a class 3 action is rejected, not escalated (D-58). An unsigned approval proves only that something running as the owner's account answered.
+
 The natural place for the escalation threshold is the boundary crossing: the kernel handles what stays inside the logged system, and the human handles what leaves it.
 
 In domains where nothing can be undone, the limiter stops bounding actions and bounds **exposure**: the worst-case loss from the current state. The policy engine then enforces a risk budget, and the human's role is to set it.
@@ -288,6 +301,7 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 | Agent sandbox | Role runtime | No | No | No |
 | Orchestrator | Orchestrator LLM | No | No | No |
 | Console | Human interface, a client of the human channel (D-32) | Only as human events through the kernel | Human's own login | No |
+| Model client | A chat or other program a model drives, a client of the client channel (D-56), under its own operating-system account | Only as the client's events through the kernel, with orchestrator authority | No | Not through Prospero |
 
 An agent with a route to the log's storage breaks auditability whatever its instructions say. This boundary must exist from the first day a role runs.
 

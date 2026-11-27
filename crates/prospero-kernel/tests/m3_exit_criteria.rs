@@ -83,7 +83,10 @@ fn scripted_tools(root: &Path) -> PathBuf {
         "tools": [
             tool("t.look", json!(0), false),
             tool("t.edit", json!(1), false),
-            tool("t.publish", json!(3), false),
+            // Class 2: it escalates at the default threshold. Class 3 is
+            // rejected until approvals are signed (D-58); `t.destroy` is.
+            tool("t.publish", json!(2), false),
+            tool("t.destroy", json!(3), false),
             tool("t.secret", json!(0), false),
             tool("t.undeclared", Value::Null, true),
             tool("t.unsure", json!(1), true),
@@ -252,11 +255,11 @@ fn below_threshold_executes_above_waits_and_breaking_policy_is_rejected() {
     assert_eq!(content, json!({ "seen": "a view" }));
     assert!(matches!(status(&k, look), GoalStatus::Produced { .. }));
 
-    // Above the threshold (class 3): waits for the human, nothing executes.
+    // At the threshold (class 2): waits for the human, nothing executes.
     for g in [publish, decline] {
         let ev = goal_events(&k, g);
         assert_eq!(types(&ev).last(), Some(&"action.escalated"));
-        assert_eq!(one(&ev, "action.classified").payload["class"], 3);
+        assert_eq!(one(&ev, "action.classified").payload["class"], 2);
         assert!(!types(&ev).contains(&"action.executed"));
         assert!(matches!(status(&k, g), GoalStatus::Working));
     }
@@ -281,7 +284,7 @@ fn below_threshold_executes_above_waits_and_breaking_policy_is_rejected() {
     let view = &waiting[0];
     assert_eq!(view.kind, "action");
     assert_eq!(view.tool.as_deref(), Some("t.publish"));
-    assert_eq!(view.class, Some(3));
+    assert_eq!(view.class, Some(2));
     let behind: Vec<&str> = view
         .events
         .iter()
@@ -344,7 +347,8 @@ fn below_threshold_executes_above_waits_and_breaking_policy_is_rejected() {
 
 // ---------------------------------------------------------------------------
 // 2. The class an agent claims is ignored. An undeclared tool is always
-//    class 3. [FR-ACT-3, FR-ACT-4, FR-ACT-5, invariant 7]
+//    class 3, which is rejected until approvals are signed (D-58).
+//    [FR-ACT-3, FR-ACT-4, FR-ACT-5, FR-AUTH-11, invariant 7]
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -355,7 +359,7 @@ fn the_class_an_agent_claims_is_ignored_and_an_undeclared_tool_is_class_3() {
             .to_string()
     };
     let r = rules(&[
-        ("goal-claim", claim("t.publish")),
+        ("goal-claim", claim("t.destroy")),
         ("goal-undeclared", claim("t.undeclared")),
         ("goal-unsure", act("t.unsure", json!({}))),
         ("goal-maybe", act("t.maybe", json!({}))),
@@ -363,13 +367,14 @@ fn the_class_an_agent_claims_is_ignored_and_an_undeclared_tool_is_class_3() {
     let cfg = config(
         dir.path(),
         r,
-        &["t.publish", "t.undeclared", "t.unsure", "t.maybe"],
+        &["t.destroy", "t.undeclared", "t.unsure", "t.maybe"],
         // The adapter says the undeclared tool and t.maybe are harmless, and
         // cannot tell for t.unsure.
         json!({ "classes": { "t.undeclared": 0, "t.maybe": 0, "t.unsure": "error" } }),
     );
     let mut k = open(&dir.path().join("data"), cfg);
-    // Even with the most permissive threshold a class 3 action still waits.
+    // Even with the most permissive threshold a class 3 action does not
+    // run: it is rejected, not escalated, until approvals are signed (D-58).
     ok(k.handle_human(HumanRequest::SetPolicy {
         key: "threshold".into(),
         value: json!(3),
@@ -393,10 +398,17 @@ fn the_class_an_agent_claims_is_ignored_and_an_undeclared_tool_is_class_3() {
     let (proposed, classified) = class_of(goals[0]);
     assert_eq!(
         proposed.payload,
-        json!({ "tool": "t.publish", "arguments": {} })
+        json!({ "tool": "t.destroy", "arguments": {} })
     );
     assert_eq!(classified.payload["class"], 3);
-    assert!(types(&goal_events(&k, goals[0])).contains(&"action.escalated"));
+    let rejected = |g: GoalId| {
+        let ev = goal_events(&k, g);
+        assert!(!types(&ev).contains(&"action.escalated"));
+        let r = one(&ev, "action.rejected").clone();
+        assert_eq!(r.payload["by"], "policy");
+        assert!(r.payload["reason"].as_str().unwrap().contains("D-58"));
+    };
+    rejected(goals[0]);
 
     // Undeclared: class 3, whatever the adapter or the role says.
     let (_, classified) = class_of(goals[1]);
@@ -407,7 +419,7 @@ fn the_class_an_agent_claims_is_ignored_and_an_undeclared_tool_is_class_3() {
             .unwrap()
             .contains("declares no class")
     );
-    assert!(types(&goal_events(&k, goals[1])).contains(&"action.escalated"));
+    rejected(goals[1]);
 
     // Cannot be determined: one class above the declared one (1 -> 2).
     let (_, classified) = class_of(goals[2]);
@@ -886,10 +898,11 @@ fn a_role_question_waits_and_the_answer_resumes_it() {
 }
 
 /// D-31, FR-TOOL-2, FR-ACT-5: the workspace tool, declared in this
-/// repository's `tools/` folder, commits a class 1 write and escalates an
-/// overwrite git could not undo.
+/// repository's `tools/` folder, commits a class 1 write and refuses an
+/// overwrite git could not undo: class 3, escalated until D-58 and rejected
+/// since.
 #[test]
-fn the_workspace_tool_commits_a_write_and_escalates_an_unrecoverable_one() {
+fn the_workspace_tool_commits_a_write_and_refuses_an_unrecoverable_one() {
     let dir = tempfile::tempdir().unwrap();
     let ws = dir.path().join("ws");
     std::fs::create_dir_all(&ws).unwrap();
@@ -989,7 +1002,9 @@ fn the_workspace_tool_commits_a_write_and_escalates_an_unrecoverable_one() {
             .unwrap()
             .contains("does not track")
     );
-    assert!(types(&ev).contains(&"action.escalated"));
+    // Class 3: rejected, not escalated, until approvals are signed (D-58).
+    assert!(!types(&ev).contains(&"action.escalated"));
+    assert!(types(&ev).contains(&"action.rejected"));
     assert_eq!(
         std::fs::read_to_string(ws.join("loose.txt")).unwrap(),
         "nobody committed this"
@@ -1050,7 +1065,7 @@ fn an_escalation_is_answered_from_the_command_line() {
         id,
         "tool: t.publish",
         "\"to\": \"everyone\"",
-        "class 3",
+        "class 2",
         "goal.submitted",
         "model.called",
         "action.proposed",

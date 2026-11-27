@@ -27,6 +27,8 @@
 //!     List the loaded packs; load a pack from the pack folders, or replace
 //!     the loaded one, while the others keep running; or remove one with no
 //!     open goals (FR-PACK-2).
+//! prospero cancel --data DIR GOAL --reason TEXT
+//!     Withdraw a goal and the goals beneath it.
 //! prospero kill --data DIR --reason TEXT
 //! prospero release --data DIR --reason TEXT
 //! prospero events --data DIR --goal ID
@@ -54,7 +56,7 @@ fn main() -> ExitCode {
         Some("run") => run(rest),
         Some(
             cmd @ ("submit" | "undo" | "status" | "escalations" | "answer" | "policy" | "pack"
-            | "kill" | "release" | "events" | "watch" | "result"),
+            | "kill" | "release" | "events" | "watch" | "result" | "cancel"),
         ) => client(cmd, rest),
         _ => Err(USAGE.into()),
     };
@@ -80,6 +82,7 @@ const USAGE: &str = "usage:
   prospero policy --data DIR [set KEY VALUE] [--pack NAME | --global]
   prospero result --data DIR GOAL
   prospero pack --data DIR [load NAME | remove NAME]
+  prospero cancel --data DIR GOAL --reason TEXT
   prospero kill --data DIR --reason TEXT
   prospero release --data DIR --reason TEXT
   prospero events --data DIR --goal ID
@@ -221,6 +224,14 @@ fn run(args: &[String]) -> Result<(), String> {
     } else {
         if goal.is_none() {
             println!("Kernel running on {}. Stop it with Ctrl+C.", data.display());
+            if !kernel.config().clients.is_empty() {
+                // What a client's MCP server is given (D-56): the client's
+                // account may not be able to read the data folder.
+                println!(
+                    "Client channel: {}",
+                    human::client_pipe_name(&data).unwrap_or_default()
+                );
+            }
         }
         let mut shown = BTreeSet::new();
         kernel
@@ -343,6 +354,8 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
             for d in &v.days {
                 let whose = if d.scope == "kernel" {
                     "every pack together".to_owned()
+                } else if let Some(c) = d.scope.strip_prefix("client:") {
+                    format!("client `{c}`")
                 } else {
                     format!("pack `{}`", d.scope)
                 };
@@ -472,6 +485,21 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
             }
             _ => return Err("usage: prospero pack --data DIR [load NAME | remove NAME]".into()),
         },
+        "cancel" => {
+            let [goal] = pos.as_slice() else {
+                return Err("usage: prospero cancel --data DIR GOAL --reason TEXT".into());
+            };
+            let r = ask(
+                &data,
+                HumanRequest::CancelGoal {
+                    goal: goal.clone(),
+                    reason: need("--reason")?,
+                },
+            )?;
+            for g in r["cancelled"].as_array().into_iter().flatten() {
+                println!("goal {} cancelled", g.as_str().unwrap_or_default());
+            }
+        }
         "kill" => {
             ask(
                 &data,

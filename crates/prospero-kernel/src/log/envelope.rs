@@ -127,14 +127,23 @@ pub enum Actor {
     Tool {
         name: String,
     },
+    /// A model client on the client channel, such as a chat (D-56). A
+    /// goal-setter with the orchestrator's authority (FR-AUTH-10): never the
+    /// human's.
+    Client {
+        name: String,
+    },
 }
 
 impl Actor {
     /// Trust follows from who produced the event and is never supplied by the
     /// caller, so nothing can label its own output as authoritative (D-14).
+    /// A model client's goals are a goal-setter's, like the orchestrator's.
     pub fn trust(&self) -> Trust {
         match self {
-            Actor::Human | Actor::Orchestrator | Actor::Kernel => Trust::Authoritative,
+            Actor::Human | Actor::Orchestrator | Actor::Kernel | Actor::Client { .. } => {
+                Trust::Authoritative
+            }
             Actor::Role { .. } => Trust::Proposal,
             Actor::Tool { .. } => Trust::Observation,
         }

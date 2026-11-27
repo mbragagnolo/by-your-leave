@@ -5,7 +5,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::Handler;
+use super::{ClientHandler, Handler};
 
 const MESSAGE: &str = "the human channel is implemented for Windows only so far (D-26)";
 
@@ -17,6 +17,24 @@ impl Server {
     }
 }
 
+impl Server {
+    pub fn start_for_clients(
+        _name: &str,
+        _client_sids: &[String],
+        _handler: Arc<ClientHandler>,
+    ) -> Result<Self, String> {
+        Err(MESSAGE.into())
+    }
+}
+
 pub fn connect(_data_dir: &Path) -> Result<File, String> {
+    Err(MESSAGE.into())
+}
+
+pub fn connect_pipe(_name: &str) -> Result<File, String> {
+    Err(MESSAGE.into())
+}
+
+pub fn account_sid(_account: &str) -> Result<String, String> {
     Err(MESSAGE.into())
 }

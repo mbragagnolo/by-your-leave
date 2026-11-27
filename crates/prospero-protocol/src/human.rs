@@ -5,6 +5,10 @@
 //!
 //! The kernel appends every human event itself. A front end never touches the
 //! log.
+//!
+//! A model client (D-56) speaks the same lines on the client channel. There
+//! the kernel accepts only the operations D-57 allows it, and refuses the
+//! rest.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -87,6 +91,13 @@ pub enum HumanRequest {
     GoalEvents {
         goal: String,
     },
+    /// Withdraw a goal and the goals beneath it (`goal.cancelled`). The
+    /// human may cancel any goal; a model client only one it submitted
+    /// (FR-MCP-9, D-57).
+    CancelGoal {
+        goal: String,
+        reason: String,
+    },
     /// Every event after `after_seq`, then each new one as it is appended.
     Subscribe {
         after_seq: u64,
@@ -140,7 +151,8 @@ pub struct GoalView {
 /// A daily budget and what has been used of it today, UTC (D-47).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DayView {
-    /// A pack's name, or `kernel` for the installation.
+    /// A pack's name, `kernel` for the installation, or `client:<name>` for
+    /// a model client (D-56).
     pub scope: String,
     /// Each limit, or null where none is set.
     pub spend_micros: Option<u64>,

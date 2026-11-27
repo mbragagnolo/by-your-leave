@@ -685,6 +685,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "prospero-mcp"
+version = "0.1.0"
+dependencies = [
+ "prospero-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "prospero-model-anthropic"
 version = "0.1.0"
 dependencies = [

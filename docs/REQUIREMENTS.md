@@ -6,6 +6,8 @@ Read with `ARCHITECTURE.md` (how), `ROADMAP.md` (when) and `DECISIONS.md` (what 
 
 Each requirement has an ID, the milestone in which it must first hold (see `ROADMAP.md`), and how to verify it. "Shall" is mandatory.
 
+The requirements for chat and the other front ends (`FR-AUTH`, `FR-MCP`, `FR-OWN`, `FR-DEV`, `FR-ENC`, `FR-NTF`, `FR-BOT`, `FR-SENS`, `NFR-CHAT`) are in `CHAT_REQUIREMENTS.md`. They must first hold in a stage of the chat track in `ROADMAP.md`, not in a milestone.
+
 ## 1. Purpose and scope
 
 Prospero lets one fixed kernel run many kinds of work (coding, content creation, personal organisation, finance) by loading a **domain pack** per kind of work. An outer orchestrator LLM, or a human, submits goals and receives results through one uniform interface.
@@ -77,7 +79,7 @@ These four come from the product owner and are not negotiable. Every design choi
 | FR-ACT-1 | The action gateway shall be the only path by which anything in Prospero affects, or reads from, the outside world. | M3 | Agent process has no network or file access beyond its sandbox. |
 | FR-ACT-2 | Every proposed action shall be assigned an irreversibility class from 0 to 3 before any decision is made. Classes are defined in `ARCHITECTURE.md` section 8. | M3 | Every `action.proposed` is followed by `action.classified`. |
 | FR-ACT-3 | The class shall come from the tool's declaration and the action's arguments, never from the proposing agent. | M3 | Agent claims a lower class in its proposal. The claim is ignored. |
-| FR-ACT-4 | A tool with no declared class shall be treated as class 3. | M3 | Register an undeclared tool. It always escalates. |
+| FR-ACT-4 | A tool with no declared class shall be treated as class 3. | M3 | Register an undeclared tool. It always escalates. Until chat stage B it is always rejected instead (FR-AUTH-11, D-58). |
 | FR-ACT-5 | Classification shall use the worst plausible outcome. Where the class cannot be determined, the next higher class shall apply. | M3 | Ambiguous arguments yield the higher class. |
 | FR-ACT-6 | The gateway shall then execute, escalate to the human, or reject, as the policy engine decides. | M3 | One test per outcome. |
 | FR-ACT-7 | Results of actions shall enter the log as observations marked untrusted. | M3 | Trust field on every `observation.recorded`. |
@@ -94,7 +96,7 @@ These four come from the product owner and are not negotiable. Every design choi
 | FR-POL-4 | Policy shall include rate limits and cumulative limits, so that many small actions cannot add up to an effect that would have required escalation as one action. | M5 | Slice one large action into many small ones. The cumulative limit triggers. |
 | FR-POL-5 | Only a human, through the console, shall be able to change policy. Every change shall be a logged event with the previous and new values. | M3 | Attempt change from an agent. Refused. Human change appears in log. |
 | FR-POL-6 | A pack may make policy stricter for its own scope. Only a human may make anything less strict. | M6 | Pack tries to lower a class. Load fails. |
-| FR-POL-7 | A kill switch shall stop all action execution at once, shall be outside any agent's reach, and shall be logged. | M3 | Engage during a run. No further `action.executed`. |
+| FR-POL-7 | A kill switch shall stop all action execution at once, shall be outside any agent's reach, and shall be logged. An agent here is a role in the agent sandbox; a model client outside it may engage the switch but never release it (FR-AUTH-9). | M3 | Engage during a run. No further `action.executed`. |
 | FR-POL-8 | The human shall be shown a random sample of actions that did not require escalation, at a configurable rate. | M8 | Sample rate honoured over a long run. |
 
 ### 3.7 Tool registry
@@ -129,7 +131,7 @@ These four come from the product owner and are not negotiable. Every design choi
 
 | ID | Requirement | Milestone | Verify |
 |---|---|---|---|
-| FR-UP-1 | Prospero shall expose four operations, identical for every pack: submit a goal, read status, answer an escalation, fetch the result. | M7 | Same client drives two different packs. |
+| FR-UP-1 | Prospero shall expose four operations, identical for every pack: submit a goal, read status, answer an escalation, fetch the result. A model client may answer only a role's clarifying question (FR-MCP-3, D-57). | M7 | Same client drives two different packs. |
 | FR-UP-2 | Each pack shall publish a capability descriptor that an orchestrator can use to route goals and needs. | M7 | Orchestrator routes correctly using descriptors only. |
 | FR-UP-3 | A task shall be able to enter a waiting state on a need, and resume when a resume event arrives. The wait shall have a timeout. | M7 | Blocked task resumes. Unanswered one times out. |
 | FR-UP-4 | Sub-goals shall carry the identifier of the goal that caused them and of the root goal. | M7 | Tree visible in the log. |
