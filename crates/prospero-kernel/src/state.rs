@@ -84,6 +84,10 @@ pub struct State {
     /// Use per scope and UTC day (D-47), and per day under `kernel` for
     /// every scope together.
     pub day_usage: BTreeMap<(String, i64), crate::policy::Used>,
+    /// The model client whose goal each root goal is (D-56).
+    pub root_clients: BTreeMap<GoalId, String>,
+    /// When each model client submitted its goals.
+    pub client_goals: BTreeMap<String, Vec<i64>>,
     pub last_seq: u64,
 }
 
@@ -238,6 +242,8 @@ pub struct GoalState {
     pub parent: Option<GoalId>,
     /// Its distance from the root goal (FR-UP-5): 0 for the goal-setter's.
     pub depth: u32,
+    /// The model client that submitted it, if one did (D-56).
+    pub client: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -339,8 +345,21 @@ impl State {
                             simulate: p["simulate"] == true,
                             parent: p["parent"].as_str().and_then(|s| s.parse().ok()),
                             depth: p["depth"].as_u64().unwrap_or(0) as u32,
+                            client: match &e.actor {
+                                Actor::Client { name } => Some(name.clone()),
+                                _ => None,
+                            },
                         },
                     );
+                    if let Actor::Client { name } = &e.actor {
+                        self.client_goals
+                            .entry(name.clone())
+                            .or_default()
+                            .push(e.time_ms);
+                        if g.root_goal_id == g.goal_id {
+                            self.root_clients.insert(g.goal_id, name.clone());
+                        }
+                    }
                     if let Some(r) = e.caused_by.and_then(|c| self.routings.get_mut(&c)) {
                         r.goals.push(g.goal_id);
                         self.routed_goal.insert(g.goal_id, e.caused_by.unwrap());
@@ -967,22 +986,34 @@ impl State {
             .map_or(DEFAULT_THRESHOLD, |v| v as u8)
     }
 
-    /// The day counts an event adds to (D-47): its scope's, and every
-    /// scope's together.
+    /// The day counts an event adds to (D-47): its scope's, the model
+    /// client's whose goal it serves (D-56), and every scope's together.
     fn days_of(&mut self, e: &Event) -> Vec<&mut crate::policy::Used> {
         let day = day_of(e.time_ms);
         let scope = e.scope.as_str().to_owned();
         let kernel = Scope::Kernel.as_str().to_owned();
+        let client = e
+            .goal
+            .and_then(|g| self.root_clients.get(&g.root_goal_id))
+            .map(|c| crate::kernel::client_scope(c));
         let mut out = Vec::new();
-        // Two entries of one map: take them one at a time.
+        // Several entries of one map: take them one at a time.
         self.day_usage.entry((scope.clone(), day)).or_default();
         self.day_usage.entry((kernel.clone(), day)).or_default();
+        if let Some(c) = &client {
+            self.day_usage.entry((c.clone(), day)).or_default();
+        }
         for (k, v) in self.day_usage.iter_mut() {
-            if k.1 == day && (k.0 == scope || k.0 == kernel) {
+            if k.1 == day && (k.0 == scope || k.0 == kernel || Some(&k.0) == client.as_ref()) {
                 out.push(v);
             }
         }
         out
+    }
+
+    /// The model client whose goal `root` is, if one submitted it (D-56).
+    pub fn root_client(&self, root: GoalId) -> Option<&str> {
+        self.root_clients.get(&root).map(String::as_str)
     }
 
     /// What a scope, or with `kernel` every scope, has used on a UTC day.
@@ -1071,23 +1102,31 @@ impl State {
             .actions
             .values()
             .filter(|a| a.answered.is_none() && a.rejected.is_none())
+            .filter(|a| !self.goal_over(a.goal))
             .filter_map(|a| a.escalated)
             .chain(
                 self.questions
                     .iter()
-                    .filter(|(_, q)| q.answered.is_none())
+                    .filter(|(_, q)| q.answered.is_none() && !self.goal_over(q.goal))
                     .map(|(id, _)| *id),
             )
             .chain(
                 self.reviews
                     .iter()
-                    .filter(|(_, r)| r.answered.is_none())
+                    .filter(|(_, r)| r.answered.is_none() && !self.goal_over(r.goal))
                     .map(|(id, _)| *id),
             )
             .collect();
         // UUIDv7 sorts by creation time.
         out.sort();
         out
+    }
+
+    /// Whether the goal an escalation belongs to is completed or failed:
+    /// nothing waits on it any more.
+    fn goal_over(&self, goal: Option<GoalContext>) -> bool {
+        goal.and_then(|g| self.goals.get(&g.goal_id))
+            .is_some_and(|g| g.status.is_final())
     }
 
     /// `force` lets a terminal status replace any earlier one; otherwise a

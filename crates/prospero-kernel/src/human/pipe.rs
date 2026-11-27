@@ -2,6 +2,11 @@
 //! user's own account. An AppContainer process runs as the same user but is
 //! refused, because the entry does not name its package (D-25); the self-test
 //! proves it at every start.
+//!
+//! The client channel (D-56) is a second pipe, whose access entries name the
+//! accounts of the installation's model clients. The kernel identifies each
+//! caller by the account its connection carries, which Windows vouches for:
+//! a client holds no secret of its own.
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -16,50 +21,131 @@ use windows::Win32::Security::Authorization::*;
 use windows::Win32::Security::*;
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows::Win32::System::Pipes::*;
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::core::{HSTRING, PWSTR};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
+};
+use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-use super::{Handler, pipe_name};
-use crate::protocol::human::{HumanRequestLine, HumanResponse};
+use super::{ClientHandler, Handler, pipe_name};
+use crate::protocol::human::{HumanRequest, HumanRequestLine, HumanResponse};
 use crate::protocol::{MAX_LINE_BYTES, check_protocol};
 
 fn win(context: &str, e: windows::core::Error) -> String {
     format!("{context}: {}", e.message())
 }
 
-/// The current user's SID, as text.
-fn user_sid() -> Result<String, String> {
+/// The user SID a token carries, as text.
+fn token_sid(token: HANDLE) -> Result<String, String> {
     unsafe {
-        let mut token = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
-            .map_err(|e| win("OpenProcessToken", e))?;
         let mut len = 0u32;
         let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
         let mut buf = vec![0u8; len as usize];
-        let got = GetTokenInformation(
+        GetTokenInformation(
             token,
             TokenUser,
             Some(buf.as_mut_ptr().cast()),
             len,
             &mut len,
-        );
-        let _ = CloseHandle(token);
-        got.map_err(|e| win("GetTokenInformation", e))?;
+        )
+        .map_err(|e| win("GetTokenInformation", e))?;
         let user = &*(buf.as_ptr() as *const TOKEN_USER);
+        sid_text(user.User.Sid)
+    }
+}
+
+fn sid_text(sid: PSID) -> Result<String, String> {
+    unsafe {
         let mut text = PWSTR::null();
-        ConvertSidToStringSidW(user.User.Sid, &mut text)
-            .map_err(|e| win("ConvertSidToStringSidW", e))?;
-        let sid = text.to_string().map_err(|e| e.to_string());
+        ConvertSidToStringSidW(sid, &mut text).map_err(|e| win("ConvertSidToStringSidW", e))?;
+        let out = text.to_string().map_err(|e| e.to_string());
         let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+        out
+    }
+}
+
+/// The current user's SID, as text.
+pub fn current_user_sid() -> Result<String, String> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+            .map_err(|e| win("OpenProcessToken", e))?;
+        let sid = token_sid(token);
+        let _ = CloseHandle(token);
         sid
     }
+}
+
+/// The SID of an account named `DOMAIN\user` or `user`, or given as a SID
+/// (`S-1-...`), as text.
+pub fn account_sid(account: &str) -> Result<String, String> {
+    unsafe {
+        if account.starts_with("S-1-") {
+            let mut sid = PSID::default();
+            ConvertStringSidToSidW(&HSTRING::from(account), &mut sid)
+                .map_err(|e| format!("`{account}` is not a SID: {}", e.message()))?;
+            let out = sid_text(sid);
+            let _ = LocalFree(Some(HLOCAL(sid.0)));
+            return out;
+        }
+        let name = HSTRING::from(account);
+        let (mut sid_len, mut domain_len) = (0u32, 0u32);
+        let mut kind = SID_NAME_USE::default();
+        let _ = LookupAccountNameW(
+            PCWSTR::null(),
+            &name,
+            None,
+            &mut sid_len,
+            None,
+            &mut domain_len,
+            &mut kind,
+        );
+        if sid_len == 0 {
+            return Err(format!("there is no account `{account}` on this machine"));
+        }
+        let mut sid = vec![0u8; sid_len as usize];
+        let mut domain = vec![0u16; domain_len as usize];
+        LookupAccountNameW(
+            PCWSTR::null(),
+            &name,
+            Some(PSID(sid.as_mut_ptr().cast())),
+            &mut sid_len,
+            Some(PWSTR(domain.as_mut_ptr())),
+            &mut domain_len,
+            &mut kind,
+        )
+        .map_err(|e| format!("account `{account}`: {}", e.message()))?;
+        sid_text(PSID(sid.as_mut_ptr().cast()))
+    }
+}
+
+/// The access rule of the human channel: the current user only.
+fn owner_sddl() -> Result<String, String> {
+    Ok(format!("D:P(A;;GA;;;{})", current_user_sid()?))
+}
+
+/// The access rule of the client channel (D-56): each client account, and
+/// the kernel's own, which makes the pipe's instances and opens it once to
+/// wake its accept loop when it stops. A caller from any other account
+/// cannot open it, nor can a sandboxed agent. The kernel then serves a
+/// caller only if its account is a client's, so its own account is refused
+/// unless it is named as a client.
+pub fn clients_sddl(client_sids: &[String]) -> Result<String, String> {
+    let mut sddl = format!("D:P(A;;GA;;;{})", current_user_sid()?);
+    for sid in client_sids {
+        sddl.push_str(&format!("(A;;GA;;;{sid})"));
+    }
+    Ok(sddl)
 }
 
 /// Create one instance of the pipe `name`, open to the current user only and
 /// refusing remote clients. `first`: fail if any instance already exists, so
 /// no other process can hold the name and pose as the kernel.
 pub fn create_instance(name: &str, first: bool) -> Result<File, String> {
-    let sddl = format!("D:P(A;;GA;;;{})", user_sid()?);
+    create_instance_with(name, first, &owner_sddl()?)
+}
+
+/// Create one instance of the pipe `name` under the access rule `sddl`.
+pub fn create_instance_with(name: &str, first: bool, sddl: &str) -> Result<File, String> {
     unsafe {
         let mut sd = PSECURITY_DESCRIPTOR::default();
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -101,6 +187,36 @@ pub fn create_instance(name: &str, first: bool) -> Result<File, String> {
     }
 }
 
+/// The account of the process at the other end of a connection, by
+/// impersonating it for a moment. Refused for an AppContainer token, which
+/// carries its user's SID: an agent is never a client (NFR-SEC-1).
+fn caller_sid(conn: &File) -> Result<String, String> {
+    unsafe {
+        ImpersonateNamedPipeClient(HANDLE(conn.as_raw_handle()))
+            .map_err(|e| win("ImpersonateNamedPipeClient", e))?;
+        let mut token = HANDLE::default();
+        let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token);
+        let _ = RevertToSelf();
+        opened.map_err(|e| win("OpenThreadToken", e))?;
+        let mut container = 0u32;
+        let mut len = 0u32;
+        let app = GetTokenInformation(
+            token,
+            TokenIsAppContainer,
+            Some((&mut container as *mut u32).cast()),
+            4,
+            &mut len,
+        );
+        let sid = token_sid(token);
+        let _ = CloseHandle(token);
+        app.map_err(|e| win("GetTokenInformation", e))?;
+        if container != 0 {
+            return Err("a sandboxed process is not a client".into());
+        }
+        sid
+    }
+}
+
 /// The running channel. Dropping it stops accepting new connections.
 pub struct Server {
     name: String,
@@ -109,17 +225,56 @@ pub struct Server {
 }
 
 impl Server {
+    /// The human channel (D-32).
     pub fn start(name: &str, handler: Arc<Handler>) -> Result<Self, String> {
-        let first = create_instance(name, true)?;
+        Self::run(name, owner_sddl()?, move |conn| {
+            serve_connection(conn, |_, request, send| {
+                handler(request, send);
+            })
+        })
+    }
+
+    /// The client channel (D-56): `handler` gets each request with the
+    /// SID of the account that sent it.
+    pub fn start_for_clients(
+        name: &str,
+        client_sids: &[String],
+        handler: Arc<ClientHandler>,
+    ) -> Result<Self, String> {
+        Self::run(name, clients_sddl(client_sids)?, move |conn| {
+            // Known only once the caller has written: impersonation needs
+            // data read from the pipe.
+            let mut caller: Option<Result<String, String>> = None;
+            serve_connection(conn, |conn, request, send| {
+                let who = caller.get_or_insert_with(|| caller_sid(conn));
+                match who {
+                    Ok(sid) => handler(sid, request, send),
+                    Err(message) => {
+                        send(&HumanResponse::Error {
+                            message: message.clone(),
+                        });
+                    }
+                }
+            })
+        })
+    }
+
+    fn run(
+        name: &str,
+        sddl: String,
+        serve: impl Fn(File) + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let first = create_instance_with(name, true, &sddl)?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let pipe = name.to_owned();
+        let serve = Arc::new(serve);
         let thread = std::thread::spawn(move || {
             let mut instance = Some(first);
             loop {
                 let conn = match instance.take() {
                     Some(c) => c,
-                    None => match create_instance(&pipe, false) {
+                    None => match create_instance_with(&pipe, false, &sddl) {
                         Ok(c) => c,
                         Err(_) => return,
                     },
@@ -132,14 +287,14 @@ impl Server {
                 // Make the next instance before this one can close (B-72).
                 // Otherwise a client that closes at once leaves a moment
                 // with no instance at all, when `connect` finds no kernel.
-                instance = create_instance(&pipe, false).ok();
+                instance = create_instance_with(&pipe, false, &sddl).ok();
                 match connected {
                     Ok(()) => {}
                     Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => {}
                     Err(_) => continue,
                 }
-                let h = handler.clone();
-                std::thread::spawn(move || serve_connection(conn, &h));
+                let s = serve.clone();
+                std::thread::spawn(move || s(conn));
             }
         });
         Ok(Self {
@@ -161,11 +316,7 @@ impl Drop for Server {
         // trying until the loop has stopped (B-72); one try could leave it
         // waiting for a client forever, and this join with it.
         while !thread.is_finished() {
-            match std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&self.name)
-            {
+            match wake(&self.name) {
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => unsafe {
                     let _ = WaitNamedPipeW(&HSTRING::from(self.name.as_str()), 100);
                 },
@@ -178,12 +329,24 @@ impl Drop for Server {
     }
 }
 
-fn serve_connection(conn: File, handler: &Arc<Handler>) {
+fn wake(name: &str) -> std::io::Result<File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(name)
+}
+
+fn serve_connection(
+    conn: File,
+    mut handle: impl FnMut(&File, HumanRequest, &mut dyn FnMut(&HumanResponse) -> bool),
+) {
     let Ok(read_half) = conn.try_clone() else {
         return;
     };
     let mut reader = BufReader::new(read_half);
-    let mut writer = conn;
+    let Ok(mut writer) = conn.try_clone() else {
+        return;
+    };
     let mut send = |r: &HumanResponse| {
         let line = serde_json::to_string(r).expect("serialize response");
         writeln!(writer, "{line}")
@@ -214,29 +377,40 @@ fn serve_connection(conn: File, handler: &Arc<Handler>) {
                 continue;
             }
         };
-        handler(request, &mut send);
+        handle(&conn, request, &mut send);
     }
 }
 
 /// Open the channel of the kernel running on `data_dir`.
 pub fn connect(data_dir: &Path) -> Result<File, String> {
     let name = pipe_name(data_dir)?;
+    connect_pipe(&name).map_err(|e| {
+        if e.is_empty() {
+            format!(
+                "no kernel is running on {} (start one with `prospero run`)",
+                data_dir.display()
+            )
+        } else {
+            e
+        }
+    })
+}
+
+/// Open the pipe `name`. An empty error: no kernel serves it.
+pub fn connect_pipe(name: &str) -> Result<File, String> {
     for _ in 0..20 {
         match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(&name)
+            .open(name)
         {
             Ok(f) => return Ok(f),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => unsafe {
                 // Every instance is taken: wait for one, without polling.
-                let _ = WaitNamedPipeW(&HSTRING::from(name.as_str()), 2000);
+                let _ = WaitNamedPipeW(&HSTRING::from(name), 2000);
             },
             Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND.0 as i32) => {
-                return Err(format!(
-                    "no kernel is running on {} (start one with `prospero run`)",
-                    data_dir.display()
-                ));
+                return Err(String::new());
             }
             Err(e) => return Err(format!("open the kernel's channel: {e}")),
         }
@@ -264,5 +438,18 @@ mod tests {
                 panic!("connection {i}: {e}");
             }
         }
+    }
+
+    #[test]
+    fn an_account_name_and_its_sid_give_the_same_sid() {
+        let me = current_user_sid().unwrap();
+        assert_eq!(account_sid(&me).unwrap(), me);
+        let name = format!(
+            "{}\\{}",
+            std::env::var("USERDOMAIN").unwrap(),
+            std::env::var("USERNAME").unwrap()
+        );
+        assert_eq!(account_sid(&name).unwrap(), me);
+        assert!(account_sid("no-such-account-prospero").is_err());
     }
 }

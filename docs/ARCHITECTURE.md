@@ -223,6 +223,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 | Work | `work.produced`, `check.passed`, `check.failed` |
 | Actions | `action.proposed`, `action.classified`, `action.approved`, `action.rejected`, `action.escalated`, `action.executed`, `action.failed`, `action.undone`, `observation.recorded`, `project.synced` |
 | Human | `escalation.raised`, `escalation.answered`, `policy.changed`, `killswitch.engaged`, `killswitch.released` |
+| Model clients | `client.refused` (D-57) |
 | Learning | `knowledge.proposed`, `knowledge.accepted`, `knowledge.rejected` |
 | Time | `timer.set`, `timer.fired` |
 | Setup | `pack.loaded`, `pack.removed`, `tool.registered`, `skill.registered` |

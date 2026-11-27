@@ -190,6 +190,9 @@ pub enum Decision {
     Reject(String),
 }
 
+/// The irreversible class (`ARCHITECTURE.md` section 8).
+pub const IRREVERSIBLE: u8 = 3;
+
 /// Execute, escalate to the human, or reject (FR-ACT-6).
 pub fn decide(facts: &ActionFacts, threshold: u8) -> Decision {
     if !facts.tool_known {
@@ -223,6 +226,16 @@ pub fn decide(facts: &ActionFacts, threshold: u8) -> Decision {
     }
     if let Some(reason) = &facts.over_budget {
         return Decision::Reject(reason.clone());
+    }
+    // D-58: until approvals are signed by an owner device (chat stage B),
+    // an approval proves only that something running as the owner's
+    // account answered, so no approval may let an irreversible action
+    // through, from any front end.
+    if facts.class >= IRREVERSIBLE {
+        return Decision::Reject(format!(
+            "class {} actions are rejected, not escalated, until approvals are signed by an              owner device (D-58)",
+            facts.class
+        ));
     }
     if facts.class >= threshold {
         return Decision::Escalate(format!(
@@ -291,13 +304,19 @@ mod tests {
         assert!(check_tightens("rate.t", &json!(100)).is_ok());
     }
 
-    /// FR-POL-2: the threshold routes each class.
+    /// FR-POL-2: the threshold routes each class. Class 3 is rejected at
+    /// every threshold until approvals are signed (FR-AUTH-11, D-58).
     #[test]
     fn the_threshold_routes_each_class() {
         for threshold in 0..=3u8 {
             for class in 0..=3u8 {
                 let d = decide(&facts(class), threshold);
-                if class >= threshold {
+                if class == IRREVERSIBLE {
+                    assert!(
+                        matches!(&d, Decision::Reject(r) if r.contains("D-58")),
+                        "{class} at {threshold}: {d:?}"
+                    );
+                } else if class >= threshold {
                     assert!(matches!(d, Decision::Escalate(_)), "{class} at {threshold}");
                 } else {
                     assert_eq!(d, Decision::Execute, "{class} at {threshold}");

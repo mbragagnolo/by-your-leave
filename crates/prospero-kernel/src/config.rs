@@ -71,6 +71,43 @@ struct ConfigFile {
     orchestrator: Option<OrchestratorFile>,
     #[serde(default = "default_max_goal_depth")]
     max_goal_depth: u32,
+    /// The model clients allowed on the client channel (D-56).
+    #[serde(default)]
+    clients: Vec<ClientConfig>,
+}
+
+/// One model client, such as a chat, as the installation names it (D-56):
+/// the operating-system account it runs under, which is its credential,
+/// and its limits. Only the human sets them, here.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientConfig {
+    /// The actor name on every event the client causes.
+    pub name: String,
+    /// `DOMAIN\user`, `user`, or a SID (`S-1-...`).
+    pub account: String,
+    /// Daily budgets (D-47), over every goal whose root it submitted. None
+    /// means no limit of the client's own; the global ones still hold.
+    #[serde(default)]
+    pub day: ClientDay,
+    /// Goals it may submit in any hour.
+    #[serde(default = "default_goals_per_hour")]
+    pub goals_per_hour: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientDay {
+    #[serde(default)]
+    pub spend_micros: Option<u64>,
+    #[serde(default)]
+    pub model_calls: Option<u64>,
+    #[serde(default)]
+    pub actions: Option<u64>,
+}
+
+fn default_goals_per_hour() -> u64 {
+    20
 }
 
 /// The orchestrator as the configuration file gives it (D-46): a model or a
@@ -148,6 +185,8 @@ pub struct Config {
     /// orchestrator submits for a need is one deeper than the goal that had
     /// it.
     pub max_goal_depth: u32,
+    /// The model clients allowed on the client channel (D-56).
+    pub clients: Vec<ClientConfig>,
 }
 
 /// One pack as the kernel runs it (FR-PACK-1): its roles, criteria and
@@ -689,6 +728,7 @@ impl Config {
             tool_sandbox: file.tool_sandbox,
             packs: BTreeMap::new(),
             max_goal_depth: file.max_goal_depth,
+            clients: file.clients,
         };
         config.check()?;
         if names.iter().any(|n| n == ORCHESTRATOR) {
@@ -909,6 +949,42 @@ impl Config {
                         max_invocations_per_goal, max_failed_checks, max_parallel and \
                         max_goal_depth must be at least 1"
                 .into());
+        }
+        let mut names = std::collections::BTreeSet::new();
+        let mut accounts = std::collections::BTreeSet::new();
+        for c in &self.clients {
+            if c.name.is_empty()
+                || !c
+                    .name
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+            {
+                return Err(format!(
+                    "config: client `{}`: a client's name is letters, digits, `-` and `_`",
+                    c.name
+                ));
+            }
+            if !names.insert(c.name.as_str()) {
+                return Err(format!("config: client `{}` is named twice", c.name));
+            }
+            if c.account.trim().is_empty() {
+                return Err(format!("config: client `{}` names no account", c.name));
+            }
+            // The account is the credential: two clients on one account
+            // could not be told apart (D-56).
+            if !accounts.insert(c.account.to_lowercase()) {
+                return Err(format!(
+                    "config: client `{}` shares its account with another client; each \
+                     client needs an account of its own",
+                    c.name
+                ));
+            }
+            if c.goals_per_hour == 0 {
+                return Err(format!(
+                    "config: client `{}`: goals_per_hour must be at least 1",
+                    c.name
+                ));
+            }
         }
         for (name, adapter) in &self.adapters {
             for s in &adapter.needs {

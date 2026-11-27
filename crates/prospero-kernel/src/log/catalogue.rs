@@ -67,6 +67,8 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("policy.changed", 1),
     ("killswitch.engaged", 1),
     ("killswitch.released", 1),
+    // Model clients (D-56)
+    ("client.refused", 1),
     // Learning
     ("knowledge.proposed", 1),
     ("knowledge.accepted", 1),

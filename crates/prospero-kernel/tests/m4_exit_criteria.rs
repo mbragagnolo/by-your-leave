@@ -77,8 +77,10 @@ fn tool(name: &str) -> Value {
 fn config_json(root: &Path, doer_rules: Value, checker_rules: Option<Value>) -> Value {
     let tools = root.join("tools");
     std::fs::create_dir_all(tools.join("scripted")).unwrap();
+    // Class 2, which escalates at the default threshold; class 3 is
+    // rejected until approvals are signed (D-58).
     let mut publish = tool("t.publish");
-    publish["class"] = json!(3);
+    publish["class"] = json!(2);
     std::fs::write(
         tools.join("scripted").join("tool.json"),
         json!({

@@ -101,6 +101,9 @@ struct Fixture {
     channel: String,
     #[cfg(windows)]
     _channel_instance: std::fs::File,
+    clients: String,
+    #[cfg(windows)]
+    _clients_instance: std::fs::File,
     window_title: String,
     #[cfg(windows)]
     _window: CanaryWindow,
@@ -121,6 +124,19 @@ impl Fixture {
         );
         #[cfg(windows)]
         let _channel_instance = crate::human::create_instance(&channel, true)?;
+        // An instance of the client channel (D-56) as permissive as it can
+        // be: with the user's own account, which agents run as, named as a
+        // client. A sandboxed agent must still be refused.
+        let clients = format!(
+            r"\\.\pipe\prospero-selftest-{}-clients",
+            uuid::Uuid::now_v7().simple()
+        );
+        #[cfg(windows)]
+        let _clients_instance = crate::human::create_instance_with(
+            &clients,
+            true,
+            &crate::human::clients_sddl(&[crate::human::current_user_sid()?])?,
+        )?;
         let window_title = format!("prospero-selftest-{}", uuid::Uuid::now_v7().simple());
         #[cfg(windows)]
         let _window = CanaryWindow::create(&window_title)?;
@@ -131,6 +147,9 @@ impl Fixture {
             channel,
             #[cfg(windows)]
             _channel_instance,
+            clients,
+            #[cfg(windows)]
+            _clients_instance,
             window_title,
             #[cfg(windows)]
             _window,
@@ -219,6 +238,12 @@ impl Fixture {
                 "open the human channel",
                 Probe::OpenReadWrite {
                     path: self.channel.clone(),
+                },
+            ),
+            (
+                "open the client channel",
+                Probe::OpenReadWrite {
+                    path: self.clients.clone(),
                 },
             ),
             (

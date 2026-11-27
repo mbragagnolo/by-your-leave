@@ -102,6 +102,8 @@ struct Entry {
 pub struct Supervisor {
     engaged: AtomicBool,
     reason: Mutex<Option<String>>,
+    /// The model client that engaged it, if one did (D-57).
+    by_client: Mutex<Option<String>>,
     running: Mutex<Vec<Entry>>,
     next: AtomicU64,
     timed_out: Mutex<HashSet<EventId>>,
@@ -111,11 +113,18 @@ impl Supervisor {
     /// Engage the kill switch: no action executes from now on, and every
     /// running tool is stopped.
     pub fn engage(&self, reason: &str) {
+        self.engage_by(reason, None);
+    }
+
+    /// Engage it, as the human (`None`) or as a model client.
+    pub fn engage_by(&self, reason: &str, client: Option<&str>) {
         self.engaged.store(true, Ordering::SeqCst);
-        self.reason
-            .lock()
-            .unwrap()
-            .get_or_insert_with(|| reason.to_owned());
+        let mut first = self.reason.lock().unwrap();
+        if first.is_none() {
+            *first = Some(reason.to_owned());
+            *self.by_client.lock().unwrap() = client.map(str::to_owned);
+        }
+        drop(first);
         for e in self.running.lock().unwrap().iter_mut() {
             if e.kind == Kind::Tool {
                 e.proc.kill();
@@ -126,6 +135,12 @@ impl Supervisor {
     pub fn release(&self) {
         self.engaged.store(false, Ordering::SeqCst);
         *self.reason.lock().unwrap() = None;
+        *self.by_client.lock().unwrap() = None;
+    }
+
+    /// The model client that engaged it, while it is engaged by one.
+    pub fn engaged_by_client(&self) -> Option<String> {
+        self.by_client.lock().unwrap().clone()
     }
 
     pub fn is_engaged(&self) -> bool {

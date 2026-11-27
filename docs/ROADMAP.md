@@ -158,6 +158,8 @@ The stages of `CHAT_REQUIREMENTS.md` section 7. The product owner put stage A be
 
 ### Stage A. Chat in a terminal, through MCP
 
+**Built** (D-56 to D-59, B-86), except the manual check under a second account; see `milestones/CHAT_A.md` and `CHAT_SETUP.md`.
+
 **Build:**
 - the client channel, a second pipe, and with it:
   - clients named by operating-system account;
