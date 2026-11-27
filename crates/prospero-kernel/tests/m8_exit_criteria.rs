@@ -229,6 +229,19 @@ fn style_texts(k: &Kernel, goal: GoalId) -> Vec<String> {
 /// only the work written by the learner's version. The learner, on its own
 /// model, proposes `NEW_STYLE`.
 fn learning_setup(root: &Path, writer_reads_first: bool) -> PathBuf {
+    learning_setup_with(
+        root,
+        writer_reads_first,
+        json!([{ "text": work(json!({
+            "skill": "style",
+            "content": NEW_STYLE,
+            "rationale": "Three notes failed for being too long."
+        })) }]),
+    )
+}
+
+/// As `learning_setup`, with the learner's model answering by `learner`.
+fn learning_setup_with(root: &Path, writer_reads_first: bool, learner: Value) -> PathBuf {
     let mut writer_rules = vec![
         json!({ "when_contains": "NEW-STYLE", "text": work(json!({ "summary": "WORK-B" })) }),
         json!({ "when_contains": "OLD-STYLE", "text": work(json!({ "summary": "WORK-A" })) }),
@@ -259,13 +272,7 @@ fn learning_setup(root: &Path, writer_reads_first: bool) -> PathBuf {
                   "text": work(json!({ "passed": true, "reasons": [] })) },
                 { "text": work(json!({ "passed": false, "reasons": ["the note is too long"] })) }
             ])),
-            "l": model("scripted-l", json!([
-                { "text": work(json!({
-                    "skill": "style",
-                    "content": NEW_STYLE,
-                    "rationale": "Three notes failed for being too long."
-                })) }
-            ]))
+            "l": model("scripted-l", learner)
         }),
         json!({ "learner": { "model": "l", "instructions": LEARNER, "after_failures": 3 } }),
     )
@@ -1017,4 +1024,115 @@ fn retention_expires_old_content_but_keeps_every_event_and_the_chain() {
     assert_eq!(esc.as_array().unwrap().len(), 1);
     assert!(log::verify(dir.path().join("data").join("log.db")).is_ok());
     drop(k);
+}
+
+// ---------------------------------------------------------------------------
+// Findings from the first real-model run (B-89).
+// ---------------------------------------------------------------------------
+
+/// The learner may hand in edits instead of the whole text; the kernel
+/// applies them to the text it gave, and logs the text that results. An
+/// edit whose `old` text is not in the skill once is refused, with the
+/// reason, and the learner tries again.
+#[test]
+fn the_learner_hands_in_edits_and_the_kernel_applies_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let edits = |old: &str| {
+        work(json!({
+            "skill": "style",
+            "edits": [{ "old": old, "new": "NEW-STYLE: write short notes." }],
+            "rationale": "Three notes failed for being too long."
+        }))
+    };
+    let cfg = learning_setup_with(
+        dir.path(),
+        false,
+        json!([
+            { "when_contains": "occurs 0 times", "text": edits("OLD-STYLE: write long notes.") },
+            { "text": edits("a line the skill does not have") }
+        ]),
+    );
+    let mut k = open(dir.path(), &cfg);
+    submit(&mut k, "Write a note");
+    k.run_until_idle().unwrap();
+    let ev = events(&k);
+    let rejected = of_type(&ev, "role.output_rejected");
+    assert!(
+        rejected.iter().any(|r| r.payload["reasons"][0]
+            .as_str()
+            .unwrap()
+            .contains("edit 1: its `old` text occurs 0 times")),
+        "{rejected:?}"
+    );
+    let p = of_type(&ev, "knowledge.proposed")[0];
+    assert_eq!(p.payload["file"], "SKILL.md");
+    let text = k
+        .log()
+        .get_json(p.payload["content"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(text, NEW_STYLE);
+    let listed = ok(k.handle_human(HumanRequest::Knowledge));
+    assert_eq!(listed[0]["content"], NEW_STYLE);
+    assert_eq!(listed[0]["base_content"], OLD_STYLE);
+}
+
+/// A goal stopped while its role works gets nothing more from that role:
+/// the role's process ends, and what it would have handed in is not logged.
+/// The model call it had out is still logged, as every call is.
+#[test]
+fn a_goal_stopped_while_its_role_works_gets_nothing_more_from_it() {
+    use prospero_kernel::kernel::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(
+        dir.path(),
+        json!([{
+            "name": "writer", "subscribes": ["goal.submitted"], "model": "w",
+            "instructions": WRITER, "skills": ["style"],
+            "output_schema": { "type": "object", "required": ["summary"] }
+        }]),
+        json!({ "w": model("scripted-w", json!([
+            { "sleep_ms": 4000, "text": load("style") }
+        ])) }),
+        json!({}),
+    );
+    let mut k = open(dir.path(), &cfg);
+    let goal = submit(&mut k, "Write a note");
+    // The cancel arrives while the model call is out.
+    let tx = k.commands();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let (reply, answer) = std::sync::mpsc::channel();
+        tx.send(Command::Human {
+            request: HumanRequest::CancelGoal {
+                goal: goal.to_string(),
+                reason: "Not needed after all.".into(),
+            },
+            reply,
+        })
+        .unwrap();
+        answer.recv().unwrap()
+    });
+    k.run_until_idle().unwrap();
+    assert!(matches!(
+        canceller.join().unwrap(),
+        HumanResponse::Ok { .. }
+    ));
+    let ev = goal_events(&k, goal);
+    let failed = ev
+        .iter()
+        .position(|e| e.event_type == "goal.failed")
+        .expect("the goal is stopped");
+    let after: Vec<&str> = ev[failed + 1..]
+        .iter()
+        .map(|e| e.event_type.as_str())
+        .collect();
+    assert!(
+        after
+            .iter()
+            .all(|t| ["model.called", "timer.set", "timer.fired"].contains(t)),
+        "{after:?}"
+    );
+    assert!(of_type(&ev, "skill.loaded").is_empty());
+    assert_eq!(of_type(&ev, "model.called").len(), 1);
 }
