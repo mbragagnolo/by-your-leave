@@ -339,6 +339,45 @@ fn a_tool_folder_relative_to_the_configuration_file_works() {
     assert!(projects.join("alpha").join("rel.txt").exists());
 }
 
+/// Reported by `shoggoth` on v0.8.1: with a relative `--data`, the tool's
+/// commits were fetched from a bundle path that `git`, run in the project's
+/// folder, could not find, so every sandboxed call failed on the way back.
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_relative_data_folder_brings_the_tools_commits_back() {
+    image();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let here = std::env::current_dir().unwrap();
+    let data = pathdiff_of(&dir.path().join("data"), &here);
+    assert!(data.is_relative(), "{}", data.display());
+    let projects = projects(dir.path());
+    let steps = json!([{ "write": "/project/back.txt", "text": "b\n" }, { "commit": "back" }]);
+    let mut k = open(&data, config(&projects, steps, json!({})));
+    let (_, ev) = run_goal(&mut k, false);
+    let result = result_of(&k, &ev);
+    assert!(step_results(&result).iter().all(|s| s.0), "{result}");
+    let alpha = projects.join("alpha");
+    assert_eq!(
+        git(&alpha, &["rev-parse", "HEAD"]),
+        result["commit"].as_str().unwrap()
+    );
+}
+
+/// `path` relative to `base`, through their common ancestor.
+fn pathdiff_of(path: &Path, base: &Path) -> PathBuf {
+    let common = base
+        .components()
+        .zip(path.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut relative = PathBuf::new();
+    for _ in base.components().skip(common) {
+        relative.push("..");
+    }
+    relative.extend(path.components().skip(common));
+    relative
+}
+
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn a_sandboxed_tool_sees_nothing_of_the_host() {
