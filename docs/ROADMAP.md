@@ -123,7 +123,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## M7. Upward interface and orchestrator
 
-**Built** (D-46 to D-48, B-83, B-84) in v0.9.0. The orchestrator is a role the kernel hosts; see `milestones/M7.md`.
+**Built** (D-46 to D-48, B-83, B-84) in v0.9.0; findings from a real-model run fixed in B-85 (v0.9.1). The orchestrator is a role the kernel hosts; see `milestones/M7.md`.
 
 **Build:** the four-operation interface, capability descriptors, the waiting state for needs, resume, parent and root goal links, depth and spend bounds per root goal, pack-level and global budgets, the orchestrator itself.
 

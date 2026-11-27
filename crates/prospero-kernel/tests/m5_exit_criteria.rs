@@ -1341,6 +1341,9 @@ fn a_failed_task_leaves_the_goal_open_and_asks_the_human() {
         "{reason}"
     );
     assert!(reason.contains("Completed: `body` (writer)"), "{reason}");
+    // Nothing runs after a stop: a task begun and not finished is
+    // unfinished, not "still running" (B-85).
+    assert!(reason.contains("Unfinished: none"), "{reason}");
 }
 
 #[test]

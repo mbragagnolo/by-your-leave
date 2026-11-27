@@ -142,9 +142,10 @@ pub struct GoalView {
 pub struct DayView {
     /// A pack's name, or `kernel` for the installation.
     pub scope: String,
-    pub spend_micros: u64,
-    pub model_calls: u64,
-    pub actions: u64,
+    /// Each limit, or null where none is set.
+    pub spend_micros: Option<u64>,
+    pub model_calls: Option<u64>,
+    pub actions: Option<u64>,
     pub used_spend_micros: u64,
     pub used_model_calls: u64,
     pub used_actions: u64,

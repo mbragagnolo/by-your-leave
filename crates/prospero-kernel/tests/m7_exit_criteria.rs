@@ -274,6 +274,9 @@ fn a_request_spanning_both_domains_is_split_into_goals_that_run_in_parallel() {
         "notes: Writes short notes",
         "errands: Plans errands",
         "Get ready for the party",
+        // It is told a goal may name its project, and what happens if not.
+        "`project` is optional",
+        "leaves it out works in the project of the request",
     ] {
         assert!(sent.contains(expected), "missing {expected:?} in {sent}");
     }
@@ -319,6 +322,18 @@ fn a_request_spanning_both_domains_is_split_into_goals_that_run_in_parallel() {
     // The request is completed once both are.
     let r = result(&mut k, request);
     assert_eq!(r["goal"]["status"], "completed", "{r}");
+    // Its result shows what each of its goals did (B-85).
+    let goals = r["goals"].as_array().expect("the request's goals");
+    let mut summaries: Vec<&str> = goals
+        .iter()
+        .map(|g| {
+            assert_eq!(g["goal"]["parent"], request.to_string());
+            assert_eq!(g["finished"], true);
+            g["output"]["summary"].as_str().unwrap()
+        })
+        .collect();
+    summaries.sort();
+    assert_eq!(summaries, ["a list", "a note"]);
     let s = status(&mut k);
     let sub = s
         .goals
@@ -625,9 +640,15 @@ fn two_packs_each_within_their_own_limits_are_stopped_by_a_global_limit() {
     );
     let s = status(&mut k);
     let global = s.days.iter().find(|d| d.scope == "kernel").unwrap();
-    assert_eq!((global.model_calls, global.used_model_calls), (3, 3));
+    assert_eq!((global.model_calls, global.used_model_calls), (Some(3), 3));
     let errands = s.days.iter().find(|d| d.scope == "errands").unwrap();
-    assert_eq!((errands.model_calls, errands.used_model_calls), (2, 1));
+    assert_eq!(
+        (errands.model_calls, errands.used_model_calls),
+        (Some(2), 1)
+    );
+    // A limit the pack does not set is none, not the largest number (B-85).
+    assert_eq!((errands.spend_micros, errands.actions), (None, None));
+    assert_eq!(global.spend_micros, Some(10_000_000));
 
     // A pack's own daily limit stops it too, and only the daily budgets
     // are global.
@@ -668,6 +689,64 @@ fn a_packs_own_daily_limit_stops_it_and_not_the_other() {
         held.question
     );
     assert_eq!(result(&mut k, goals[2])["goal"]["status"], "produced");
+}
+
+/// A handler role calls no model, so a model-call budget of zero does not
+/// hold it; the first role that calls a model is held instead (B-85). Found
+/// by `shoggoth`, whose scaffolder was held at a budget of no model calls.
+#[test]
+fn a_model_call_budget_holds_a_model_role_and_not_a_handler() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = json!([
+        { "when_contains": NOTES, "text": work(json!({ "summary": "a note" })) }
+    ]);
+    let handler = bin("prospero-handler-scripted");
+    // It acts, and is invoked again once the action has run, as shoggoth's
+    // scaffolder was: that second invocation is where it was held.
+    let steps = json!([
+        { "action": { "tool": "t.none", "arguments": {} } },
+        { "work": { "summary": "scaffolded" } }
+    ]);
+    let roles = json!({ "roles": [
+        { "name": "scaffold", "subscribes": ["goal.submitted"],
+          "handler": handler.to_string_lossy(),
+          "instructions": steps.to_string(), "tools": ["t.none"],
+          "output_schema": { "type": "object", "required": ["summary"] } }
+    ] });
+    let cfg = setup(dir.path(), rules, false, roles, json!({}));
+    let mut k = open(dir.path(), &cfg);
+    ok(k.handle_human(HumanRequest::SetPolicy {
+        key: "budget.day.model_calls".into(),
+        value: json!(0),
+        pack: Some("notes".into()),
+        global: false,
+    }));
+    let goal = submit(&mut k, Some("notes"), "Set up the project");
+    k.run_until_idle().unwrap();
+    assert!(
+        status(&mut k).escalations.is_empty(),
+        "the handler was held"
+    );
+    let r = result(&mut k, goal);
+    assert_eq!(r["output"]["summary"], "scaffolded", "{r}");
+    let ev = events(&k);
+    assert_eq!(of_type(&ev, "action.executed").len(), 1);
+    assert_eq!(of_type(&ev, "model.called").len(), 0);
+
+    // A role that calls a model, under the same budget, is held.
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(dir.path(), json!([]), false, json!({}), json!({}));
+    let mut k = open(dir.path(), &cfg);
+    ok(k.handle_human(HumanRequest::SetPolicy {
+        key: "budget.day.model_calls".into(),
+        value: json!(0),
+        pack: Some("notes".into()),
+        global: false,
+    }));
+    let goal = submit(&mut k, Some("notes"), "Write a note");
+    k.run_until_idle().unwrap();
+    let held = budget_hold(&mut k, goal);
+    assert!(held.question.contains("`writer`"), "{}", held.question);
 }
 
 /// The budget escalation waiting for a goal (B-84).
