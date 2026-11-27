@@ -729,6 +729,7 @@ fn the_human_sets_policy_for_one_pack() {
         key: "threshold".into(),
         value: json!(1),
         pack: pack.map(str::to_owned),
+        global: false,
     };
     let e = refused(k.handle_human(set(None)));
     assert!(e.contains("name the pack"), "{e}");

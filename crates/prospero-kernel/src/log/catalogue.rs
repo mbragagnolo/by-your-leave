@@ -23,6 +23,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     // Goals
     ("goal.submitted", 1),
     ("goal.submitted", 2),
+    ("goal.submitted", 3),
     ("goal.completed", 1),
     ("goal.failed", 1),
     ("goal.cancelled", 1),
@@ -34,7 +35,9 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("task.reopened", 1),
     ("task.blocked", 1),
     ("task.resumed", 1),
+    ("task.resumed", 2),
     ("task.timed_out", 1),
+    ("goals.routed", 1),
     // Roles
     ("role.invoked", 1),
     ("role.output_rejected", 1),
@@ -59,6 +62,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("observation.recorded", 1),
     // Human
     ("escalation.raised", 1),
+    ("escalation.raised", 2),
     ("escalation.answered", 1),
     ("policy.changed", 1),
     ("killswitch.engaged", 1),

@@ -233,6 +233,10 @@ fn every_catalogue_type_accepts_a_valid_payload() {
         ("task.blocked", json!({ "need": "n" })),
         ("task.resumed", json!({ "reason": "r" })),
         ("task.timed_out", json!({ "timer_id": uuid })),
+        (
+            "goals.routed",
+            json!({ "goals": [{ "pack": "p", "description": "d" }] }),
+        ),
         ("role.invoked", json!({ "role": "doer", "attempt": 1 })),
         (
             "role.output_rejected",
@@ -318,10 +322,22 @@ fn every_catalogue_type_accepts_a_valid_payload() {
         "a catalogue type has no sample here"
     );
     // Later versions whose sample differs from the first version's.
-    let later: HashMap<(&str, u32), serde_json::Value> = HashMap::from([(
-        ("action.classified", 2),
-        json!({ "class": 1, "basis": "b", "amount": 12 }),
-    )]);
+    let later: HashMap<(&str, u32), serde_json::Value> = HashMap::from([
+        (
+            ("action.classified", 2),
+            json!({ "class": 1, "basis": "b", "amount": 12 }),
+        ),
+        (
+            ("goal.submitted", 3),
+            json!({ "description": "d", "parent": uuid, "depth": 1 }),
+        ),
+        (
+            ("task.resumed", 2),
+            json!({ "blocked": uuid, "met": true, "outcomes": [
+                { "goal": uuid, "pack": "p", "status": "completed", "summary": "s" }
+            ] }),
+        ),
+    ]);
     for (ty, v) in types {
         let payload = later
             .get(&(ty.as_str(), v))

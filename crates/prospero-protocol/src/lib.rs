@@ -149,6 +149,10 @@ pub struct RoleSpec {
     /// Skills the role may load (D-41): name and what each is for.
     #[serde(default)]
     pub skills: Vec<SkillSpec>,
+    /// Whether the role may propose a need (D-48): only while an
+    /// orchestrator is there to route it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -230,6 +234,16 @@ pub enum Step {
         checker: String,
         passed: bool,
         reasons: Vec<String>,
+    },
+    /// A need the role had (D-48), and what came of it once the task
+    /// resumed: whether it was met, and each routed goal's outcome.
+    Need {
+        text: String,
+        met: Option<bool>,
+        #[serde(default)]
+        outcomes: Vec<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
     },
 }
 

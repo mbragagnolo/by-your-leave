@@ -807,6 +807,7 @@ mod tests {
             &json!({ "type": "object" }),
             &[],
             &[],
+            false,
         ));
         let l = launch(&c, &home(), Path::new("s.txt"), "t").unwrap();
         assert!(l.wrapped);

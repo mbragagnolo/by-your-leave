@@ -66,7 +66,35 @@ struct ConfigFile {
     tool_sandbox: BTreeMap<String, ToolSandboxConfig>,
     #[serde(default)]
     roles: Vec<RoleConfig>,
+    /// The orchestrator (D-46), if the installation has one.
+    #[serde(default)]
+    orchestrator: Option<OrchestratorFile>,
+    #[serde(default = "default_max_goal_depth")]
+    max_goal_depth: u32,
 }
+
+/// The orchestrator as the configuration file gives it (D-46): a model or a
+/// handler, and its instructions. Everything else about it is fixed: it is
+/// woken by goals submitted to no pack and by needs, it is granted no tool,
+/// and its work is a list of goals.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OrchestratorFile {
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    handler: Option<String>,
+    #[serde(default)]
+    instructions: String,
+    #[serde(default)]
+    instructions_file: Option<PathBuf>,
+    #[serde(default)]
+    clock: bool,
+}
+
+/// The reserved scope of the orchestrator's events (D-46). No pack may take
+/// the name.
+pub const ORCHESTRATOR: &str = "orchestrator";
 
 /// The installation's configuration and the packs it runs.
 #[derive(Debug, Clone)]
@@ -113,8 +141,13 @@ pub struct Config {
     /// container image it runs in (D-44). Images belong to the installation,
     /// not to a pack, and are built or pulled by it: the kernel never fetches.
     pub tool_sandbox: BTreeMap<String, ToolSandboxConfig>,
-    /// The packs, by name.
+    /// The packs, by name. The orchestrator, if configured, is among them
+    /// as the pack `orchestrator` (D-46), with its one role.
     pub packs: BTreeMap<String, Pack>,
+    /// How deep a tree of goals may grow (FR-UP-5, D-48): a goal the
+    /// orchestrator submits for a need is one deeper than the goal that had
+    /// it.
+    pub max_goal_depth: u32,
 }
 
 /// One pack as the kernel runs it (FR-PACK-1): its roles, criteria and
@@ -220,6 +253,9 @@ pub struct Deadlines {
     pub action_s: u64,
     /// An escalation not answered within this is rejected (D-36).
     pub escalation_s: u64,
+    /// A need with no outcome within this times out, and its task fails
+    /// (FR-UP-3, D-48).
+    pub need_s: u64,
 }
 
 impl Default for Deadlines {
@@ -228,6 +264,7 @@ impl Default for Deadlines {
             invocation_s: 15 * 60,
             action_s: 10 * 60,
             escalation_s: 24 * 60 * 60,
+            need_s: 24 * 60 * 60,
         }
     }
 }
@@ -445,6 +482,10 @@ pub struct RoleConfig {
     /// Skills this role may load (FR-SKL-1), by name. A skill grants no tool.
     #[serde(default)]
     pub skills: Vec<String>,
+    /// The orchestrator's role (D-46): its work is a list of goals, each for
+    /// a pack. Never set by a pack.
+    #[serde(skip)]
+    pub routes: bool,
 }
 
 fn default_max_attempts() -> u32 {
@@ -461,6 +502,35 @@ fn default_max_invocations_per_goal() -> u32 {
 
 fn default_max_failed_checks() -> u32 {
     3
+}
+
+fn default_max_goal_depth() -> u32 {
+    3
+}
+
+/// The orchestrator's work: goals, each for one pack (D-46). Which packs
+/// exist is checked by the kernel, which knows what is loaded.
+pub fn routing_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "goals": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "pack": { "type": "string", "minLength": 1 },
+                        "description": { "type": "string", "minLength": 1 },
+                        "project": { "type": "string", "minLength": 1 }
+                    },
+                    "required": ["pack", "description"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["goals"],
+        "additionalProperties": false
+    })
 }
 
 fn default_max_parallel() -> u32 {
@@ -529,7 +599,9 @@ pub fn plan_schema(fields: &Value) -> Value {
 impl RoleConfig {
     /// The schema this role's work must match.
     pub fn work_schema(&self) -> Value {
-        if self.checks.is_some() {
+        if self.routes {
+            routing_schema()
+        } else if self.checks.is_some() {
             verdict_schema()
         } else if self.plans {
             plan_schema(&self.output_schema)
@@ -616,8 +688,14 @@ impl Config {
             projects: file.projects,
             tool_sandbox: file.tool_sandbox,
             packs: BTreeMap::new(),
+            max_goal_depth: file.max_goal_depth,
         };
         config.check()?;
+        if names.iter().any(|n| n == ORCHESTRATOR) {
+            return Err(format!(
+                "config: `{ORCHESTRATOR}` is the orchestrator's name; no pack may take it"
+            ));
+        }
         if inline {
             let mut roles = file.roles;
             resolve_role_files(&mut roles, base)?;
@@ -649,13 +727,73 @@ impl Config {
                 config.packs.insert(name, pack);
             }
         }
+        if let Some(o) = file.orchestrator {
+            let pack = config.orchestrator_pack(o, base)?;
+            config.packs.insert(ORCHESTRATOR.into(), pack);
+        }
         Ok(config)
+    }
+
+    /// The orchestrator as the kernel runs it: the reserved pack
+    /// `orchestrator` with one role, under the installation's caps (D-46).
+    fn orchestrator_pack(&self, o: OrchestratorFile, base: &Path) -> Result<Pack, String> {
+        let mut roles = vec![RoleConfig {
+            name: ORCHESTRATOR.into(),
+            subscribes: vec!["goal.submitted".into()],
+            checks: None,
+            plans: false,
+            model: o.model,
+            handler: o.handler,
+            instructions: o.instructions,
+            instructions_file: o.instructions_file,
+            output_schema: Value::Null,
+            tools: vec![],
+            tool_arguments: BTreeMap::new(),
+            clock: o.clock,
+            skills: vec![],
+            routes: true,
+        }];
+        resolve_role_files(&mut roles, base)
+            .map_err(|e| e.replace("role `orchestrator`", "the orchestrator"))?;
+        let mut pack = Pack {
+            name: ORCHESTRATOR.into(),
+            description: Some("Routes goals and needs to packs (D-46).".into()),
+            version: String::new(),
+            dir: None,
+            roles,
+            criteria: BTreeMap::new(),
+            limits: BTreeMap::new(),
+            final_review: false,
+            tool_classes: BTreeMap::new(),
+            max_attempts: self.max_attempts,
+            max_invocations_per_goal: self.max_invocations_per_goal,
+            max_failed_checks: self.max_failed_checks,
+            deadlines: self.deadlines.clone(),
+        };
+        pack.version = inline_version(&pack);
+        self.check_pack(&pack)?;
+        Ok(pack)
+    }
+
+    /// The packs goals can be submitted to: every loaded pack but the
+    /// orchestrator.
+    pub fn user_packs(&self) -> impl Iterator<Item = &Pack> {
+        self.packs.values().filter(|p| p.name != ORCHESTRATOR)
+    }
+
+    pub fn orchestrator(&self) -> Option<&Pack> {
+        self.packs.get(ORCHESTRATOR)
     }
 
     /// Read the pack `name` from `pack_dirs` and check it against this
     /// installation, as at start: also for a pack loaded or replaced while
     /// the kernel runs (FR-PACK-2).
     pub fn load_pack(&self, name: &str) -> Result<Pack, String> {
+        if name == ORCHESTRATOR {
+            return Err(format!(
+                "`{ORCHESTRATOR}` is the orchestrator's name; no pack may take it"
+            ));
+        }
         let (dir, file, hash) = crate::pack::find(&self.pack_dirs, name)?;
         let named = |e: String| format!("pack `{name}`: {}", e.trim_start_matches("config: "));
         let mut roles = file.roles;
@@ -677,6 +815,12 @@ impl Config {
                 "deadlines.escalation_s",
                 file.deadlines.escalation_s,
                 self.deadlines.escalation_s,
+            )
+            .map_err(named)?,
+            need_s: tighten(
+                "deadlines.need_s",
+                file.deadlines.need_s,
+                self.deadlines.need_s,
             )
             .map_err(named)?,
         };
@@ -759,10 +903,11 @@ impl Config {
             || self.max_invocations_per_goal == 0
             || self.max_failed_checks == 0
             || self.max_parallel == 0
+            || self.max_goal_depth == 0
         {
             return Err("config: max_attempts, max_model_calls_per_invocation, \
-                        max_invocations_per_goal, max_failed_checks and max_parallel must be \
-                        at least 1"
+                        max_invocations_per_goal, max_failed_checks, max_parallel and \
+                        max_goal_depth must be at least 1"
                 .into());
         }
         for (name, adapter) in &self.adapters {

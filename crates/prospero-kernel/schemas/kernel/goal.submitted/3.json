@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/goal.submitted/3",
+  "title": "goal.submitted",
+  "description": "A goal-setter submits a goal. Envelope goal ID is the new goal, and its root goal ID the root of its tree. `parent` is the goal that caused it, for a goal the orchestrator submitted (FR-UP-4), and `depth` its distance from the root (FR-UP-5). `project` names the workspace it applies to (D-40); `simulate` runs it against simulators (FR-ACT-9).",
+  "type": "object",
+  "properties": {
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "simulate": {
+      "type": "boolean"
+    },
+    "parent": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "depth": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": [
+    "description",
+    "parent",
+    "depth"
+  ],
+  "additionalProperties": false
+}

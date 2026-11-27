@@ -56,6 +56,15 @@ pub enum HumanRequest {
         /// pack is loaded.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pack: Option<String>,
+        /// Change the installation's policy, for every pack together: only
+        /// the daily budgets (D-47).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        global: bool,
+    },
+    /// A goal's status and result (FR-UP-1): its work, once produced or
+    /// completed, or why it failed.
+    GoalResult {
+        goal: String,
     },
     /// Every loaded pack, with its version and policy (`PackView`).
     Packs,
@@ -102,6 +111,10 @@ pub struct StatusView {
     /// Each loaded pack's policy, by pack name.
     #[serde(default)]
     pub packs: Vec<PolicyView>,
+    /// The daily budgets: the installation's, and each pack's that has one
+    /// (D-47), with what has been used today (UTC).
+    #[serde(default)]
+    pub days: Vec<DayView>,
     /// The reason it was engaged, while it is engaged.
     pub kill_switch: Option<String>,
 }
@@ -116,6 +129,25 @@ pub struct GoalView {
     /// `submitted`, `working`, `produced`, `completed` or `failed`.
     pub status: String,
     pub detail: Option<String>,
+    /// The goal that caused it, for a goal the orchestrator submitted
+    /// (FR-UP-4), and its root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+}
+
+/// A daily budget and what has been used of it today, UTC (D-47).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DayView {
+    /// A pack's name, or `kernel` for the installation.
+    pub scope: String,
+    pub spend_micros: u64,
+    pub model_calls: u64,
+    pub actions: u64,
+    pub used_spend_micros: u64,
+    pub used_model_calls: u64,
+    pub used_actions: u64,
 }
 
 /// One decision waiting for the human, with what it rests on (FR-HUM-1).

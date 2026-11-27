@@ -1,0 +1,40 @@
+{
+  "packs": ["notes", "errands"],
+  "orchestrator": { "model": "router", "instructions_file": "orchestrator.md" },
+  "pack_dirs": ["packs"],
+  "skill_dirs": ["skills"],
+  "tool_dirs": ["../tools"],
+  "adapters": {
+    "anthropic": { "command": "prospero-model-anthropic" }
+  },
+  "models": {
+    "planner": {
+      "adapter": "anthropic",
+      "settings": { "model": "claude-sonnet-5-5", "max_tokens": 8000, "effort": "medium", "fallbacks": "default" },
+      "price": { "input_micros_per_mtok": 2000000, "output_micros_per_mtok": 10000000, "cache_read_micros_per_mtok": 100000, "cache_write_micros_per_mtok": 2500000 }
+    },
+    "writer": {
+      "adapter": "anthropic",
+      "settings": { "model": "claude-sonnet-5-5", "max_tokens": 8000, "effort": "medium", "fallbacks": "default" },
+      "price": { "input_micros_per_mtok": 2000000, "output_micros_per_mtok": 10000000, "cache_read_micros_per_mtok": 100000, "cache_write_micros_per_mtok": 2500000 }
+    },
+    "lister": {
+      "adapter": "anthropic",
+      "settings": { "model": "claude-sonnet-5-5", "max_tokens": 8000, "effort": "medium", "fallbacks": "default" },
+      "price": { "input_micros_per_mtok": 2000000, "output_micros_per_mtok": 10000000, "cache_read_micros_per_mtok": 100000, "cache_write_micros_per_mtok": 2500000 }
+    },
+    "router": {
+      "adapter": "anthropic",
+      "settings": { "model": "claude-opus-5-5", "max_tokens": 4000, "effort": "medium", "fallbacks": "default" },
+      "price": { "input_micros_per_mtok": 4000000, "output_micros_per_mtok": 20000000, "cache_read_micros_per_mtok": 200000, "cache_write_micros_per_mtok": 5000000 }
+    },
+    "checker": {
+      "adapter": "anthropic",
+      "settings": { "model": "claude-opus-5-5", "max_tokens": 8000, "effort": "medium", "fallbacks": "default" },
+      "price": { "input_micros_per_mtok": 4000000, "output_micros_per_mtok": 20000000, "cache_read_micros_per_mtok": 200000, "cache_write_micros_per_mtok": 5000000 }
+    }
+  },
+  "tool_settings": {
+    "workspace": { "projects": "CHANGE-ME: the absolute path of a folder to keep projects in" }
+  }
+}

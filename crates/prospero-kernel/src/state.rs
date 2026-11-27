@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
 
-use crate::log::{Actor, Event, EventId, GoalContext, GoalId, TaskId};
+use crate::log::{Actor, Event, EventId, GoalContext, GoalId, Scope, TaskId};
 use crate::policy::DEFAULT_THRESHOLD;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -75,7 +75,47 @@ pub struct State {
     pub approvals: BTreeMap<(GoalId, String), Vec<i64>>,
     /// Skills loaded per thread and role, in order: their `skill.loaded`.
     pub skills_loaded: BTreeMap<(Uuid, String), Vec<EventId>>,
+    /// Needs (D-48), by their `task.blocked`.
+    pub needs: BTreeMap<EventId, NeedState>,
+    /// The orchestrator's routings (D-46), by their `goals.routed`.
+    pub routings: BTreeMap<EventId, Routing>,
+    /// The routing each goal the orchestrator submitted belongs to.
+    pub routed_goal: BTreeMap<GoalId, EventId>,
+    /// Use per scope and UTC day (D-47), and per day under `kernel` for
+    /// every scope together.
+    pub day_usage: BTreeMap<(String, i64), crate::policy::Used>,
     pub last_seq: u64,
+}
+
+/// A task blocked on a need (D-48).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct NeedState {
+    /// The invocation that proposed it, and its role.
+    pub invocation: EventId,
+    pub role: String,
+    pub goal: Option<GoalContext>,
+    pub text: String,
+    /// The orchestrator's routing of it, once proposed.
+    pub routed: Option<EventId>,
+    /// `task.resumed`, with whether it was met and the outcomes.
+    pub resumed: Option<(EventId, bool, Value)>,
+    pub timed_out: Option<EventId>,
+}
+
+/// One proposal of the orchestrator, as the kernel acted on it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Routing {
+    /// The goal it was for: one submitted to no pack, or the goal of a need.
+    pub goal: Option<GoalContext>,
+    /// The need it routes, if it routes one.
+    pub need: Option<EventId>,
+    /// The goals submitted for it, in order.
+    pub goals: Vec<GoalId>,
+}
+
+/// The UTC day an event time falls on (D-47).
+pub fn day_of(time_ms: i64) -> i64 {
+    time_ms.div_euclid(86_400_000)
 }
 
 /// One action, from proposal to outcome. Each field is the event that set it.
@@ -132,6 +172,9 @@ pub struct ReviewState {
     pub options: Vec<String>,
     /// For the question about a failed task: that task.
     pub failed_task: Option<TaskId>,
+    /// For work a budget stopped (B-84): the role to invoke again on
+    /// `continue`, and why it stopped.
+    pub hold: Option<(String, String)>,
     pub answered: Option<(EventId, String)>,
 }
 
@@ -190,6 +233,11 @@ pub struct GoalState {
     pub project: Option<String>,
     /// Run against simulators instead of the real environment (FR-ACT-9).
     pub simulate: bool,
+    /// The goal that caused it, for a goal the orchestrator submitted
+    /// (FR-UP-4).
+    pub parent: Option<GoalId>,
+    /// Its distance from the root goal (FR-UP-5): 0 for the goal-setter's.
+    pub depth: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -289,8 +337,66 @@ impl State {
                             status: GoalStatus::Submitted,
                             project: p["project"].as_str().map(str::to_owned),
                             simulate: p["simulate"] == true,
+                            parent: p["parent"].as_str().and_then(|s| s.parse().ok()),
+                            depth: p["depth"].as_u64().unwrap_or(0) as u32,
                         },
                     );
+                    if let Some(r) = e.caused_by.and_then(|c| self.routings.get_mut(&c)) {
+                        r.goals.push(g.goal_id);
+                        self.routed_goal.insert(g.goal_id, e.caused_by.unwrap());
+                    }
+                }
+            }
+            "goals.routed" => {
+                let need = e
+                    .caused_by
+                    .and_then(|c| self.invocations.get(&c))
+                    .map(|i| i.trigger)
+                    .filter(|t| self.needs.contains_key(t));
+                if let Some(inv) = e.caused_by.and_then(|c| self.invocations.get_mut(&c)) {
+                    inv.outcome = Some(Outcome::Accepted { event: e.id });
+                }
+                if let Some(n) = need.and_then(|n| self.needs.get_mut(&n)) {
+                    n.routed = Some(e.id);
+                }
+                self.routings.insert(
+                    e.id,
+                    Routing {
+                        goal: e.goal,
+                        need,
+                        goals: Vec::new(),
+                    },
+                );
+            }
+            "task.blocked" => {
+                if let Some(c) = e.caused_by {
+                    let role = self.invocations.get(&c).map(|i| i.role.clone());
+                    if let Some(inv) = self.invocations.get_mut(&c) {
+                        inv.outcome = Some(Outcome::Accepted { event: e.id });
+                    }
+                    self.needs.insert(
+                        e.id,
+                        NeedState {
+                            invocation: c,
+                            role: role.unwrap_or_default(),
+                            goal: e.goal,
+                            text: text("need"),
+                            routed: None,
+                            resumed: None,
+                            timed_out: None,
+                        },
+                    );
+                }
+                if let Some(g) = e.goal {
+                    self.steps.entry(g.thread()).or_default().push(e.id);
+                }
+            }
+            "task.resumed" => {
+                let blocked = p["blocked"]
+                    .as_str()
+                    .and_then(|s| s.parse::<EventId>().ok());
+                if let Some(n) = blocked.and_then(|b| self.needs.get_mut(&b)) {
+                    n.resumed = Some((e.id, p["met"] == true, p.clone()));
                 }
             }
             "role.invoked" => {
@@ -349,6 +455,11 @@ impl State {
                     u.input_tokens += p["input_tokens"].as_u64().unwrap_or(0);
                     u.output_tokens += p["output_tokens"].as_u64().unwrap_or(0);
                     u.cost_micros += p["cost_micros"].as_u64().unwrap_or(0);
+                }
+                let cost = p["cost_micros"].as_u64().unwrap_or(0);
+                for d in self.days_of(e) {
+                    d.model_calls += 1;
+                    d.spend_micros += cost;
                 }
             }
             "work.produced" => {
@@ -497,6 +608,18 @@ impl State {
                     }
                     if let Some(t) = self.timers.get_mut(&c) {
                         t.fired = Some(e.id);
+                    }
+                    // A need past its deadline (D-48).
+                    // `task.timed_out` follows the `timer.fired` of its timer.
+                    let subject = self
+                        .timers
+                        .values()
+                        .find(|t| t.fired == Some(c))
+                        .and_then(|t| t.subject);
+                    if e.event_type == "task.timed_out"
+                        && let Some(n) = subject.and_then(|s| self.needs.get_mut(&s))
+                    {
+                        n.timed_out = Some(e.id);
                     }
                 }
             }
@@ -679,6 +802,18 @@ impl State {
                 if let Some(c) = e.caused_by {
                     self.consumed.insert(c);
                 }
+                let hold = p["hold"]["role"].as_str().map(|r| {
+                    (
+                        r.to_owned(),
+                        p["hold"]["reason"].as_str().unwrap_or_default().to_owned(),
+                    )
+                });
+                // An invocation a budget stopped before its call: settled.
+                if hold.is_some()
+                    && let Some(inv) = e.caused_by.and_then(|c| self.invocations.get_mut(&c))
+                {
+                    inv.outcome = Some(Outcome::Accepted { event: e.id });
+                }
                 if let Some(c) = e.caused_by.and_then(|c| self.checks.get_mut(&c)) {
                     c.followed = true;
                 }
@@ -718,6 +853,7 @@ impl State {
                         question: text("question"),
                         options,
                         failed_task,
+                        hold,
                         answered: None,
                     },
                 );
@@ -757,6 +893,9 @@ impl State {
                             *self.amounts.entry(key.clone()).or_default() += a.amount;
                             self.approvals.entry(key).or_default().push(e.time_ms);
                             self.usage.entry(g.root_goal_id).or_default().actions += 1;
+                        }
+                        for d in self.days_of(e) {
+                            d.actions += 1;
                         }
                     }
                     "action.rejected" => a.rejected = Some((id, text("by"), text("reason"))),
@@ -826,6 +965,60 @@ impl State {
         self.policy_value(scope, crate::policy::THRESHOLD)
             .and_then(|v| v.as_u64())
             .map_or(DEFAULT_THRESHOLD, |v| v as u8)
+    }
+
+    /// The day counts an event adds to (D-47): its scope's, and every
+    /// scope's together.
+    fn days_of(&mut self, e: &Event) -> Vec<&mut crate::policy::Used> {
+        let day = day_of(e.time_ms);
+        let scope = e.scope.as_str().to_owned();
+        let kernel = Scope::Kernel.as_str().to_owned();
+        let mut out = Vec::new();
+        // Two entries of one map: take them one at a time.
+        self.day_usage.entry((scope.clone(), day)).or_default();
+        self.day_usage.entry((kernel.clone(), day)).or_default();
+        for (k, v) in self.day_usage.iter_mut() {
+            if k.1 == day && (k.0 == scope || k.0 == kernel) {
+                out.push(v);
+            }
+        }
+        out
+    }
+
+    /// What a scope, or with `kernel` every scope, has used on a UTC day.
+    pub fn day_used(&self, scope: &str, day: i64) -> crate::policy::Used {
+        self.day_usage
+            .get(&(scope.to_owned(), day))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The daily budgets in force for a scope (D-47): the human's, else the
+    /// pack's own, else for `kernel` the global defaults. A pack without one
+    /// has no daily limit.
+    pub fn day_budgets(&self, scope: &str) -> Option<crate::policy::Budgets> {
+        use crate::policy::{DAY_ACTIONS, DAY_CALLS, DAY_SPEND};
+        let get = |k: &str| {
+            self.policy
+                .get(&(scope.to_owned(), k.to_owned()))
+                .cloned()
+                .or_else(|| self.packs.get(scope).and_then(|(_, l)| l.get(k).cloned()))
+                .or_else(|| {
+                    (scope == Scope::Kernel.as_str())
+                        .then(|| crate::policy::global_default(k))
+                        .flatten()
+                })
+                .and_then(|v| v.as_u64())
+        };
+        let (s, c, a) = (get(DAY_SPEND), get(DAY_CALLS), get(DAY_ACTIONS));
+        if s.is_none() && c.is_none() && a.is_none() {
+            return None;
+        }
+        Some(crate::policy::Budgets {
+            spend_micros: s.unwrap_or(u64::MAX),
+            model_calls: c.unwrap_or(u64::MAX),
+            actions: a.unwrap_or(u64::MAX),
+        })
     }
 
     /// What the root goal has used, for the budgets.
