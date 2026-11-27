@@ -105,6 +105,8 @@ These three are cheap now and very hard to add later. They apply from the milest
 
 **The second real pack lives elsewhere** (D-45). The house organiser is built in `shoggoth`, on a release of this milestone's kernel. This repository builds and tests the kernel's side against small example packs of its own; the check that both real packs run on one kernel at once is made in `shoggoth`.
 
+**Met on 2026-11-27** (B-82). The real-pack check was made in `shoggoth` by a live run on v0.8.1; the findings it forced are B-80 and B-81. See `milestones/M6.md`.
+
 This milestone is the test of HR-1. **Every kernel change it forces is a finding: record each one in `DECISIONS.md`.** If the kernel needs domain-specific logic to fit the second pack, the abstraction is wrong and must be fixed here, not worked around.
 
 **Exit criteria**

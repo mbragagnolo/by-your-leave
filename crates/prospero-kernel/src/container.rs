@@ -153,7 +153,7 @@ impl ToolSandbox {
             image_env.insert(image.clone(), keys);
         }
         let tag = kernel_tag(data_dir);
-        let sandbox_dir = data_dir.join("sandbox");
+        let sandbox_dir = sandbox_folder(data_dir);
         let outbox = sandbox_dir.join("outbox");
         let probe_dir = sandbox_dir.join("probe-tool");
         for d in [&outbox, &probe_dir] {
@@ -599,6 +599,15 @@ impl ToolSandbox {
     }
 }
 
+/// The sandbox's own folder in the data folder, by its absolute path: the
+/// outbox is handed to `git` run in the project's folder, where a relative
+/// path would name something else.
+fn sandbox_folder(data_dir: &Path) -> PathBuf {
+    std::path::absolute(data_dir)
+        .unwrap_or_else(|_| data_dir.to_owned())
+        .join("sandbox")
+}
+
 /// What names the containers and volumes of the kernel on `data_dir`: they
 /// carry the label `prospero.kernel=<tag>`.
 pub fn kernel_tag(data_dir: &Path) -> String {
@@ -807,5 +816,25 @@ mod tests {
         );
         assert_eq!(mount, expected);
         assert!(!mount.contains(".."));
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    /// A kernel started with a relative `--data` still hands `git` a bundle
+    /// path that resolves from the project's folder.
+    #[test]
+    fn the_sandbox_folder_is_absolute_for_a_relative_data_folder() {
+        let folder = sandbox_folder(Path::new("data-m6"));
+        assert!(folder.is_absolute(), "{}", folder.display());
+        assert_eq!(
+            folder,
+            std::env::current_dir()
+                .unwrap()
+                .join("data-m6")
+                .join("sandbox")
+        );
     }
 }
