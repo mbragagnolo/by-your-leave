@@ -4,6 +4,8 @@ Eight milestones. Each one ends in something that runs and can be checked. Do th
 
 The order follows one rule: build the kernel as a thin slice driven by a real pack, prove it with a second pack in a different domain, and only then build the orchestrator on top.
 
+Beside the milestones runs the chat track: stages A to G of `CHAT_REQUIREMENTS.md`, from the end of this file.
+
 ## From the first day
 
 These three are cheap now and very hard to add later. They apply from the milestone shown, whatever else is deferred.
@@ -150,6 +152,58 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 **Requirements:** FR-LOG-6, FR-POL-8, FR-SKL-4, FR-HUM-1 (full), FR-HUM-2, FR-HUM-4, FR-AUD-1 to FR-AUD-3, FR-LRN-1, FR-LRN-2, NFR-SEC-3
 
+## Chat track
+
+The stages of `CHAT_REQUIREMENTS.md` section 7. The product owner put stage A before M8 on 2026-11-27. The order of the later stages relative to M8 is not settled. A stage follows the same rules as a milestone: its exit criteria become tests first.
+
+### Stage A. Chat in a terminal, through MCP
+
+**Build:**
+- the client channel, a second pipe, and with it:
+  - clients named by operating-system account;
+  - the `client` actor;
+  - per-client daily budgets and goal rate;
+- the client operations, and the refusal of every other operation;
+- cancelling a client's own goals;
+- class 3 actions rejected;
+- the untrusted mark on what a client is given;
+- `prospero-mcp`, a stdio MCP server that is a client of the client channel;
+- the documented Claude Code setup under a separate account.
+
+D-56 to D-59 cover this stage.
+
+**Exit criteria**
+- A client submits a goal. `goal.submitted` names the client as actor, and the goal runs under the pack's grants and policy.
+- Every authority operation sent on the client channel is refused, and the refusal is logged. The operations are:
+  - approving or rejecting an action;
+  - answering a review, a failed task or a budget hold;
+  - changing policy;
+  - undo;
+  - loading or removing a pack;
+  - releasing the kill switch.
+- A client answers a role's question. An action the role then proposes at or above the threshold still escalates.
+- A client cancels a goal it submitted, together with the goals beneath it. Its attempt to cancel any other goal is refused.
+- A client engages the kill switch, and no `action.executed` follows.
+- With two clients, the events and budgets are separate, and a client over its daily budget or goal rate is refused.
+- A class 3 action is rejected at every threshold and from every front end, and no escalation is raised.
+- Whatever a client is given that came from the environment carries the untrusted mark.
+- The sandbox self-test proves that an agent cannot open the client channel.
+- `prospero-mcp` drives the kernel in a test that speaks MCP over stdio as a chat app would. Its tool list holds exactly the client operations.
+- A manual check, recorded: from a separate account named as a client, the command line cannot reach the kernel, and Claude Code can, through `prospero-mcp`.
+
+**Requirements:** FR-MCP-1 to FR-MCP-6, FR-MCP-8 to FR-MCP-10, FR-AUTH-1, FR-AUTH-9 to FR-AUTH-11
+
+### Later stages
+
+| Stage | Content | Requirements |
+|---|---|---|
+| B. Signed approvals on the desktop | Device key, enrolment at the kernel's machine, signed approvals and policy changes that need physical presence, signatures in the log. Class 3 actions may escalate again. | FR-AUTH-2 to FR-AUTH-8, FR-DEV-1, FR-DEV-2, FR-DEV-5 to FR-DEV-7 |
+| C. Private dashboard and phone chat | Private network, encrypted transport, a chatbot on the kernel's side, kernel cards, direct goal entry. | FR-ENC-1 to FR-ENC-5, FR-OWN-1 to FR-OWN-6, FR-BOT-1 to FR-BOT-3, NFR-CHAT-1, NFR-CHAT-2, NFR-CHAT-4 |
+| D. Notifications | Self-hosted, content-free notifications. Rules for unanswered escalations. | FR-NTF-1 to FR-NTF-5 |
+| E. Sensitive packs and a local chatbot | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
+| F. Approvals on the phone | A signing key on the phone, enrolled from the desktop, with revocation. | FR-DEV-3, FR-DEV-4, FR-OWN-6 in full |
+| G. Rented server, if wanted | The kernel moved, with sensitive packs and local models left at home. | NFR-CHAT-3 |
+
 ## Deliberately deferred
 
 | Item | Until | Why |
@@ -158,4 +212,6 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 | Hash chain enforcement | M8 | Append-only with restricted writes is enough while the builder is the only user |
 | Cross-pack limits | M7 | Meaningless with one pack |
 | Orchestrator | M7 | The human can play goal-setter by hand. Its contract should survive two packs first |
-| Graphical console | M8 | A command line is enough to approve and inspect. Its shape is open (Q-18); any shape is a client of the human channel (D-32) |
+| Graphical console | M8, or chat stage C | A command line is enough to approve and inspect. A private dashboard is settled (D-52), and the rest of its shape is open (Q-18). Any shape is a client of the human channel (D-32) |
+| Signed approvals, and class 3 approvals | Chat stage B | Until an approval needs the owner's physical presence, a class 3 action is rejected (D-58) |
+| Chat turns in the log | Chat stage C | In stage A, Claude Code calls its model itself, not through the model gateway (D-59) |
