@@ -1350,7 +1350,7 @@ impl Kernel {
             }
         };
         let reason = format!(
-            "stopped ({why}). Failed: {}. Not started: {}. Still running: {}. Completed: {}.",
+            "stopped ({why}). Failed: {}. Not started: {}. Unfinished: {}. Completed: {}.",
             list(&failed),
             list(&not_started),
             list(&unfinished),
@@ -1809,14 +1809,12 @@ impl Kernel {
         role: &str,
         goal: crate::log::GoalContext,
     ) -> Result<(), KernelError> {
-        let s = &self.state;
-        let used = s
+        let used = self
+            .state
             .thread_invocations
             .get(&goal.thread())
             .copied()
             .unwrap_or(0);
-        let budgets = s.budgets(event.scope.as_str());
-        let spent = s.used(goal.root_goal_id);
         let max = self
             .pack_of(event)
             .map_or(self.config.max_invocations_per_goal, |p| {
@@ -1828,10 +1826,8 @@ impl Kernel {
                 format!("the goal used its {max} role invocations without finishing"),
             );
         }
-        let budget = policy::model_call_refused(spent, budgets)
-            .or_else(|| policy::action_refused(spent, budgets))
-            .or_else(|| self.day_refusal(event.scope.as_str(), false))
-            .or_else(|| self.day_refusal(event.scope.as_str(), true));
+        let calls_model = self.calls_model(event, role);
+        let budget = self.budget_refusal(event.scope.as_str(), goal.root_goal_id, calls_model);
         if let Some(reason) = budget {
             self.hold(event, role, reason, false)?;
         } else {
@@ -2428,14 +2424,27 @@ impl Kernel {
     }
 
     /// Any budget that refuses more work toward `root` in `scope`: the root
-    /// goal's, then the daily ones.
-    fn budget_refusal(&self, scope: &str, root: GoalId) -> Option<String> {
+    /// goal's, then the daily ones. The model-call and spend budgets refuse
+    /// only a role that calls a model (`calls_model`): a handler's work
+    /// spends none (B-85).
+    fn budget_refusal(&self, scope: &str, root: GoalId, calls_model: bool) -> Option<String> {
         let spent = self.state.used(root);
         let budgets = self.state.budgets(scope);
-        policy::model_call_refused(spent, budgets)
+        let calls = || {
+            policy::model_call_refused(spent, budgets).or_else(|| self.day_refusal(scope, false))
+        };
+        calls_model
+            .then(calls)
+            .flatten()
             .or_else(|| policy::action_refused(spent, budgets))
-            .or_else(|| self.day_refusal(scope, false))
             .or_else(|| self.day_refusal(scope, true))
+    }
+
+    /// Whether `role`, in `event`'s pack, calls a model: every role but a
+    /// handler. A role no pack knows is taken to call one.
+    fn calls_model(&self, event: &Event, role: &str) -> bool {
+        self.role_of(event, role)
+            .is_none_or(|r| r.handler.is_none())
     }
 
     /// A budget stopped `role`'s work: it waits for the human, who may
@@ -3872,17 +3881,9 @@ impl Kernel {
             HumanRequest::RemovePack { name } => self.remove_pack(&name),
             HumanRequest::GoalResult { goal } => {
                 let id: GoalId = goal.parse().map_err(|_| "not a goal id".to_owned())?;
-                let (status, output) = self
-                    .goal_result(id)
+                self.result_view(id)
                     .map_err(err)?
-                    .ok_or_else(|| format!("there is no goal {goal}"))?;
-                let view = self
-                    .goal_view(id)
-                    .ok_or_else(|| format!("there is no goal {goal}"))?;
-                let _ = status;
-                Ok(
-                    json!({ "goal": to_value(view), "finished": self.goal_finished(id), "output": output }),
-                )
+                    .ok_or_else(|| format!("there is no goal {goal}"))
             }
             HumanRequest::SetPolicy {
                 key,
@@ -4109,16 +4110,15 @@ impl Kernel {
                     r.options.join(", ")
                 )));
             }
-            if r.hold.is_some()
+            if let Some((role, _)) = &r.hold
                 && answer == "continue"
                 && let Some(g) = r.goal
+                && let Some(raised) = self.log.get(id)?
             {
-                let scope = self
-                    .log
-                    .get(id)?
-                    .map(|e| e.scope.as_str().to_owned())
-                    .unwrap_or_default();
-                if let Some(still) = self.budget_refusal(&scope, g.root_goal_id) {
+                let calls_model = self.calls_model(&raised, role);
+                if let Some(still) =
+                    self.budget_refusal(raised.scope.as_str(), g.root_goal_id, calls_model)
+                {
                     return Err(KernelError::Config(format!(
                         "the budget still refuses: {still}. Raise it first, then answer \
                          `continue`"
@@ -4280,11 +4280,12 @@ impl Kernel {
             .filter_map(|scope| {
                 let b = self.state.day_budgets(&scope)?;
                 let u = self.state.day_used(&scope, day);
+                let set = |v: u64| (v != u64::MAX).then_some(v);
                 Some(DayView {
                     scope,
-                    spend_micros: b.spend_micros,
-                    model_calls: b.model_calls,
-                    actions: b.actions,
+                    spend_micros: set(b.spend_micros),
+                    model_calls: set(b.model_calls),
+                    actions: set(b.actions),
                     used_spend_micros: u.spend_micros,
                     used_model_calls: u.model_calls,
                     used_actions: u.actions,
@@ -4337,8 +4338,12 @@ impl Kernel {
         out.push_str(
             "\n\nYou route work to packs. Each pack takes goals of one kind, described below. \
              Reply with work of the form {\"goals\": [{\"pack\": NAME, \"description\": \
-             ...}]}: one goal per pack that has a part to do, each described so that the pack \
-             can do its part alone. An empty list says that no pack can do it.\nPacks:\n",
+             ..., \"project\": NAME}]}: one goal per pack that has a part to do, each described \
+             so that the pack can do its part alone. An empty list says that no pack can do \
+             it. `project` is optional: it names the project (a versioned folder of files) \
+             the goal works in. A goal that leaves it out works in the project of the request \
+             or need it was routed for, or in none if that has none; name a project wherever \
+             a goal needs its own, or a different one.\nPacks:\n",
         );
         for p in self.config.user_packs() {
             out.push_str(&format!(
@@ -4464,6 +4469,34 @@ impl Kernel {
             _ => None,
         };
         Ok(Some((g.status.clone(), output)))
+    }
+
+    /// A goal's result as the human channel gives it: its view, whether it
+    /// is finished, its output, and the same for each goal submitted for it
+    /// (`goals`), so a request routed by the orchestrator shows what each
+    /// of its goals did (B-85). The tree is bounded by `max_goal_depth`.
+    fn result_view(&self, id: GoalId) -> Result<Option<Value>, KernelError> {
+        let (Some((_, output)), Some(view)) = (self.goal_result(id)?, self.goal_view(id)) else {
+            return Ok(None);
+        };
+        let mut goals = Vec::new();
+        for (child, _) in self
+            .state
+            .goals
+            .iter()
+            .filter(|(_, g)| g.parent == Some(id))
+        {
+            goals.extend(self.result_view(*child)?);
+        }
+        let mut out = json!({
+            "goal": to_value(view),
+            "finished": self.goal_finished(id),
+            "output": output,
+        });
+        if !goals.is_empty() {
+            out["goals"] = Value::Array(goals);
+        }
+        Ok(Some(out))
     }
 }
 

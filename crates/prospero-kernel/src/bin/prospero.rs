@@ -346,15 +346,18 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                 } else {
                     format!("pack `{}`", d.scope)
                 };
+                let dollars = |m: u64| format!("${:.2}", m as f64 / 1e6);
+                let of = |limit: Option<u64>, show: &dyn Fn(u64) -> String| {
+                    limit.map_or_else(|| "no limit".to_owned(), |l| format!("of {}", show(l)))
+                };
                 println!(
-                    "today (UTC), {whose}: ${:.2} of ${:.2} spent, {} of {} model calls, {} of {} \
-                     actions",
-                    d.used_spend_micros as f64 / 1e6,
-                    d.spend_micros as f64 / 1e6,
+                    "today (UTC), {whose}: {} spent ({}), {} model calls ({}), {} actions ({})",
+                    dollars(d.used_spend_micros),
+                    of(d.spend_micros, &dollars),
                     d.used_model_calls,
-                    d.model_calls,
+                    of(d.model_calls, &|n| n.to_string()),
                     d.used_actions,
-                    d.actions
+                    of(d.actions, &|n| n.to_string()),
                 );
             }
             for p in &v.packs {
