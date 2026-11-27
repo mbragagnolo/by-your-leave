@@ -24,6 +24,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("goal.submitted", 1),
     ("goal.submitted", 2),
     ("goal.submitted", 3),
+    ("goal.submitted", 4),
     ("goal.completed", 1),
     ("goal.failed", 1),
     ("goal.cancelled", 1),
@@ -41,6 +42,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     // Roles
     ("role.invoked", 1),
     ("role.output_rejected", 1),
+    ("role.started", 1),
     ("skill.loaded", 1),
     ("model.called", 1),
     // Work
@@ -60,6 +62,9 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("action.undone", 1),
     ("project.synced", 1),
     ("observation.recorded", 1),
+    // Sampled review (FR-POL-8)
+    ("review.sampled", 1),
+    ("sample.reviewed", 1),
     // Human
     ("escalation.raised", 1),
     ("escalation.raised", 2),
@@ -71,8 +76,14 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("client.refused", 1),
     // Learning
     ("knowledge.proposed", 1),
+    ("knowledge.proposed", 2),
     ("knowledge.accepted", 1),
+    ("knowledge.accepted", 2),
     ("knowledge.rejected", 1),
+    ("knowledge.reverted", 1),
+    // Audit (FR-AUD-2, D-60)
+    ("replay.finished", 1),
+    ("retention.applied", 1),
     // Time
     ("timer.set", 1),
     ("timer.fired", 1),

@@ -276,7 +276,11 @@ pub struct Event {
     pub actor: Actor,
     pub trust: Trust,
     pub payload: Value,
-    /// Hash of the previous event. Reserved now; filled and enforced from M8
-    /// (FR-LOG-6).
+    /// Hash of the previous event (FR-LOG-6). `None` only for events written
+    /// before M8.
     pub prev_hash: Option<String>,
+    /// Hash of this event's content and `prev_hash`. `None` only for events
+    /// written before M8.
+    #[serde(default)]
+    pub hash: Option<String>,
 }

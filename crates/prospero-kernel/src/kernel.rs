@@ -56,6 +56,12 @@ use crate::skills::Library;
 use crate::state::{GoalStatus, State};
 use crate::tools::Registry;
 
+mod console;
+mod learner;
+mod replay;
+mod retention;
+mod sampling;
+
 #[derive(Debug, thiserror::Error)]
 pub enum KernelError {
     #[error(transparent)]
@@ -74,6 +80,11 @@ pub enum KernelError {
     Channel(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    #[error(
+        "the log was altered: {0}. The kernel will not start on it (FR-LOG-6); \
+         `prospero verify` checks it again"
+    )]
+    Tampered(crate::log::ChainError),
 }
 
 /// Where the kernel finds the binaries it starts.
@@ -208,6 +219,12 @@ pub enum Command {
         request_hash: String,
         reply: AdapterReply,
     },
+    /// From a replay's thread: its outcome, for the human waiting on it
+    /// (FR-AUD-2).
+    ReplayDone {
+        outcome: replay::ReplayOutcome,
+        reply: Sender<HumanResponse>,
+    },
     /// From a tool run's thread: the adapter's reply, and the project syncs
     /// it took (D-44).
     ToolDone {
@@ -308,6 +325,14 @@ enum Hook {
     Settle,
     /// Invoke the role whose need is settled (on `task.resumed`).
     Resume,
+    /// Put an action the policy approved in the sample for the human, if
+    /// it falls in it (on `action.approved`, FR-POL-8).
+    Sample,
+    /// Wake the learner once a check has failed one role's work often
+    /// enough (on `check.failed`, FR-LRN-1).
+    Learn,
+    /// Finish the learner's goal (on `knowledge.proposed`).
+    Learned,
 }
 
 pub struct Kernel {
@@ -352,6 +377,8 @@ pub struct Kernel {
     /// it without waiting for the dispatcher.
     subscribers: Subscribers,
     appended: std::collections::HashMap<String, u32>,
+    /// The kernel's data folder: the log, and the replays beside it.
+    data_dir: PathBuf,
     _lock: File,
 }
 
@@ -366,9 +393,14 @@ impl Kernel {
         options: KernelOptions,
     ) -> Result<Self, KernelError> {
         std::fs::create_dir_all(data_dir)?;
+        // The log holds private data: only the user, SYSTEM and the
+        // Administrators may read it (NFR-SEC-3).
+        #[cfg(windows)]
+        human::secure_dir(data_dir).map_err(KernelError::Config)?;
         let lock = lock_dir(data_dir)?;
         let log_path = data_dir.join("log.db");
         let log = EventLog::open(&log_path)?;
+        log.verify().map_err(KernelError::Tampered)?;
 
         let sandbox = Sandbox::prepare(&options.agent_exe, &data_dir.join("sandbox").join("bin"))
             .map_err(KernelError::Sandbox)?;
@@ -436,6 +468,9 @@ impl Kernel {
             ("goal.failed", Hook::Settle),
             ("work.produced", Hook::Settle),
             ("task.resumed", Hook::Resume),
+            ("action.approved", Hook::Sample),
+            ("check.failed", Hook::Learn),
+            ("knowledge.proposed", Hook::Learned),
         ] {
             hooks.push((t.into(), h));
         }
@@ -523,6 +558,7 @@ impl Kernel {
             shutdown: false,
             subscribers,
             appended: Default::default(),
+            data_dir: data_dir.to_owned(),
             _lock: lock,
         };
         kernel.register_tools()?;
@@ -539,6 +575,7 @@ impl Kernel {
         for (id, at, tag) in pending {
             kernel.clock.arm(id, at, tag);
         }
+        kernel.retention_at_start()?;
         for e in &events {
             kernel.enqueue(e);
         }
@@ -896,6 +933,24 @@ impl Kernel {
             self.metrics.wakeups.fetch_add(1, Ordering::SeqCst);
         }
         match command {
+            // A replay runs on its own thread; the human's answer waits for
+            // it, the dispatcher does not.
+            Command::Human {
+                request: HumanRequest::Replay { invocation, model },
+                reply,
+            } => match self.start_replay(&invocation, model.as_deref()) {
+                Ok(rx) => {
+                    let tx = self.commands_tx.clone();
+                    std::thread::spawn(move || {
+                        if let Ok(outcome) = rx.recv() {
+                            let _ = tx.send(Command::ReplayDone { outcome, reply });
+                        }
+                    });
+                }
+                Err(message) => {
+                    let _ = reply.send(HumanResponse::Error { message });
+                }
+            },
             Command::Human { request, reply } => {
                 let response = self.handle_human(request);
                 let _ = reply.send(response);
@@ -925,6 +980,13 @@ impl Kernel {
                 syncs,
                 duration_ms,
             } => self.tool_done(approved, reply, syncs, duration_ms)?,
+            Command::ReplayDone { outcome, reply } => {
+                let response = match self.finish_replay(outcome) {
+                    Ok(result) => HumanResponse::Ok { result },
+                    Err(message) => HumanResponse::Error { message },
+                };
+                let _ = reply.send(response);
+            }
         }
         Ok(())
     }
@@ -994,6 +1056,9 @@ impl Kernel {
                         self.invoke_again(&event, &role, goal)?;
                     }
                 }
+                Hook::Sample => self.sample(&event)?,
+                Hook::Learn => self.learn(&event)?,
+                Hook::Learned => self.learned(&event)?,
             }
         }
         Ok(())
@@ -1023,6 +1088,9 @@ impl Kernel {
         };
         if t.fired.is_some() {
             return Ok(());
+        }
+        if t.purpose == retention::RETENTION_NEXT {
+            return self.retention_due(timer);
         }
         if t.purpose == UNDO_WINDOW {
             // The window closes: from now on the action cannot be undone.
@@ -1587,6 +1655,9 @@ impl Kernel {
                         .is_none_or(|r| self.routing_settled(r))
             }
             Hook::Resume => s.consumed.contains(&event.id) || self.goal_final(event),
+            Hook::Sample => self.sample_handled(event),
+            Hook::Learn => self.learn_handled(event),
+            Hook::Learned => event.goal.is_none_or(|g| self.goal_finished(g.goal_id)),
             Hook::UndoWindow => {
                 // An undo with no window can be asked for at any time.
                 let undoable = action()
@@ -1960,6 +2031,8 @@ impl Kernel {
                 name: role.name.clone(),
                 instructions: if role.routes {
                     self.routing_instructions(&role)
+                } else if role.learns {
+                    self.learning_instructions(&role)
                 } else {
                     role.instructions.clone()
                 },
@@ -1969,15 +2042,26 @@ impl Kernel {
                 skills: role
                     .skills
                     .iter()
-                    .filter_map(|s| self.skills.get(s))
+                    .filter(|s| self.skills.get(s).is_some())
                     .map(|s| SkillSpec {
-                        name: s.name.clone(),
-                        description: s.description.clone(),
+                        name: s.clone(),
+                        description: self.skill_description(s),
                     })
                     .collect(),
             },
             context,
         };
+        // The exact input, so the invocation can be replayed (FR-AUD-1).
+        // Started again after a crash with the same input, it is not logged
+        // twice; with another, the log says so.
+        let input = self.log.put_json(&to_value(&invoke))?;
+        if self.state.inputs.get(&invoked.id) != Some(&input) {
+            self.append(kernel_event(
+                invoked,
+                "role.started",
+                json!({ "input": input }),
+            ))?;
+        }
         let guard = self.supervisor.watch_agent(invoked.id, agent.killer());
         if let Err(e) = agent.send(&invoke) {
             drop(guard);
@@ -2119,6 +2203,10 @@ impl Kernel {
                     }
                     errors => self.reject(&invoked, &role.name, attempt, errors),
                 },
+                Ok(()) if role.learns => match self.learning_errors(&invoked, &output) {
+                    errors if errors.is_empty() => self.propose_knowledge(&invoked, actor, &output),
+                    errors => self.reject(&invoked, &role.name, attempt, errors),
+                },
                 Ok(()) if role.checks.is_some() => self.record_verdict(&invoked, actor, &output),
                 Ok(()) if role.plans => match self.plan_errors(&invoked, &output) {
                     errors if errors.is_empty() => self.record_plan(&invoked, actor, &output),
@@ -2159,8 +2247,11 @@ impl Kernel {
                 &invoked,
                 &role.name,
                 attempt,
-                vec!["this role may not propose a need: there is no orchestrator to route it, or                       the role routes or checks"
-                    .into()],
+                vec![
+                    "this role may not propose a need: there is no orchestrator to route it, \
+                     or the role routes or checks"
+                        .into(),
+                ],
             ),
             Err(reasons) => self.reject(&invoked, &role.name, attempt, reasons),
         }
@@ -2610,8 +2701,8 @@ impl Kernel {
                 )],
             );
         }
-        let (version, file, text) = match self.skills.read(request) {
-            Ok((skill, file, text)) => (skill.version.clone(), file, text),
+        let (version, file, text) = match self.skill_read(request) {
+            Ok(read) => read,
             Err(e) => return self.reject(invoked, &role.name, attempt, vec![e]),
         };
         let content = self.log.put_json(&Value::String(text))?;
@@ -4237,11 +4328,20 @@ impl Kernel {
                     }
                     if !policy::global_key(&key) {
                         return Err(format!(
-                            "only the daily budgets are global (D-47); `{key}` is set per pack"
+                            "`{key}` is set per pack; the global keys are the daily budgets \
+                             (D-47), `{}` and `{}`",
+                            policy::SAMPLE_RATE,
+                            policy::RETENTION_DAYS
                         ));
                     }
                     Scope::Kernel
                 } else {
+                    if policy::only_global(&key) {
+                        return Err(format!(
+                            "`{key}` is set for the whole installation: set it as a global \
+                             policy"
+                        ));
+                    }
                     self.pack_named(pack.as_deref())?.scope()
                 };
                 let old = self
@@ -4251,13 +4351,18 @@ impl Kernel {
                 if old == value {
                     return Ok(json!({ "changed": false }));
                 }
-                self.append(NewEvent::new(
-                    "policy.changed",
-                    scope,
-                    Actor::Human,
-                    json!({ "key": key, "old": old, "new": value }),
-                ))
-                .map_err(err)?;
+                let changed = self
+                    .append(NewEvent::new(
+                        "policy.changed",
+                        scope,
+                        Actor::Human,
+                        json!({ "key": key, "old": old, "new": value }),
+                    ))
+                    .map_err(err)?;
+                // A new retention period applies at once (D-60).
+                if key == policy::RETENTION_DAYS {
+                    self.apply_retention(Some(&changed)).map_err(err)?;
+                }
                 Ok(json!({ "changed": true }))
             }
             HumanRequest::EngageKillSwitch { reason } => {
@@ -4314,6 +4419,46 @@ impl Kernel {
             HumanRequest::Subscribe { .. } => {
                 Err("subscribe through the channel, not as a single request".into())
             }
+            HumanRequest::SearchLog {
+                event_type,
+                goal,
+                text,
+                after_seq,
+                limit,
+            } => self.search_log(
+                event_type.as_deref(),
+                goal.as_deref(),
+                text.as_deref(),
+                after_seq,
+                limit,
+            ),
+            HumanRequest::Trace { event } => self.trace(&event),
+            HumanRequest::GoalTree { goal } => self.goal_tree(&goal),
+            HumanRequest::Samples { all } => self.samples(all),
+            HumanRequest::ReviewSample {
+                sample,
+                verdict,
+                note,
+            } => self.review_sample(&sample, &verdict, note),
+            HumanRequest::Knowledge => self.knowledge_view(),
+            HumanRequest::AcceptKnowledge { proposal, note } => {
+                self.accept_knowledge(&proposal, note)
+            }
+            HumanRequest::RejectKnowledge { proposal, reason } => {
+                self.reject_knowledge(&proposal, &reason)
+            }
+            HumanRequest::RevertKnowledge { skill, reason } => {
+                self.revert_knowledge(&skill, &reason)
+            }
+            HumanRequest::Replay { invocation, model } => {
+                self.replay_now(&invocation, model.as_deref())
+            }
+            HumanRequest::Replays { invocation } => self.replays(invocation.as_deref()),
+            HumanRequest::Verify => self
+                .log
+                .verify()
+                .map(to_value)
+                .map_err(|e| format!("the log was altered: {e}")),
         }
     }
 
@@ -5021,6 +5166,18 @@ fn operation_name(request: &HumanRequest) -> &'static str {
         HumanRequest::GoalEvents { .. } => "goal_events",
         HumanRequest::CancelGoal { .. } => "cancel_goal",
         HumanRequest::Subscribe { .. } => "subscribe",
+        HumanRequest::SearchLog { .. } => "search_log",
+        HumanRequest::Trace { .. } => "trace",
+        HumanRequest::GoalTree { .. } => "goal_tree",
+        HumanRequest::Samples { .. } => "samples",
+        HumanRequest::ReviewSample { .. } => "review_sample",
+        HumanRequest::Knowledge => "knowledge",
+        HumanRequest::AcceptKnowledge { .. } => "accept_knowledge",
+        HumanRequest::RejectKnowledge { .. } => "reject_knowledge",
+        HumanRequest::RevertKnowledge { .. } => "revert_knowledge",
+        HumanRequest::Replay { .. } => "replay",
+        HumanRequest::Replays { .. } => "replays",
+        HumanRequest::Verify => "verify",
     }
 }
 

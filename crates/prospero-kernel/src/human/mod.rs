@@ -18,13 +18,13 @@ mod pipe;
 #[cfg(windows)]
 pub use pipe::{
     Server, account_sid, clients_sddl, connect, connect_pipe, create_instance,
-    create_instance_with, current_user_sid,
+    create_instance_with, current_user_sid, dacl_sddl, data_dir_rule, secure_dir,
 };
 
 #[cfg(not(windows))]
 mod unsupported;
 #[cfg(not(windows))]
-pub use unsupported::{Server, account_sid, connect, connect_pipe};
+pub use unsupported::{Server, account_sid, connect, connect_pipe, secure_dir};
 
 /// Handles one request. Calls `send` once, or for a subscription once per
 /// event until `send` returns false (the client has gone).

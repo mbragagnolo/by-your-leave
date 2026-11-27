@@ -102,6 +102,79 @@ pub enum HumanRequest {
     Subscribe {
         after_seq: u64,
     },
+    /// Search the log (FR-HUM-2): events of a type (`action.*` for a
+    /// prefix), of a goal or its tree, or whose payload or actor holds
+    /// `text`, after `after_seq`, at most `limit` (default 100). The result
+    /// says whether there are `more`.
+    SearchLog {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        event_type: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        goal: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_seq: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u64>,
+    },
+    /// One event, the chain of causes that led to it, oldest first, and
+    /// everything it caused, as a tree (FR-HUM-2).
+    Trace {
+        event: String,
+    },
+    /// A goal, its plan's tasks and the goals submitted beneath it, as a
+    /// tree (FR-HUM-2).
+    GoalTree {
+        goal: String,
+    },
+    /// Actions that ran without asking and were sampled for review
+    /// (FR-POL-8): those not yet reviewed, or `all`.
+    Samples {
+        #[serde(default)]
+        all: bool,
+    },
+    /// Review a sample after the fact: `ok` or `concern`.
+    ReviewSample {
+        sample: String,
+        verdict: String,
+        #[serde(default)]
+        note: Option<String>,
+    },
+    /// Every knowledge update the learner proposed, with its status and the
+    /// text before and after (FR-HUM-4).
+    Knowledge,
+    /// Accept a proposed knowledge update (FR-LRN-2). It is in effect from
+    /// the next skill load.
+    AcceptKnowledge {
+        proposal: String,
+        #[serde(default)]
+        note: Option<String>,
+    },
+    RejectKnowledge {
+        proposal: String,
+        reason: String,
+    },
+    /// Undo the last accepted update of a skill.
+    RevertKnowledge {
+        skill: String,
+        reason: String,
+    },
+    /// Replay a role invocation (FR-AUD-1, FR-AUD-2): on the recorded model
+    /// responses, or against the model binding named. No action is taken
+    /// (FR-AUD-3); the results are kept apart from the history.
+    Replay {
+        invocation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+    },
+    /// The replays kept, of one invocation or of all.
+    Replays {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation: Option<String>,
+    },
+    /// Check the log's hash chain (FR-LOG-6).
+    Verify,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

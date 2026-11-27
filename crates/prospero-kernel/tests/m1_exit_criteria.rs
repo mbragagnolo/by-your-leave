@@ -311,6 +311,19 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             "client.refused",
             json!({ "operation": "answer", "reason": "r" }),
         ),
+        ("role.started", json!({ "input": hash })),
+        ("review.sampled", json!({ "action": uuid, "rate": 0.05 })),
+        ("sample.reviewed", json!({ "verdict": "ok", "note": "n" })),
+        ("knowledge.reverted", json!({ "reason": "r" })),
+        (
+            "replay.finished",
+            json!({ "invocation": uuid, "replay": uuid, "model": "m", "calls": 1,
+                    "cost_micros": 0, "identical": true, "outcome": "action.proposed" }),
+        ),
+        (
+            "retention.applied",
+            json!({ "days": 30, "cutoff_ms": 1000, "expired": 2 }),
+        ),
     ]);
     let types: Vec<(String, u32)> = t
         .log
@@ -334,6 +347,23 @@ fn every_catalogue_type_accepts_a_valid_payload() {
         (
             ("goal.submitted", 3),
             json!({ "description": "d", "parent": uuid, "depth": 1 }),
+        ),
+        (
+            ("goal.submitted", 4),
+            json!({ "description": "d", "learn": {
+                "pack": "p", "role": "r", "check": "c",
+                "failures": [{ "event": uuid, "reason": "r", "work": { "summary": "s" } }],
+                "skills": [{ "name": "s", "version": "1", "file": "SKILL.md", "text": "t" }]
+            } }),
+        ),
+        (
+            ("knowledge.accepted", 2),
+            json!({ "new_version": "2", "note": "n" }),
+        ),
+        (
+            ("knowledge.proposed", 2),
+            json!({ "skill": "s", "file": "SKILL.md", "base_version": "1", "content": hash,
+                    "rationale": "r", "evidence": [uuid], "from_observation": false }),
         ),
         (
             ("task.resumed", 2),
@@ -579,18 +609,18 @@ fn tree_rebuilds_from_cause_links() {
 }
 
 // ---------------------------------------------------------------------------
-// Criterion 4: the previous-hash field exists in the envelope, even though it
-// is not yet enforced. [FR-LOG-6, reserved]
+// Criterion 4: the previous-hash field exists in the envelope. It was
+// reserved here and is filled and checked from M8. [FR-LOG-6]
 // ---------------------------------------------------------------------------
 
-/// The envelope carries `prev_hash`, the store has a column for it, and it is
-/// not yet filled.
+/// The envelope carries `prev_hash` and the store has a column for it. From
+/// M8 the first event is chained to `GENESIS` (`m8_exit_criteria`).
 #[test]
-fn previous_hash_field_is_reserved() {
+fn previous_hash_field_is_in_the_envelope_and_the_store() {
     let mut t = TempLog::new();
     let e = t.log.append(goal_submitted(GoalId::new())).unwrap();
-    assert_eq!(e.prev_hash, None);
-    assert_eq!(t.log.get(e.id).unwrap().unwrap().prev_hash, None);
+    assert_eq!(e.prev_hash.as_deref(), Some(prospero_kernel::log::GENESIS));
+    assert_eq!(t.log.get(e.id).unwrap().unwrap().prev_hash, e.prev_hash);
     let serialized = serde_json::to_value(&e).unwrap();
     assert!(serialized.as_object().unwrap().contains_key("prev_hash"));
 

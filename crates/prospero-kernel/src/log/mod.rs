@@ -17,5 +17,6 @@ pub use envelope::{
     Actor, Event, EventId, GoalContext, GoalId, NewEvent, Scope, SkillVersion, TaskId, Trust,
 };
 pub use error::LogError;
-pub use event_log::{EventLog, LogReader};
+pub use event_log::{EventLog, LogReader, verify};
+pub use sqlite::{ChainError, ChainReport, GENESIS};
 pub use tree::CausalTree;

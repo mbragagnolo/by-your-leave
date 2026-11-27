@@ -112,9 +112,11 @@ fn retry_rules() -> Value {
 }
 
 /// Events the later milestones add around every workflow: deadline timers
-/// (M4: each invocation and action sets one) and the pack loaded at start
-/// (M5). Their own tests are in `m4_exit_criteria.rs` and `m5_exit_criteria.rs`.
-const LATER: [&str; 2] = ["timer.set", "pack.loaded"];
+/// (M4: each invocation and action sets one), the pack loaded at start (M5),
+/// each invocation's recorded input and the sample of actions shown to the
+/// human (M8). Their own tests are in `m4_exit_criteria.rs`,
+/// `m5_exit_criteria.rs` and `m8_exit_criteria.rs`.
+const LATER: [&str; 4] = ["timer.set", "pack.loaded", "role.started", "review.sampled"];
 
 /// The log without those, for tests that take events by position.
 fn workflow(events: Vec<Event>) -> Vec<Event> {

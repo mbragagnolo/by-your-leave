@@ -997,7 +997,9 @@ fn the_same_task_runs_against_the_simulator_with_the_same_events() {
         goal_events(&k, g)
             .into_iter()
             .map(|e| e.event_type)
-            .filter(|t| t != "timer.set")
+            // Which actions are sampled for the human differs from goal to
+            // goal (M8).
+            .filter(|t| t != "timer.set" && t != "review.sampled")
             .collect()
     };
     assert_eq!(shape(simulated), shape(real));

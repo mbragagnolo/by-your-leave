@@ -39,13 +39,7 @@ Claude Code runs shell commands as the account it runs under. Under your account
 
    Do not add it to Administrators.
 
-2. **Keep it out of the kernel's data folder.** The log holds private data (NFR-SEC-3). A data folder inside your own profile (`C:\Users\<you>\...`) is closed to other standard accounts by default, but not on every machine: check it with `icacls $env:USERPROFILE`. It should list only your account, `SYSTEM` and `Administrators`. If another account appears there, or the folder is elsewhere (for example on another drive), take away inherited access and grant it to your account alone:
-
-   ```powershell
-   icacls D:\prospero\data /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
-   ```
-
-   The two SIDs are `SYSTEM` and `Administrators`, whose names change with the language of Windows. Then check it with `icacls D:\prospero\data`.
+2. **Keep it out of the kernel's data folder.** The log holds private data (NFR-SEC-3). From M8 the kernel closes its data folder itself at every start: only your account, `SYSTEM` and `Administrators` keep access, wherever the folder is. Check it with `icacls D:\prospero\data`; the names of the last two change with the language of Windows. Before M8, a folder inside your profile was closed to other standard accounts by default, but not on every machine; `icacls $env:USERPROFILE` shows who else can read your profile.
 
 3. **Name the client in the kernel's configuration**, and set its limits:
 

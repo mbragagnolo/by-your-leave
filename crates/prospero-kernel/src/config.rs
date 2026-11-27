@@ -74,7 +74,39 @@ struct ConfigFile {
     /// The model clients allowed on the client channel (D-56).
     #[serde(default)]
     clients: Vec<ClientConfig>,
+    /// The learner (FR-LRN-1), if the installation has one.
+    #[serde(default)]
+    learner: Option<LearnerFile>,
 }
+
+/// The learner as the configuration file gives it (FR-LRN-1): a model or a
+/// handler, its instructions, and how many failures of one check on one
+/// role's work wake it. Everything else about it is fixed: it is granted no
+/// tool, it is given the failures and the texts of the skills that role may
+/// load, and its work is a proposed new text for one of them, which waits
+/// for the human (D-15).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LearnerFile {
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    handler: Option<String>,
+    #[serde(default)]
+    instructions: String,
+    #[serde(default)]
+    instructions_file: Option<PathBuf>,
+    #[serde(default = "default_learn_after_failures")]
+    after_failures: u32,
+}
+
+fn default_learn_after_failures() -> u32 {
+    3
+}
+
+/// The reserved scope of the learner's events (FR-LRN-1). No pack may take
+/// the name.
+pub const LEARNER: &str = "learner";
 
 /// One model client, such as a chat, as the installation names it (D-56):
 /// the operating-system account it runs under, which is its credential,
@@ -187,6 +219,9 @@ pub struct Config {
     pub max_goal_depth: u32,
     /// The model clients allowed on the client channel (D-56).
     pub clients: Vec<ClientConfig>,
+    /// Failures of one check on one role's work that wake the learner
+    /// (FR-LRN-1); 0 when there is no learner.
+    pub learn_after_failures: u32,
 }
 
 /// One pack as the kernel runs it (FR-PACK-1): its roles, criteria and
@@ -525,6 +560,10 @@ pub struct RoleConfig {
     /// a pack. Never set by a pack.
     #[serde(skip)]
     pub routes: bool,
+    /// The learner's role (FR-LRN-1): its work is a proposed new text for
+    /// one file of a skill. Never set by a pack.
+    #[serde(skip)]
+    pub learns: bool,
 }
 
 fn default_max_attempts() -> u32 {
@@ -568,6 +607,22 @@ pub fn routing_schema() -> Value {
             }
         },
         "required": ["goals"],
+        "additionalProperties": false
+    })
+}
+
+/// The learner's work (FR-LRN-1): the whole new text of one file of one of
+/// the skills it was given. Which skills those are is checked by the kernel.
+pub fn learning_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "skill": { "type": "string", "minLength": 1 },
+            "file": { "type": "string", "minLength": 1 },
+            "content": { "type": "string", "minLength": 1 },
+            "rationale": { "type": "string", "minLength": 1 }
+        },
+        "required": ["skill", "content", "rationale"],
         "additionalProperties": false
     })
 }
@@ -640,6 +695,8 @@ impl RoleConfig {
     pub fn work_schema(&self) -> Value {
         if self.routes {
             routing_schema()
+        } else if self.learns {
+            learning_schema()
         } else if self.checks.is_some() {
             verdict_schema()
         } else if self.plans {
@@ -729,11 +786,17 @@ impl Config {
             packs: BTreeMap::new(),
             max_goal_depth: file.max_goal_depth,
             clients: file.clients,
+            learn_after_failures: 0,
         };
         config.check()?;
         if names.iter().any(|n| n == ORCHESTRATOR) {
             return Err(format!(
                 "config: `{ORCHESTRATOR}` is the orchestrator's name; no pack may take it"
+            ));
+        }
+        if names.iter().any(|n| n == LEARNER) {
+            return Err(format!(
+                "config: `{LEARNER}` is the learner's name; no pack may take it"
             ));
         }
         if inline {
@@ -771,7 +834,61 @@ impl Config {
             let pack = config.orchestrator_pack(o, base)?;
             config.packs.insert(ORCHESTRATOR.into(), pack);
         }
+        if let Some(l) = file.learner {
+            if l.after_failures == 0 {
+                return Err("config: the learner's `after_failures` must be 1 or more".into());
+            }
+            config.learn_after_failures = l.after_failures;
+            let pack = config.learner_pack(l, base)?;
+            config.packs.insert(LEARNER.into(), pack);
+        }
         Ok(config)
+    }
+
+    /// The learner as the kernel runs it (FR-LRN-1): the reserved pack
+    /// `learner` with one role, under the installation's caps.
+    fn learner_pack(&self, l: LearnerFile, base: &Path) -> Result<Pack, String> {
+        let mut roles = vec![RoleConfig {
+            name: LEARNER.into(),
+            subscribes: vec!["goal.submitted".into()],
+            checks: None,
+            plans: false,
+            model: l.model,
+            handler: l.handler,
+            instructions: l.instructions,
+            instructions_file: l.instructions_file,
+            output_schema: Value::Null,
+            tools: vec![],
+            tool_arguments: BTreeMap::new(),
+            clock: false,
+            skills: vec![],
+            routes: false,
+            learns: true,
+        }];
+        resolve_role_files(&mut roles, base)
+            .map_err(|e| e.replace("role `learner`", "the learner"))?;
+        let mut pack = Pack {
+            name: LEARNER.into(),
+            description: Some("Proposes skill updates from repeated failures (FR-LRN-1).".into()),
+            version: String::new(),
+            dir: None,
+            roles,
+            criteria: BTreeMap::new(),
+            limits: BTreeMap::new(),
+            final_review: false,
+            tool_classes: BTreeMap::new(),
+            max_attempts: self.max_attempts,
+            max_invocations_per_goal: self.max_invocations_per_goal,
+            max_failed_checks: self.max_failed_checks,
+            deadlines: self.deadlines.clone(),
+        };
+        pack.version = inline_version(&pack);
+        self.check_pack(&pack)?;
+        Ok(pack)
+    }
+
+    pub fn learner(&self) -> Option<&Pack> {
+        self.packs.get(LEARNER)
     }
 
     /// The orchestrator as the kernel runs it: the reserved pack
@@ -792,6 +909,7 @@ impl Config {
             clock: o.clock,
             skills: vec![],
             routes: true,
+            learns: false,
         }];
         resolve_role_files(&mut roles, base)
             .map_err(|e| e.replace("role `orchestrator`", "the orchestrator"))?;
@@ -816,9 +934,11 @@ impl Config {
     }
 
     /// The packs goals can be submitted to: every loaded pack but the
-    /// orchestrator.
+    /// orchestrator and the learner.
     pub fn user_packs(&self) -> impl Iterator<Item = &Pack> {
-        self.packs.values().filter(|p| p.name != ORCHESTRATOR)
+        self.packs
+            .values()
+            .filter(|p| p.name != ORCHESTRATOR && p.name != LEARNER)
     }
 
     pub fn orchestrator(&self) -> Option<&Pack> {
@@ -832,6 +952,11 @@ impl Config {
         if name == ORCHESTRATOR {
             return Err(format!(
                 "`{ORCHESTRATOR}` is the orchestrator's name; no pack may take it"
+            ));
+        }
+        if name == LEARNER {
+            return Err(format!(
+                "`{LEARNER}` is the learner's name; no pack may take it"
             ));
         }
         let (dir, file, hash) = crate::pack::find(&self.pack_dirs, name)?;
@@ -1126,6 +1251,11 @@ impl Config {
             }
         }
         for (key, value) in &pack.limits {
+            if crate::policy::only_global(key) {
+                return Err(format!(
+                    "config: limits: `{key}` is set for the whole installation, not by a pack"
+                ));
+            }
             crate::policy::check_value(key, value).map_err(|e| format!("config: limits: {e}"))?;
             crate::policy::check_tightens(key, value)
                 .map_err(|e| format!("config: limits: {e}"))?;

@@ -88,7 +88,78 @@ pub struct State {
     pub root_clients: BTreeMap<GoalId, String>,
     /// When each model client submitted its goals.
     pub client_goals: BTreeMap<String, Vec<i64>>,
+    /// Each invocation's latest input (FR-AUD-1): the hash its `role.started`
+    /// gives.
+    pub inputs: BTreeMap<EventId, String>,
+    /// Actions sampled for review (FR-POL-8), by their `review.sampled`.
+    pub samples: BTreeMap<EventId, SampleState>,
+    /// The `action.proposed` of every sampled action.
+    pub sampled_actions: BTreeSet<EventId>,
+    /// Knowledge updates (FR-LRN-1), by their `knowledge.proposed`.
+    pub proposals: BTreeMap<EventId, ProposalState>,
+    /// The accepted updates of each skill not reverted, oldest first, by
+    /// their `knowledge.proposed`.
+    pub accepted: BTreeMap<String, Vec<EventId>>,
+    /// Each `knowledge.accepted`, mapped to its proposal.
+    pub acceptances: BTreeMap<EventId, EventId>,
+    /// Failed checks a learning goal has been given (FR-LRN-1).
+    pub learned_from: BTreeSet<EventId>,
+    /// Learning goals, with what each was given: the `learn` of its
+    /// `goal.submitted`.
+    pub learning: BTreeMap<GoalId, Value>,
+    /// Each change of a sample rate (D-61): when, for which scope, whether
+    /// the human set it (or the pack loaded it), and the value. An action is
+    /// sampled at the rate in force when it was approved.
+    pub sample_rates: Vec<(u64, String, bool, Value)>,
     pub last_seq: u64,
+}
+
+/// A sampled action (FR-POL-8).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SampleState {
+    /// Its `action.proposed`.
+    pub action: EventId,
+    pub goal: Option<GoalContext>,
+    pub rate: f64,
+    /// `sample.reviewed`, with the verdict and note.
+    pub reviewed: Option<(EventId, String, Option<String>)>,
+}
+
+/// A knowledge update the learner proposed (FR-LRN-1, FR-LRN-2).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ProposalState {
+    pub goal: Option<GoalContext>,
+    pub skill: String,
+    pub file: String,
+    /// The skill's version it starts from.
+    pub base_version: String,
+    /// The new text, in the payload store.
+    pub content: String,
+    pub rationale: String,
+    pub evidence: Vec<EventId>,
+    pub from_observation: bool,
+    pub status: KnowledgeStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum KnowledgeStatus {
+    Proposed,
+    /// Accepted by `knowledge.accepted`, as `version`, over the folder's
+    /// version `folder`. It applies while the folder has that version.
+    Accepted {
+        event: EventId,
+        version: String,
+        folder: String,
+    },
+    Rejected {
+        event: EventId,
+        reason: String,
+    },
+    /// Accepted, then reverted by `knowledge.reverted`.
+    Reverted {
+        event: EventId,
+        reason: String,
+    },
 }
 
 /// A task blocked on a need (D-48).
@@ -363,6 +434,14 @@ impl State {
                     if let Some(r) = e.caused_by.and_then(|c| self.routings.get_mut(&c)) {
                         r.goals.push(g.goal_id);
                         self.routed_goal.insert(g.goal_id, e.caused_by.unwrap());
+                    }
+                    if p["learn"].is_object() {
+                        for f in p["learn"]["failures"].as_array().into_iter().flatten() {
+                            if let Some(id) = f["event"].as_str().and_then(|s| s.parse().ok()) {
+                                self.learned_from.insert(id);
+                            }
+                        }
+                        self.learning.insert(g.goal_id, p["learn"].clone());
                     }
                 }
             }
@@ -925,6 +1004,14 @@ impl State {
                 }
             }
             "policy.changed" => {
+                if text("key") == crate::policy::SAMPLE_RATE {
+                    self.sample_rates.push((
+                        e.seq,
+                        e.scope.as_str().to_owned(),
+                        true,
+                        p["new"].clone(),
+                    ));
+                }
                 self.policy
                     .insert((e.scope.as_str().to_owned(), text("key")), p["new"].clone());
             }
@@ -940,12 +1027,119 @@ impl State {
                 self.packs.remove(e.scope.as_str());
             }
             "pack.loaded" => {
+                self.sample_rates.push((
+                    e.seq,
+                    e.scope.as_str().to_owned(),
+                    false,
+                    p["limits"][crate::policy::SAMPLE_RATE].clone(),
+                ));
                 let limits = p["limits"]
                     .as_object()
                     .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                     .unwrap_or_default();
                 self.packs
                     .insert(e.scope.as_str().to_owned(), (text("version"), limits));
+            }
+            "role.started" => {
+                if let Some(c) = e.caused_by {
+                    self.inputs.insert(c, text("input"));
+                }
+            }
+            "review.sampled" => {
+                let Some(a) = p["action"].as_str().and_then(|a| a.parse().ok()) else {
+                    return;
+                };
+                self.sampled_actions.insert(a);
+                self.samples.insert(
+                    e.id,
+                    SampleState {
+                        action: a,
+                        goal: e.goal,
+                        rate: p["rate"].as_f64().unwrap_or(0.0),
+                        reviewed: None,
+                    },
+                );
+            }
+            "sample.reviewed" => {
+                if let Some(s) = e.caused_by.and_then(|c| self.samples.get_mut(&c)) {
+                    s.reviewed =
+                        Some((e.id, text("verdict"), p["note"].as_str().map(str::to_owned)));
+                }
+            }
+            "knowledge.proposed" if e.schema_version >= 2 => {
+                if let Some(inv) = e.caused_by.and_then(|c| self.invocations.get_mut(&c)) {
+                    inv.outcome = Some(Outcome::Accepted { event: e.id });
+                }
+                let evidence = p["evidence"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str()?.parse().ok())
+                    .collect();
+                self.proposals.insert(
+                    e.id,
+                    ProposalState {
+                        goal: e.goal,
+                        skill: text("skill"),
+                        file: text("file"),
+                        base_version: text("base_version"),
+                        content: text("content"),
+                        rationale: text("rationale"),
+                        evidence,
+                        from_observation: p["from_observation"] == true,
+                        status: KnowledgeStatus::Proposed,
+                    },
+                );
+            }
+            "knowledge.accepted" => {
+                let Some(c) = e.caused_by else { return };
+                let folder = self
+                    .proposals
+                    .get(&c)
+                    .and_then(|pr| self.skills.get(&pr.skill))
+                    .cloned()
+                    .unwrap_or_default();
+                if let Some(pr) = self.proposals.get_mut(&c) {
+                    pr.status = KnowledgeStatus::Accepted {
+                        event: e.id,
+                        version: text("new_version"),
+                        folder,
+                    };
+                    self.accepted.entry(pr.skill.clone()).or_default().push(c);
+                    self.acceptances.insert(e.id, c);
+                }
+            }
+            "knowledge.rejected" => {
+                if let Some(pr) = e.caused_by.and_then(|c| self.proposals.get_mut(&c)) {
+                    pr.status = KnowledgeStatus::Rejected {
+                        event: e.id,
+                        reason: text("reason"),
+                    };
+                }
+            }
+            "knowledge.reverted" => {
+                let Some(proposal) = e.caused_by.and_then(|c| self.acceptances.get(&c)).copied()
+                else {
+                    return;
+                };
+                if let Some(pr) = self.proposals.get_mut(&proposal) {
+                    pr.status = KnowledgeStatus::Reverted {
+                        event: e.id,
+                        reason: text("reason"),
+                    };
+                    if let Some(stack) = self.accepted.get_mut(&pr.skill) {
+                        stack.retain(|id| *id != proposal);
+                    }
+                }
+            }
+            "replay.finished" => {
+                // A replay's model calls are spent today, by the installation.
+                let cost = p["cost_micros"].as_u64().unwrap_or(0);
+                let calls = p["calls"].as_u64().unwrap_or(0);
+                for d in self.days_of(e) {
+                    d.model_calls += calls;
+                    d.spend_micros += cost;
+                }
             }
             "skill.loaded" => {
                 let Some(c) = e.caused_by else { return };
@@ -977,6 +1171,22 @@ impl State {
         let action = *self.action_of.get(&cause)?;
         self.action_of.insert(id, action);
         self.actions.get_mut(&action)
+    }
+
+    /// The sample rate in force for a pack just before the event `seq`
+    /// (D-61): the human's for the pack, else the pack's own, else the
+    /// human's for the installation, else the default.
+    pub fn sample_rate_at(&self, scope: &str, seq: u64) -> f64 {
+        let latest = |s: &str, human: bool| {
+            self.sample_rates
+                .iter()
+                .rfind(|(q, sc, h, _)| *q < seq && sc == s && *h == human)
+                .and_then(|r| r.3.as_f64())
+        };
+        latest(scope, true)
+            .or_else(|| latest(scope, false))
+            .or_else(|| latest(Scope::Kernel.as_str(), true))
+            .unwrap_or(crate::policy::DEFAULT_SAMPLE_RATE)
     }
 
     /// The escalation threshold in force for a pack (FR-POL-2).

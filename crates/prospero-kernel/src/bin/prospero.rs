@@ -33,6 +33,29 @@
 //! prospero release --data DIR --reason TEXT
 //! prospero events --data DIR --goal ID
 //! prospero watch --data DIR [--after SEQ]
+//!
+//! The console (M8):
+//! prospero log --data DIR [--type TYPE] [--goal ID] [--text TEXT] [--after SEQ]
+//!              [--limit N]
+//!     Search the log (FR-HUM-2). `--type action.*` matches by prefix; a goal
+//!     matches its own events and those of the goals beneath it.
+//! prospero trace --data DIR EVENT
+//!     An event, the causes that led to it and everything it caused.
+//! prospero tree --data DIR GOAL
+//!     A goal, its tasks and the goals beneath it.
+//! prospero samples --data DIR [--all]
+//! prospero review --data DIR SAMPLE ok|concern [--note TEXT]
+//!     Actions that ran without asking, sampled for review (FR-POL-8).
+//! prospero knowledge --data DIR [accept ID [--note TEXT] | reject ID --reason TEXT
+//!                    | revert SKILL --reason TEXT]
+//!     The learner's proposals (FR-HUM-4), and what to do with them.
+//! prospero replay --data DIR INVOCATION [--model BINDING]
+//! prospero replays --data DIR [--invocation ID]
+//!     Replay a role invocation, on its recorded responses or another model;
+//!     nothing it proposes is acted on (FR-AUD-1 to FR-AUD-3).
+//! prospero verify --data DIR
+//!     Check the log's hash chain (FR-LOG-6). With no kernel running it
+//!     reads the log itself, so it works on a log the kernel refuses.
 //! ```
 
 use prospero_kernel::config::Config;
@@ -56,8 +79,10 @@ fn main() -> ExitCode {
         Some("run") => run(rest),
         Some(
             cmd @ ("submit" | "undo" | "status" | "escalations" | "answer" | "policy" | "pack"
-            | "kill" | "release" | "events" | "watch" | "result" | "cancel"),
+            | "kill" | "release" | "events" | "watch" | "result" | "cancel" | "log"
+            | "trace" | "tree" | "samples" | "review" | "knowledge" | "replay" | "replays"),
         ) => client(cmd, rest),
+        Some("verify") => verify(rest),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -86,10 +111,20 @@ const USAGE: &str = "usage:
   prospero kill --data DIR --reason TEXT
   prospero release --data DIR --reason TEXT
   prospero events --data DIR --goal ID
-  prospero watch --data DIR [--after SEQ]";
+  prospero watch --data DIR [--after SEQ]
+  prospero log --data DIR [--type TYPE] [--goal ID] [--text TEXT] [--after SEQ] [--limit N]
+  prospero trace --data DIR EVENT
+  prospero tree --data DIR GOAL
+  prospero samples --data DIR [--all]
+  prospero review --data DIR SAMPLE ok|concern [--note TEXT]
+  prospero knowledge --data DIR [accept ID [--note TEXT] | reject ID --reason TEXT
+                     | revert SKILL --reason TEXT]
+  prospero replay --data DIR INVOCATION [--model BINDING]
+  prospero replays --data DIR [--invocation ID]
+  prospero verify --data DIR";
 
 /// Flags that take a value.
-const VALUED: [&str; 8] = [
+const VALUED: [&str; 13] = [
     "--pack",
     "--data",
     "--config",
@@ -98,6 +133,11 @@ const VALUED: [&str; 8] = [
     "--reason",
     "--after",
     "--project",
+    "--type",
+    "--text",
+    "--limit",
+    "--model",
+    "--invocation",
 ];
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -538,9 +578,324 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                 true
             })?;
         }
+        "log" => {
+            let number = |name: &str| -> Result<Option<u64>, String> {
+                flag(args, name)
+                    .map(|v| v.parse().map_err(|_| format!("{name} takes a number")))
+                    .transpose()
+            };
+            let r = ask(
+                &data,
+                HumanRequest::SearchLog {
+                    event_type: flag(args, "--type"),
+                    goal: flag(args, "--goal"),
+                    text: flag(args, "--text"),
+                    after_seq: number("--after")?,
+                    limit: number("--limit")?,
+                },
+            )?;
+            let events = r["events"].as_array().cloned().unwrap_or_default();
+            for e in &events {
+                println!(
+                    "{}  {}",
+                    event_line(e),
+                    e["id"].as_str().unwrap_or_default()
+                );
+            }
+            if r["more"] == true
+                && let Some(last) = events.last()
+            {
+                println!("... more: --after {}", last["seq"]);
+            }
+        }
+        "trace" => {
+            let [event] = pos.as_slice() else {
+                return Err("usage: prospero trace --data DIR EVENT".into());
+            };
+            let r = ask(
+                &data,
+                HumanRequest::Trace {
+                    event: event.clone(),
+                },
+            )?;
+            println!("caused by:");
+            for e in r["causes"].as_array().into_iter().flatten() {
+                println!("  {}", event_line(e));
+            }
+            println!("the event:\n> {}", event_line(&r["event"]));
+            println!("what it caused:");
+            print_effects(&r["effects"], 1);
+            if r["complete"] == false {
+                println!("  ... (cut short: follow a later event with `prospero trace`)");
+            }
+        }
+        "tree" => {
+            let [goal] = pos.as_slice() else {
+                return Err("usage: prospero tree --data DIR GOAL".into());
+            };
+            let r = ask(&data, HumanRequest::GoalTree { goal: goal.clone() })?;
+            print_tree(&r, 0);
+        }
+        "samples" => {
+            let r = ask(
+                &data,
+                HumanRequest::Samples {
+                    all: has(args, "--all"),
+                },
+            )?;
+            let samples = r.as_array().cloned().unwrap_or_default();
+            if samples.is_empty() {
+                println!("no sampled action waits for review");
+            }
+            for s in &samples {
+                println!(
+                    "sample {}  {} by role `{}` (class {}), pack `{}`",
+                    s["id"].as_str().unwrap_or("?"),
+                    s["tool"].as_str().unwrap_or("?"),
+                    s["role"].as_str().unwrap_or("?"),
+                    s["class"],
+                    s["pack"].as_str().unwrap_or("?"),
+                );
+                println!("  arguments: {}", s["arguments"]);
+                println!("  result: {}", s["result"]);
+                if let Some(r) = s["reviewed"].as_object() {
+                    println!("  reviewed: {} {}", r["verdict"], r["note"]);
+                }
+                for e in s["events"].as_array().into_iter().flatten() {
+                    println!("    {}", event_line(e));
+                }
+                println!();
+            }
+        }
+        "review" => {
+            let [sample, verdict] = pos.as_slice() else {
+                return Err(
+                    "usage: prospero review --data DIR SAMPLE ok|concern [--note TEXT]".into(),
+                );
+            };
+            ask(
+                &data,
+                HumanRequest::ReviewSample {
+                    sample: sample.clone(),
+                    verdict: verdict.clone(),
+                    note: flag(args, "--note"),
+                },
+            )?;
+            println!("sample {sample} reviewed: {verdict}");
+        }
+        "knowledge" => match pos.as_slice() {
+            [] => {
+                let r = ask(&data, HumanRequest::Knowledge)?;
+                let items = r.as_array().cloned().unwrap_or_default();
+                if items.is_empty() {
+                    println!("the learner has proposed nothing");
+                }
+                for p in &items {
+                    println!(
+                        "proposal {}  {}  skill `{}`, file `{}`{}",
+                        p["id"].as_str().unwrap_or("?"),
+                        p["status"].as_str().unwrap_or("?"),
+                        p["skill"].as_str().unwrap_or("?"),
+                        p["file"].as_str().unwrap_or("?"),
+                        if p["from_observation"] == true {
+                            "  (built from content from the environment)"
+                        } else {
+                            ""
+                        },
+                    );
+                    println!("  why: {}", p["rationale"].as_str().unwrap_or(""));
+                    if let Some(r) = p["reason"].as_str() {
+                        println!("  {}: {r}", p["status"].as_str().unwrap_or(""));
+                    }
+                    if p["status"] == "proposed" {
+                        let indent = |t: &Value| t.as_str().unwrap_or("").replace('\n', "\n    | ");
+                        println!("  now:\n    | {}", indent(&p["base_content"]));
+                        println!("  proposed:\n    | {}", indent(&p["content"]));
+                    }
+                    println!();
+                }
+            }
+            [op, id] if op == "accept" => {
+                let r = ask(
+                    &data,
+                    HumanRequest::AcceptKnowledge {
+                        proposal: id.clone(),
+                        note: flag(args, "--note"),
+                    },
+                )?;
+                println!(
+                    "accepted: roles are given version {} from their next load",
+                    r["version"].as_str().unwrap_or("?")
+                );
+            }
+            [op, id] if op == "reject" => {
+                ask(
+                    &data,
+                    HumanRequest::RejectKnowledge {
+                        proposal: id.clone(),
+                        reason: need("--reason")?,
+                    },
+                )?;
+                println!("rejected");
+            }
+            [op, skill] if op == "revert" => {
+                let r = ask(
+                    &data,
+                    HumanRequest::RevertKnowledge {
+                        skill: skill.clone(),
+                        reason: need("--reason")?,
+                    },
+                )?;
+                println!(
+                    "reverted: skill `{skill}` is at version {} again",
+                    r["version"].as_str().unwrap_or("?")
+                );
+            }
+            _ => {
+                return Err(
+                    "usage: prospero knowledge --data DIR [accept ID | reject ID \
+                     --reason TEXT | revert SKILL --reason TEXT]"
+                        .into(),
+                );
+            }
+        },
+        "replay" => {
+            let [invocation] = pos.as_slice() else {
+                return Err(
+                    "usage: prospero replay --data DIR INVOCATION [--model BINDING]".into(),
+                );
+            };
+            let r = ask(
+                &data,
+                HumanRequest::Replay {
+                    invocation: invocation.clone(),
+                    model: flag(args, "--model"),
+                },
+            )?;
+            print_replay(&r);
+        }
+        "replays" => {
+            let r = ask(
+                &data,
+                HumanRequest::Replays {
+                    invocation: flag(args, "--invocation"),
+                },
+            )?;
+            for replay in r.as_array().into_iter().flatten() {
+                print_replay(replay);
+            }
+        }
         _ => return Err(USAGE.into()),
     }
     Ok(())
+}
+
+/// `prospero verify`: through the kernel when it runs, else from the log
+/// itself, read only, so a log the kernel refuses can still be checked.
+fn verify(args: &[String]) -> Result<(), String> {
+    let data = data_dir(args)?;
+    let report = match ask(&data, HumanRequest::Verify) {
+        Ok(r) => r,
+        Err(e) if e.starts_with("the log was altered") => return Err(e),
+        Err(_) => serde_json::to_value(
+            prospero_kernel::log::verify(data.join("log.db"))
+                .map_err(|e| format!("the log was altered: {e}"))?,
+        )
+        .map_err(|e| e.to_string())?,
+    };
+    match report["chained_from"].as_u64() {
+        Some(1) => println!(
+            "the log holds together: {} events, each chained to the one before",
+            report["events"]
+        ),
+        Some(n) => println!(
+            "the log holds together: {} events, chained from event {n}; the {} before it \
+             were written before the chain began",
+            report["events"],
+            n - 1
+        ),
+        None => println!(
+            "the log holds {} events, none of them chained yet",
+            report["events"]
+        ),
+    }
+    Ok(())
+}
+
+fn print_effects(effects: &Value, depth: usize) {
+    for e in effects.as_array().into_iter().flatten() {
+        println!("{}{}", "  ".repeat(depth), event_line(&e["event"]));
+        print_effects(&e["effects"], depth + 1);
+    }
+}
+
+fn print_tree(t: &Value, depth: usize) {
+    let pad = "  ".repeat(depth);
+    let g = &t["goal"];
+    println!(
+        "{pad}goal {}  {}  [{}]\n{pad}  {}",
+        g["id"].as_str().unwrap_or("?"),
+        g["status"].as_str().unwrap_or("?"),
+        g["pack"].as_str().unwrap_or("?"),
+        g["description"].as_str().unwrap_or("")
+    );
+    for task in t["tasks"].as_array().into_iter().flatten() {
+        let after: Vec<&str> = task["after"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str())
+            .collect();
+        println!(
+            "{pad}  task `{}` ({})  {}, {} events{}",
+            task["item"].as_str().unwrap_or("?"),
+            task["role"].as_str().unwrap_or("?"),
+            task["status"].as_str().unwrap_or("?"),
+            task["events"],
+            if after.is_empty() {
+                String::new()
+            } else {
+                format!(", after {}", after.join(", "))
+            }
+        );
+    }
+    for child in t["goals"].as_array().into_iter().flatten() {
+        print_tree(child, depth + 1);
+    }
+}
+
+fn print_replay(r: &Value) {
+    println!(
+        "replay {} of invocation {}, on model `{}`",
+        r["id"].as_str().unwrap_or("?"),
+        r["invocation"].as_str().unwrap_or("?"),
+        r["model"].as_str().unwrap_or("?")
+    );
+    match r["identical"].as_bool() {
+        Some(true) => {
+            println!("  on the recorded responses: every model request was the recorded one")
+        }
+        Some(false) => {
+            println!("  on the recorded responses: the requests differed from the record")
+        }
+        None => {}
+    }
+    println!(
+        "  {} model calls, ${:.6}",
+        r["calls"].as_array().map_or(0, |c| c.len()),
+        r["cost_micros"].as_u64().unwrap_or(0) as f64 / 1e6
+    );
+    if let Some(e) = r["error"].as_str() {
+        println!("  no proposal: {e}");
+    } else {
+        println!("  proposed (not acted on): {}", r["proposal"]);
+    }
+    println!(
+        "  originally: {} {}",
+        r["original"]["type"].as_str().unwrap_or("?"),
+        r["original"]["payload"]
+    );
+    println!();
 }
 
 fn parse<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, String> {
