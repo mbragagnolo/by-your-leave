@@ -1,0 +1,27 @@
+# Dependency license check (D-70): cargo deny check licenses
+#
+# Prospero is MIT OR Apache-2.0. Every license allowed here is permissive and
+# compatible with both. A dependency under anything else fails the check, and
+# adding a license to this list is a decision for DECISIONS.md.
+
+[graph]
+all-features = true
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "BSD-3-Clause",
+    "Zlib",
+    "MIT-0",
+    "Unicode-3.0",
+    # webpki-roots: the Mozilla root certificates, as data.
+    "CDLA-Permissive-2.0",
+]
+
+[licenses.private]
+# The workspace's own crates are not published (publish = false).
+ignore = true
