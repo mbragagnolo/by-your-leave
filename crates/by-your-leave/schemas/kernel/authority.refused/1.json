@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/authority.refused/1",
+  "title": "authority.refused",
+  "description": "The kernel refused an authority operation on the human channel (FR-AUTH-2, D-65 to D-67): unsigned once a device is enrolled, wrongly signed, signed by a device not enrolled or revoked, for a challenge spent or expired, for something that changed since it was prepared, or a first enrolment or recovery from a caller not elevated with a prompt.",
+  "type": "object",
+  "properties": {
+    "operation": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "device": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "operation",
+    "reason"
+  ],
+  "additionalProperties": false
+}

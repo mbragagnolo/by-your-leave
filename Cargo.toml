@@ -1,19 +1,20 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/holdpoint-kernel",
-    "crates/holdpoint-protocol",
-    "crates/holdpoint-agent",
-    "crates/holdpoint-probe",
-    "crates/holdpoint-model-scripted",
-    "crates/holdpoint-model-anthropic",
-    "crates/holdpoint-model-chat",
-    "crates/holdpoint-model-claude-code",
-    "crates/holdpoint-tool-workspace",
-    "crates/holdpoint-tool-scripted",
-    "crates/holdpoint-handler-scripted",
-    "crates/holdpoint-mcp",
-    "crates/holdpoint-migrate",
+    "crates/by-your-leave",
+    "crates/byleave",
+    "crates/by-your-leave-protocol",
+    "crates/by-your-leave-agent",
+    "crates/by-your-leave-probe",
+    "crates/by-your-leave-model-scripted",
+    "crates/by-your-leave-model-anthropic",
+    "crates/by-your-leave-model-chat",
+    "crates/by-your-leave-model-claude-code",
+    "crates/by-your-leave-tool-workspace",
+    "crates/by-your-leave-tool-scripted",
+    "crates/by-your-leave-handler-scripted",
+    "crates/by-your-leave-mcp",
+    "crates/by-your-leave-migrate",
 ]
 
 [workspace.package]

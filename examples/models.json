@@ -1,16 +1,16 @@
 {
   "adapters": {
     "anthropic": {
-      "command": "holdpoint-model-anthropic"
+      "command": "byleave-model-anthropic"
     },
     "chat": {
-      "command": "holdpoint-model-chat",
+      "command": "byleave-model-chat",
       "needs": [
         "ollama"
       ]
     },
     "claude-code": {
-      "command": "holdpoint-model-claude-code"
+      "command": "byleave-model-claude-code"
     }
   },
   "services": {

@@ -105,6 +105,139 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "by-your-leave"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "jsonschema",
+ "rsa",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "uuid",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-agent"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-probe",
+ "by-your-leave-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "by-your-leave-handler-scripted"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "by-your-leave-mcp"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-migrate"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave",
+ "tempfile",
+ "uuid",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-model-anthropic"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "ureq",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-model-chat"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "ureq",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-model-claude-code"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-model-scripted"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "by-your-leave-probe"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "by-your-leave-tool-scripted"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-tool-workspace"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "byleave"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bytecount"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -434,130 +567,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest",
-]
-
-[[package]]
-name = "holdpoint-agent"
-version = "0.1.0"
-dependencies = [
- "holdpoint-probe",
- "holdpoint-protocol",
- "serde_json",
-]
-
-[[package]]
-name = "holdpoint-handler-scripted"
-version = "0.1.0"
-dependencies = [
- "holdpoint-protocol",
- "serde_json",
-]
-
-[[package]]
-name = "holdpoint-kernel"
-version = "0.1.0"
-dependencies = [
- "holdpoint-protocol",
- "jsonschema",
- "rsa",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "uuid",
- "windows",
-]
-
-[[package]]
-name = "holdpoint-mcp"
-version = "0.1.0"
-dependencies = [
- "holdpoint-protocol",
- "serde_json",
- "windows",
-]
-
-[[package]]
-name = "holdpoint-migrate"
-version = "0.1.0"
-dependencies = [
- "holdpoint-kernel",
- "tempfile",
- "uuid",
- "windows",
-]
-
-[[package]]
-name = "holdpoint-model-anthropic"
-version = "0.1.0"
-dependencies = [
- "holdpoint-protocol",
- "serde_json",
- "ureq",
- "windows",
-]
-
-[[package]]
-name = "holdpoint-model-chat"
-version = "0.1.0"
-dependencies = [
- "holdpoint-protocol",
- "serde_json",
- "ureq",
- "windows",
-]
-
-[[package]]
-name = "holdpoint-model-claude-code"
-version = "0.1.0"
-dependencies = [
- "holdpoint-protocol",
- "serde_json",
- "windows",
-]
-
-[[package]]
-name = "holdpoint-model-scripted"
-version = "0.1.0"
-dependencies = [
- "holdpoint-protocol",
- "serde_json",
-]
-
-[[package]]
-name = "holdpoint-probe"
-version = "0.1.0"
-dependencies = [
- "holdpoint-protocol",
- "windows",
-]
-
-[[package]]
-name = "holdpoint-protocol"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "holdpoint-tool-scripted"
-version = "0.1.0"
-dependencies = [
- "holdpoint-protocol",
- "serde_json",
- "windows",
-]
-
-[[package]]
-name = "holdpoint-tool-workspace"
-version = "0.1.0"
-dependencies = [
- "holdpoint-protocol",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]

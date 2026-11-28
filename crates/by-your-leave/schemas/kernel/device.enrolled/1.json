@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/device.enrolled/1",
+  "title": "device.enrolled",
+  "description": "An owner device may sign from now on (FR-DEV-5, D-67). `how`: `first`, the first device, or `recovery`, which replaces every device, both from an elevated caller at the kernel's machine and signed by the new key itself; or `device`, signed by an enrolled device. `public_key` is DER SubjectPublicKeyInfo in hex, and `key` its fingerprint.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "public_key": {
+      "type": "string",
+      "pattern": "^[0-9a-f]+$"
+    },
+    "key": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "how": {
+      "enum": [
+        "first",
+        "recovery",
+        "device"
+      ]
+    },
+    "signed": {
+      "type": "object",
+      "description": "The owner device's signature on this decision (FR-AUTH-5, D-66): the device, its key's fingerprint, the statement the kernel wrote, and the signature over it, in hex.",
+      "properties": {
+        "device": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]+$"
+        }
+      },
+      "required": [
+        "device",
+        "key",
+        "signature",
+        "statement"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "how",
+    "key",
+    "name",
+    "public_key",
+    "signed"
+  ],
+  "additionalProperties": false
+}

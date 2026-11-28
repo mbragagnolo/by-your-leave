@@ -1,6 +1,6 @@
 # Dependency license check (D-70): cargo deny check licenses
 #
-# Holdpoint is MIT OR Apache-2.0. Every license allowed here is permissive and
+# By Your Leave is MIT OR Apache-2.0. Every license allowed here is permissive and
 # compatible with both. A dependency under anything else fails the check, and
 # adding a license to this list is a decision for DECISIONS.md.
 

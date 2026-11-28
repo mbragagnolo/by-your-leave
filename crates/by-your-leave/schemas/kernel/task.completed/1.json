@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/task.completed/1",
+  "title": "task.completed",
+  "description": "A task's work was accepted: passed its checks, needed none, or was approved by the human. `skipped`: the human chose to go on without it after it failed.",
+  "type": "object",
+  "properties": {
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "skipped": {
+      "type": "boolean"
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

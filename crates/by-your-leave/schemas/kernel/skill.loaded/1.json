@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/skill.loaded/1",
+  "title": "skill.loaded",
+  "description": "A skill, or one file of it, was loaded into a role's context (FR-SKL-2). `content` is the hash of the text the role was given.",
+  "type": "object",
+  "properties": {
+    "skill": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "file": {
+      "type": "string",
+      "minLength": 1
+    },
+    "content": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "required": [
+    "content",
+    "skill",
+    "version"
+  ],
+  "additionalProperties": false
+}

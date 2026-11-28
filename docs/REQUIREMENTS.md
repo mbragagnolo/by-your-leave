@@ -1,6 +1,6 @@
 # Requirements
 
-Name: **Holdpoint**. A domain-independent runtime in which groups of LLM agents complete tasks under an auditable, human-governed control loop.
+Name: **By Your Leave**. A domain-independent runtime in which groups of LLM agents complete tasks under an auditable, human-governed control loop.
 
 Read with `ARCHITECTURE.md` (how), `ROADMAP.md` (when) and `DECISIONS.md` (what is settled and what is not). Terms are defined in the glossary at the end of `ARCHITECTURE.md`.
 
@@ -10,7 +10,7 @@ The requirements for chat and the other front ends (`FR-AUTH`, `FR-MCP`, `FR-OWN
 
 ## 1. Purpose and scope
 
-Holdpoint lets one fixed kernel run many kinds of work (coding, content creation, personal organisation, finance) by loading a **domain pack** per kind of work. An outer orchestrator LLM, or a human, submits goals and receives results through one uniform interface.
+By Your Leave lets one fixed kernel run many kinds of work (coding, content creation, personal organisation, finance) by loading a **domain pack** per kind of work. An outer orchestrator LLM, or a human, submits goals and receives results through one uniform interface.
 
 In scope: the kernel, the tool registry, the skill library, the pack format, the upward interface, a human console, and two reference packs.
 
@@ -22,9 +22,9 @@ These four come from the product owner and are not negotiable. Every design choi
 
 | ID | Requirement | Reason |
 |---|---|---|
-| HR-1 | **Environment independent.** The same kernel shall run any domain by loading a pack. Adding a domain shall require no kernel change and no new communication channel. | An orchestrator LLM sits above Holdpoint. Each capability must look the same to it. |
+| HR-1 | **Environment independent.** The same kernel shall run any domain by loading a pack. Adding a domain shall require no kernel change and no new communication channel. | An orchestrator LLM sits above By Your Leave. Each capability must look the same to it. |
 | HR-2 | **Event driven.** A component shall run only when an event it has registered a hook for occurs. No component shall poll. | Saves compute and API calls compared with time-triggered execution. |
-| HR-3 | **Auditable.** Holdpoint shall keep its own database of events. No agent shall be able to modify it. Every model input and output and every action shall be recorded. | Decisions may be opaque, but inputs and outputs must be fully known at every step. |
+| HR-3 | **Auditable.** By Your Leave shall keep its own database of events. No agent shall be able to modify it. Every model input and output and every action shall be recorded. | Decisions may be opaque, but inputs and outputs must be fully known at every step. |
 | HR-4 | **LLM agnostic.** Any role shall be able to use a hosted API model or a locally run model, chosen by configuration. | Reduces correlated model bias (checker and doer on different models) and cost. |
 
 ## 3. Functional requirements
@@ -76,7 +76,7 @@ These four come from the product owner and are not negotiable. Every design choi
 
 | ID | Requirement | Milestone | Verify |
 |---|---|---|---|
-| FR-ACT-1 | The action gateway shall be the only path by which anything in Holdpoint affects, or reads from, the outside world. | M3 | Agent process has no network or file access beyond its sandbox. |
+| FR-ACT-1 | The action gateway shall be the only path by which anything in By Your Leave affects, or reads from, the outside world. | M3 | Agent process has no network or file access beyond its sandbox. |
 | FR-ACT-2 | Every proposed action shall be assigned an irreversibility class from 0 to 3 before any decision is made. Classes are defined in `ARCHITECTURE.md` section 8. | M3 | Every `action.proposed` is followed by `action.classified`. |
 | FR-ACT-3 | The class shall come from the tool's declaration and the action's arguments, never from the proposing agent. | M3 | Agent claims a lower class in its proposal. The claim is ignored. |
 | FR-ACT-4 | A tool with no declared class shall be treated as class 3. | M3 | Register an undeclared tool. It always escalates. Until chat stage B it is always rejected instead (FR-AUTH-11, D-58). |
@@ -131,11 +131,11 @@ These four come from the product owner and are not negotiable. Every design choi
 
 | ID | Requirement | Milestone | Verify |
 |---|---|---|---|
-| FR-UP-1 | Holdpoint shall expose four operations, identical for every pack: submit a goal, read status, answer an escalation, fetch the result. A model client may answer only a role's clarifying question (FR-MCP-3, D-57). | M7 | Same client drives two different packs. |
+| FR-UP-1 | By Your Leave shall expose four operations, identical for every pack: submit a goal, read status, answer an escalation, fetch the result. A model client may answer only a role's clarifying question (FR-MCP-3, D-57). | M7 | Same client drives two different packs. |
 | FR-UP-2 | Each pack shall publish a capability descriptor that an orchestrator can use to route goals and needs. | M7 | Orchestrator routes correctly using descriptors only. |
 | FR-UP-3 | A task shall be able to enter a waiting state on a need, and resume when a resume event arrives. The wait shall have a timeout. | M7 | Blocked task resumes. Unanswered one times out. |
 | FR-UP-4 | Sub-goals shall carry the identifier of the goal that caused them and of the root goal. | M7 | Tree visible in the log. |
-| FR-UP-5 | Holdpoint shall bound goal depth and spend per root goal, to prevent loops between packs. | M7 | Two packs that need each other stop at the limit. |
+| FR-UP-5 | By Your Leave shall bound goal depth and spend per root goal, to prevent loops between packs. | M7 | Two packs that need each other stop at the limit. |
 | FR-UP-6 | The orchestrator shall be treated as a goal-setter. It shall have no access to the log's write path, the policy engine, or tools. | M7 | Orchestrator process permissions. |
 
 ### 3.11 Human console
@@ -172,9 +172,9 @@ These four come from the product owner and are not negotiable. Every design choi
 | NFR-SEC-3 | The log will contain private data. Access to read it shall be restricted, and a retention policy shall be configurable. | M8 | Access control test. |
 | NFR-REL-1 | After a crash, the kernel shall recover all state by replaying the log, and resume pending work. | M2 | Kill and restart mid-task. |
 | NFR-REL-2 | No single role failure, model error or tool error shall stop the kernel. | M4 | Fault injection. |
-| NFR-COST-1 | An idle Holdpoint instance shall make no model calls. | M2 | Observe an idle system. |
-| NFR-PORT-1 | Holdpoint shall run on a single ordinary computer, with local models where the hardware allows. | M4 | Run fully offline with a local model. |
-| NFR-PORT-2 | Installing Holdpoint may require administrator rights once, to set up agent isolation. Running it shall not. Windows is supported first and Linux after it (D-26). | M2 | Install as admin, then run every test as an ordinary user. |
+| NFR-COST-1 | An idle By Your Leave instance shall make no model calls. | M2 | Observe an idle system. |
+| NFR-PORT-1 | By Your Leave shall run on a single ordinary computer, with local models where the hardware allows. | M4 | Run fully offline with a local model. |
+| NFR-PORT-2 | Installing By Your Leave may require administrator rights once, to set up agent isolation. Running it shall not. Windows is supported first and Linux after it (D-26). | M2 | Install as admin, then run every test as an ordinary user. |
 | NFR-EXT-1 | Adding a pack, a tool, a skill or a model adapter shall each be possible without changing the kernel. | M6 | Do each. |
 
 ## 5. Assumptions the design relies on
