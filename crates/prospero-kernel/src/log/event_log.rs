@@ -84,6 +84,11 @@ impl EventLog {
         self.store.verify()
     }
 
+    /// The last event's sequence number and hash (B-90).
+    pub fn head(&self) -> Result<(u64, String), LogError> {
+        self.store.head()
+    }
+
     /// The events `id` caused, in order.
     pub fn effects_of(&self, id: EventId) -> Result<Vec<Event>, LogError> {
         self.store.effects_of(id)

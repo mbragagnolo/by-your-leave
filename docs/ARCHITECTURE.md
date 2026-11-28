@@ -161,7 +161,7 @@ It refuses every other request and logs the refusal. The refusal is enforced by 
 
 ### 4.13 Human console  [FR-HUM]
 
-Answer escalations, change policy, engage the kill switch, read and search the log, follow an event to its causes and effects, see a goal's tree of tasks and goals, review sampled actions (FR-POL-8, D-61) and proposed knowledge updates (FR-HUM-4), replay an invocation, and check the hash chain. The kernel exposes these as typed operations over one local channel, a named pipe only the user's account can open (D-32). Every front end is a separate client of that channel: first a command line, later whatever shape is chosen (Q-18), with no kernel change. Until approvals are signed (chat stage B, `CHAT_REQUIREMENTS.md`), this channel is the authority channel, and a class 3 action is rejected rather than escalated (D-58).
+Answer escalations, change policy, engage the kill switch, read and search the log, follow an event to its causes and effects, see a goal's tree of tasks and goals, review sampled actions (FR-POL-8, D-61) and proposed knowledge updates (FR-HUM-4), replay an invocation, and check the hash chain and the signatures in it. The kernel exposes these as typed operations over one local channel, a named pipe only the user's account can open (D-32). Every front end is a separate client of that channel: first a command line, later whatever shape is chosen (Q-18), with no kernel change. Until an owner device is enrolled, this channel is the authority channel, and a class 3 action is rejected rather than escalated (D-58). Once one is, every authority operation on it must be signed by an enrolled device (chat stage B, D-64 to D-68; section 10).
 
 ### 4.14 Projects and the tool sandbox  [D-40, D-44]
 
@@ -229,6 +229,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 | Sampled review | `review.sampled`, `sample.reviewed` (FR-POL-8) |
 | Human | `escalation.raised`, `escalation.answered`, `policy.changed`, `killswitch.engaged`, `killswitch.released` |
 | Model clients | `client.refused` (D-57) |
+| Owner devices | `device.enrolled`, `device.revoked`, `authority.refused` (D-64 to D-67) |
 | Learning | `knowledge.proposed`, `knowledge.accepted`, `knowledge.rejected`, `knowledge.reverted` |
 | Audit | `replay.finished` (FR-AUD-2), `retention.applied` (D-60) |
 | Time | `timer.set`, `timer.fired` |
@@ -280,7 +281,7 @@ Rules  [FR-ACT-3 to FR-ACT-5, FR-POL-4, FR-POL-6]:
 - A pack may raise a class in its own scope. Only the human may lower one.
 - The same measure is applied to sequences, so that many class 1 actions that add up to a class 3 effect are caught.
 
-Until approvals are signed by an owner device (chat stage B), a class 3 action is rejected, not escalated (D-58). An unsigned approval proves only that something running as the owner's account answered.
+Until an owner device is enrolled (chat stage B), a class 3 action is rejected, not escalated (D-58): an unsigned approval proves only that something running as the owner's account answered. Once a device is enrolled, a class 3 action escalates at every threshold, to a signed approval. The approved action then waits its pack's `class3.delay_seconds` (ten minutes unless set), and the human may withdraw the approval until it runs (D-68).
 
 The natural place for the escalation threshold is the boundary crossing: the kernel handles what stays inside the logged system, and the human handles what leaves it.
 
@@ -307,10 +308,22 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 | Agent sandbox | Role runtime | No | No | No |
 | Orchestrator | Orchestrator LLM | No | No | No |
 | Learner | Learner LLM, a role the kernel hosts (FR-LRN-1) | No | No | No |
-| Console | Human interface, a client of the human channel (D-32) | Only as human events through the kernel | Human's own login | No |
+| Console | Human interface, a client of the human channel (D-32) | Only as human events through the kernel | Human's own login; from stage B, the owner device's key, which Windows Hello keeps (D-64) | No |
 | Model client | A chat or other program a model drives, a client of the client channel (D-56), under its own operating-system account | Only as the client's events through the kernel, with orchestrator authority | No | Not through Prospero |
 
 An agent with a route to the log's storage breaks auditability whatever its instructions say. This boundary must exist from the first day a role runs.
+
+**How authority is signed (chat stage B, D-64 to D-67).** Once an owner device is enrolled, an authority operation on the human channel runs only with its signature.
+- The front end asks the kernel to prepare the operation. The kernel writes a statement:
+  - the operation and its arguments;
+  - what it decides, as an event's identifier and content hash, or for a policy change the old and new value;
+  - the device, an expiry, and a single-use challenge;
+  - the head of the log (B-90).
+- The device signs the statement after its own prompt: Windows Hello, on the desktop.
+- The kernel checks four things: the signature, that the challenge is unspent and unexpired, that the device is still enrolled, and that nothing the statement names has changed. Then it runs the operation it prepared, never one sent with the signature.
+- The event that records the decision holds the signature, and `verify` checks every one against the keys enrolled in the log.
+
+The kernel keeps public keys only: nothing the kernel, an agent or a tool can read is able to sign. The first device, and a recovery, need an elevated caller with User Account Control prompting, which a process running as the owner cannot provide alone.
 
 **How the agent sandbox is enforced (D-25).** On Windows, each role invocation is a process in a Prospero AppContainer with no capabilities. The OS denies it every file, the registry and the network, except:
 
@@ -347,7 +360,10 @@ How it is built (M8):
 - **Checkers share blind spots with doers** when both use the same model. Different models reduce this and do not remove it.
 - **Thresholds drift upward** during quiet periods. Policy changes are logged so that the drift can be seen.
 - **A clean record does not predict behaviour on new kinds of input.**
-- **The hash chain shows alteration, it does not prevent it.** Anyone who can write the log's file can rewrite an event and every hash after it, or cut the log short; the chain catches an alteration that is not followed through to the end. Signed checkpoints need a key the kernel's account cannot use, which comes with the owner's device (chat stage B).
+- **The hash chain shows alteration, it does not prevent it.** Anyone who can write the log's file can rewrite an event and every hash after it, or cut the log short; the chain catches an alteration that is not followed through to the end. From stage B, each signed decision also names the head of the log when it was prepared (B-90). So a rewrite of anything before the last signed decision is caught, whoever recomputes the chain. What came after it is not covered, and neither is cutting the log short after it.
+- **A Windows Hello prompt does not show what is being signed.** Any process running as the owner can ask Windows Hello to sign, and the prompt appears in front of the owner even for a process without the owner's desktop. It asks only whether it is the owner; what the statement holds is shown by the front end that asked. A signature proves the owner was there, not that the owner read the statement. The owner answers a prompt only for a command they started themselves.
+- **A Windows Hello PIN can be watched.** A process running as the owner that records the PIN as it is typed may be able to answer a prompt itself. A fingerprint, a face or a hardware key closes this (D-64).
+- **User Account Control is not a security boundary,** as Microsoft says of it. The first enrolment and a recovery rely on its prompt (D-67). A process running as an administrator owner that finds a way to elevate without the prompt could enrol a key of its own in a recovery, though the recovery and every device it revokes are logged.
 - **The learner is shown untrusted text.** The failures it learns from hold work and reasons that may come from the environment. Its proposal changes nothing until the human accepts it, and a proposal built on such content is marked (FR-SKL-4).
 - **A need carries a role's words to the orchestrator.** A role that read untrusted content can phrase a need from it, and the orchestrator turns needs into goals, which are authoritative. What bounds it: the goal runs under its pack's grants and policy, the depth limit, and the root goal's and the daily budgets.
 - **An agent process can see the user's screen.** Windows lets any AppContainer open the user's desktop, and from there see its windows and copy the screen. The private desktop keeps an agent's own windows off the screen and the job denies the clipboard, but this route stays open; the self-test reports it as a known limit (D-44). Tools that run code a role wrote run in the tool sandbox instead, which has no such route.

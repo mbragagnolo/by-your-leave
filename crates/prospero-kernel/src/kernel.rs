@@ -56,6 +56,7 @@ use crate::skills::Library;
 use crate::state::{GoalStatus, State};
 use crate::tools::Registry;
 
+mod authority;
 mod console;
 mod learner;
 mod replay;
@@ -192,9 +193,11 @@ impl Metrics {
 /// Commands to the dispatcher, from the human channel or from code in the
 /// same process.
 pub enum Command {
+    /// From the human channel, with how its caller is elevated (D-67).
     Human {
         request: HumanRequest,
         reply: Sender<HumanResponse>,
+        elevation: human::Elevation,
     },
     /// From the client channel (D-56): a model client's request, by the
     /// client's name.
@@ -262,6 +265,8 @@ const ACTION_TIMEOUT: &str = "action.timeout";
 const ESCALATION_DEADLINE: &str = "escalation.deadline";
 const UNDO_WINDOW: &str = "undo.window";
 const NEED_TIMEOUT: &str = "need.timeout";
+/// A signed class 3 approval waiting out its pack's delay (D-68).
+const CLASS3_DELAY: &str = "class3.delay";
 
 /// The answer to a failed task that sends an earlier one back (K-4):
 /// `rework <item>`.
@@ -379,6 +384,12 @@ pub struct Kernel {
     appended: std::collections::HashMap<String, u32>,
     /// The kernel's data folder: the log, and the replays beside it.
     data_dir: PathBuf,
+    /// Operations prepared for signing, by challenge (D-66). In memory: a
+    /// restart spends them all.
+    challenges: BTreeMap<String, authority::Pending>,
+    /// While a signed operation runs: the signature it was made under, for
+    /// the event that records the decision (FR-AUTH-5).
+    signed: Option<Value>,
     _lock: File,
 }
 
@@ -559,6 +570,8 @@ impl Kernel {
             subscribers,
             appended: Default::default(),
             data_dir: data_dir.to_owned(),
+            challenges: BTreeMap::new(),
+            signed: None,
             _lock: lock,
         };
         kernel.register_tools()?;
@@ -762,12 +775,16 @@ impl Kernel {
         if self.state.packs.get(name) == Some(&(version.clone(), limits.clone())) {
             return Ok(false);
         }
-        self.append(NewEvent::new(
-            "pack.loaded",
-            pack.scope(),
-            Actor::Kernel,
-            json!({ "name": name, "version": version, "limits": limits }),
-        ))?;
+        let event = self.under_signature(
+            NewEvent::new(
+                "pack.loaded",
+                pack.scope(),
+                Actor::Kernel,
+                json!({ "name": name, "version": version, "limits": limits }),
+            ),
+            2,
+        );
+        self.append(event)?;
         Ok(true)
     }
 
@@ -938,6 +955,7 @@ impl Kernel {
             Command::Human {
                 request: HumanRequest::Replay { invocation, model },
                 reply,
+                ..
             } => match self.start_replay(&invocation, model.as_deref()) {
                 Ok(rx) => {
                     let tx = self.commands_tx.clone();
@@ -951,8 +969,12 @@ impl Kernel {
                     let _ = reply.send(HumanResponse::Error { message });
                 }
             },
-            Command::Human { request, reply } => {
-                let response = self.handle_human(request);
+            Command::Human {
+                request,
+                reply,
+                elevation,
+            } => {
+                let response = self.handle_human_from(elevation, request);
                 let _ = reply.send(response);
             }
             Command::Client {
@@ -1105,6 +1127,21 @@ impl Kernel {
         }
         if t.purpose == NEED_TIMEOUT {
             return self.need_timed_out(timer, &t);
+        }
+        if t.purpose == CLASS3_DELAY {
+            // The delay is over: the approved action may run, unless it was
+            // withdrawn meanwhile (D-68).
+            if let Some(set) = self.log.get(timer)? {
+                self.append(kernel_event(
+                    &set,
+                    "timer.fired",
+                    json!({ "timer_id": t.timer_id }),
+                ))?;
+            }
+            if let Some(approved) = t.subject {
+                self.queue.push_back((approved, Hook::Execute));
+            }
+            return Ok(());
         }
         if t.purpose != ESCALATION_DEADLINE {
             return Ok(());
@@ -1586,7 +1623,9 @@ impl Kernel {
             Hook::Execute => {
                 self.supervisor.is_engaged()
                     || self.running_tools.contains(&event.id)
-                    || action().is_none_or(|a| a.executed.is_some() || a.failed.is_some())
+                    || action().is_none_or(|a| {
+                        a.executed.is_some() || a.failed.is_some() || a.rejected.is_some()
+                    })
             }
             Hook::Observe => action().is_none_or(|a| a.observation.is_some()),
             Hook::Answer => match action() {
@@ -3742,6 +3781,7 @@ impl Kernel {
                 .or_else(|| self.day_refusal(scope, a.goal.map(|g| g.root_goal_id), true)),
             cumulative,
             rate,
+            signed_approvals: self.state.signing(),
         };
         let (event_type, payload) = match policy::decide(&facts, self.state.threshold(scope)) {
             Decision::Execute => ("action.approved", json!({ "by": "policy" })),
@@ -3761,6 +3801,16 @@ impl Kernel {
     fn execute(&mut self, approved: &Event) -> Result<(), KernelError> {
         let id = self.state.action_of[&approved.id];
         let a = self.state.actions[&id].clone();
+        // D-68: a class 3 approval waits out its delay; its timer queues it
+        // again.
+        let delay = approved.payload["delay_seconds"].as_u64().unwrap_or(0);
+        if delay > 0 {
+            match self.state.timer_for(approved.id, CLASS3_DELAY) {
+                Some((_, t)) if t.fired.is_some() => {}
+                Some(_) => return Ok(()),
+                None => return self.set_timer(approved, CLASS3_DELAY, delay),
+            }
+        }
         let Some(adapter) = self.registry.adapter_of(&a.tool).cloned() else {
             self.append(kernel_event(
                 approved,
@@ -3981,7 +4031,28 @@ impl Kernel {
             return Ok(());
         }
         let (event_type, payload) = match answered.payload["answer"].as_str() {
-            Some("approve") => ("action.approved", json!({ "by": "human" })),
+            Some("approve") => {
+                // A signed approval of a class 3 action waits its pack's
+                // delay (D-68).
+                let class3 = answered.payload.get("signed").is_some()
+                    && answered
+                        .caused_by
+                        .and_then(|c| self.state.actions.values().find(|a| a.escalated == Some(c)))
+                        .and_then(|a| a.classified.as_ref())
+                        .is_some_and(|c| c.1 >= policy::IRREVERSIBLE);
+                let delay = self.state.class3_delay(answered.scope.as_str());
+                if class3 {
+                    let event = kernel_event(
+                        answered,
+                        "action.approved",
+                        json!({ "by": "human", "delay_seconds": delay }),
+                    )
+                    .schema_version(2);
+                    self.append(event)?;
+                    return Ok(());
+                }
+                ("action.approved", json!({ "by": "human" }))
+            }
             _ => (
                 "action.rejected",
                 json!({
@@ -4028,12 +4099,10 @@ impl Kernel {
 
     // -- the human channel's operations (D-32) ------------------------------
 
-    /// One human request. Every human event is appended here, by the kernel.
+    /// One human request, from a caller that is not elevated. Every human
+    /// event is appended here, by the kernel.
     pub fn handle_human(&mut self, request: HumanRequest) -> HumanResponse {
-        match self.human_op(request) {
-            Ok(result) => HumanResponse::Ok { result },
-            Err(message) => HumanResponse::Error { message },
-        }
+        self.handle_human_from(human::Elevation::No, request)
     }
 
     /// One request from a model client on the client channel (D-56). It
@@ -4353,28 +4422,7 @@ impl Kernel {
                 global,
             } => {
                 policy::check_value(&key, &value)?;
-                let scope = if global {
-                    if pack.is_some() {
-                        return Err("a global policy names no pack".into());
-                    }
-                    if !policy::global_key(&key) {
-                        return Err(format!(
-                            "`{key}` is set per pack; the global keys are the daily budgets \
-                             (D-47), `{}` and `{}`",
-                            policy::SAMPLE_RATE,
-                            policy::RETENTION_DAYS
-                        ));
-                    }
-                    Scope::Kernel
-                } else {
-                    if policy::only_global(&key) {
-                        return Err(format!(
-                            "`{key}` is set for the whole installation: set it as a global \
-                             policy"
-                        ));
-                    }
-                    self.pack_named(pack.as_deref())?.scope()
-                };
+                let scope = self.policy_scope(&key, pack.as_deref(), global)?;
                 let old = self
                     .state
                     .policy_value(scope.as_str(), &key)
@@ -4382,14 +4430,16 @@ impl Kernel {
                 if old == value {
                     return Ok(json!({ "changed": false }));
                 }
-                let changed = self
-                    .append(NewEvent::new(
+                let event = self.under_signature(
+                    NewEvent::new(
                         "policy.changed",
                         scope,
                         Actor::Human,
                         json!({ "key": key, "old": old, "new": value }),
-                    ))
-                    .map_err(err)?;
+                    ),
+                    2,
+                );
+                let changed = self.append(event).map_err(err)?;
                 // A new retention period applies at once (D-60).
                 if key == policy::RETENTION_DAYS {
                     self.apply_retention(Some(&changed)).map_err(err)?;
@@ -4412,13 +4462,16 @@ impl Kernel {
                     self.supervisor.release();
                     return Ok(json!({ "engaged": false }));
                 }
-                self.append(NewEvent::new(
-                    "killswitch.released",
-                    Scope::Kernel,
-                    Actor::Human,
-                    json!({ "reason": reason }),
-                ))
-                .map_err(err)?;
+                let event = self.under_signature(
+                    NewEvent::new(
+                        "killswitch.released",
+                        Scope::Kernel,
+                        Actor::Human,
+                        json!({ "reason": reason }),
+                    ),
+                    2,
+                );
+                self.append(event).map_err(err)?;
                 self.supervisor.release();
                 // Approved actions held by the switch run now.
                 let held: Vec<EventId> = self
@@ -4490,7 +4543,89 @@ impl Kernel {
                 .verify()
                 .map(to_value)
                 .map_err(|e| format!("the log was altered: {e}")),
+            HumanRequest::Devices => Ok(self.devices_view()),
+            HumanRequest::EnrolDevice {
+                name,
+                public_key,
+                recover,
+            } => self.enrol_device(&name, &public_key, recover),
+            HumanRequest::RevokeDevice { name, reason } => self.revoke_device(&name, &reason),
+            HumanRequest::WithdrawApproval { action, reason } => {
+                self.withdraw_approval(&action, &reason).map_err(err)
+            }
+            HumanRequest::Prepare { .. } | HumanRequest::Signed { .. } => {
+                Err("an operation is prepared or signed once, not inside another".into())
+            }
         }
+    }
+
+    /// The scope a policy key is set in: the installation's, or a pack's.
+    fn policy_scope(&self, key: &str, pack: Option<&str>, global: bool) -> Result<Scope, String> {
+        if global {
+            if pack.is_some() {
+                return Err("a global policy names no pack".into());
+            }
+            if !policy::global_key(key) {
+                return Err(format!(
+                    "`{key}` is set per pack; the global keys are the daily budgets (D-47), \
+                     `{}`, `{}`, `{}` and `{}`",
+                    policy::SAMPLE_RATE,
+                    policy::RETENTION_DAYS,
+                    policy::CLASS3_DELAY,
+                    policy::SIGNING_CHALLENGE
+                ));
+            }
+            return Ok(Scope::Kernel);
+        }
+        if policy::only_global(key) {
+            return Err(format!(
+                "`{key}` is set for the whole installation: set it as a global policy"
+            ));
+        }
+        Ok(self.pack_named(pack)?.scope())
+    }
+
+    /// Withdraw a class 3 approval still waiting out its delay (D-68): the
+    /// action is rejected, by the human. Unsigned: it only stops something.
+    fn withdraw_approval(&mut self, action: &str, reason: &str) -> Result<Value, KernelError> {
+        let bad = |m: &str| KernelError::Config(m.to_owned());
+        if reason.trim().is_empty() {
+            return Err(bad("give a reason"));
+        }
+        let id: EventId = action.parse().map_err(|_| bad("not an action id"))?;
+        let a = self
+            .state
+            .actions
+            .get(&id)
+            .ok_or_else(|| bad("there is no such action"))?;
+        let waiting = a.approved.as_ref().map(|(ap, _)| *ap).filter(|ap| {
+            a.executed.is_none()
+                && a.failed.is_none()
+                && a.rejected.is_none()
+                && !self.running_tools.contains(ap)
+                && self
+                    .state
+                    .timer_for(*ap, CLASS3_DELAY)
+                    .is_some_and(|(_, t)| t.fired.is_none())
+        });
+        let Some(approved) = waiting else {
+            return Err(bad(
+                "that action is not waiting out a class 3 delay: only an approval still in its                  delay can be withdrawn",
+            ));
+        };
+        let Some(event) = self.log.get(approved)? else {
+            return Err(bad("there is no such action"));
+        };
+        let mut new = NewEvent::new(
+            "action.rejected",
+            event.scope.clone(),
+            Actor::Human,
+            json!({ "by": "human", "reason": format!("approval withdrawn: {}", reason.trim()) }),
+        )
+        .caused_by(approved);
+        new.goal = event.goal;
+        let e = self.append(new)?;
+        Ok(json!({ "rejected": e.id.to_string() }))
     }
 
     /// Undo an executed action through its tool (FR-ACT-8): only an action
@@ -4564,13 +4699,16 @@ impl Kernel {
         match reply {
             ToolReply::Executed { result } => {
                 let output = self.log.put_json(&result)?;
-                let mut new = NewEvent::new(
-                    "action.undone",
-                    executed.scope.clone(),
-                    Actor::Human,
-                    json!({ "action_event_id": id.to_string(), "output": output }),
-                )
-                .caused_by(executed.id);
+                let mut new = self.under_signature(
+                    NewEvent::new(
+                        "action.undone",
+                        executed.scope.clone(),
+                        Actor::Human,
+                        json!({ "action_event_id": id.to_string(), "output": output }),
+                    )
+                    .caused_by(executed.id),
+                    2,
+                );
                 new.goal = executed.goal;
                 let e = self.append(new)?;
                 Ok(json!({ "undone": e.id.to_string(), "result": result }))
@@ -4685,7 +4823,10 @@ impl Kernel {
             .get(id)?
             .map(|e| e.scope)
             .ok_or_else(|| bad("no escalation with that id is waiting"))?;
-        let mut new = NewEvent::new("escalation.answered", scope, actor, payload).caused_by(id);
+        let mut new = self.under_signature(
+            NewEvent::new("escalation.answered", scope, actor, payload).caused_by(id),
+            2,
+        );
         new.goal = goal;
         let e = self.append(new)?;
         Ok(json!({ "answered": e.id.to_string() }))
@@ -4737,13 +4878,11 @@ impl Kernel {
         self.config.packs.remove(name);
         self.role_hooks.remove(name);
         self.handlers.retain(|(p, _), _| p != name);
-        self.append(NewEvent::new(
-            "pack.removed",
-            scope,
-            Actor::Human,
-            json!({ "name": name }),
-        ))
-        .map_err(|e| e.to_string())?;
+        let event = self.under_signature(
+            NewEvent::new("pack.removed", scope, Actor::Human, json!({ "name": name })),
+            2,
+        );
+        self.append(event).map_err(|e| e.to_string())?;
         Ok(json!({ "removed": name }))
     }
 
@@ -4777,6 +4916,7 @@ impl Kernel {
             budget_spend_micros: budgets.spend_micros,
             budget_model_calls: budgets.model_calls,
             budget_actions: budgets.actions,
+            class3_delay_seconds: self.state.class3_delay(pack),
         }
     }
 
@@ -5076,7 +5216,9 @@ fn channel_handler(
 ) -> Arc<human::Handler> {
     let commands = std::sync::Mutex::new(commands);
     Arc::new(
-        move |request: HumanRequest, send: &mut dyn FnMut(&HumanResponse) -> bool| {
+        move |elevation: human::Elevation,
+              request: HumanRequest,
+              send: &mut dyn FnMut(&HumanResponse) -> bool| {
             let tx = commands.lock().unwrap().clone();
             if let HumanRequest::EngageKillSwitch { reason } = &request
                 && !reason.trim().is_empty()
@@ -5123,7 +5265,14 @@ fn channel_handler(
                 }
                 request => {
                     let (reply, response) = std::sync::mpsc::channel();
-                    let r = if tx.send(Command::Human { request, reply }).is_ok() {
+                    let r = if tx
+                        .send(Command::Human {
+                            request,
+                            reply,
+                            elevation,
+                        })
+                        .is_ok()
+                    {
                         response.recv().unwrap_or_else(|_| stopped())
                     } else {
                         stopped()
@@ -5209,6 +5358,12 @@ fn operation_name(request: &HumanRequest) -> &'static str {
         HumanRequest::Replay { .. } => "replay",
         HumanRequest::Replays { .. } => "replays",
         HumanRequest::Verify => "verify",
+        HumanRequest::Devices => "devices",
+        HumanRequest::EnrolDevice { .. } => "enrol_device",
+        HumanRequest::RevokeDevice { .. } => "revoke_device",
+        HumanRequest::WithdrawApproval { .. } => "withdraw_approval",
+        HumanRequest::Prepare { .. } => "prepare",
+        HumanRequest::Signed { .. } => "signed",
     }
 }
 

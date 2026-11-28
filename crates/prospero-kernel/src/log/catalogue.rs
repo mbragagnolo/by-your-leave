@@ -55,11 +55,13 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("action.classified", 1),
     ("action.classified", 2),
     ("action.approved", 1),
+    ("action.approved", 2),
     ("action.rejected", 1),
     ("action.escalated", 1),
     ("action.executed", 1),
     ("action.failed", 1),
     ("action.undone", 1),
+    ("action.undone", 2),
     ("project.synced", 1),
     ("observation.recorded", 1),
     // Sampled review (FR-POL-8)
@@ -69,9 +71,16 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("escalation.raised", 1),
     ("escalation.raised", 2),
     ("escalation.answered", 1),
+    ("escalation.answered", 2),
     ("policy.changed", 1),
+    ("policy.changed", 2),
     ("killswitch.engaged", 1),
     ("killswitch.released", 1),
+    ("killswitch.released", 2),
+    // Owner devices and signatures (chat stage B, D-64 to D-67)
+    ("device.enrolled", 1),
+    ("device.revoked", 1),
+    ("authority.refused", 1),
     // Model clients (D-56)
     ("client.refused", 1),
     // Learning
@@ -79,8 +88,11 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("knowledge.proposed", 2),
     ("knowledge.accepted", 1),
     ("knowledge.accepted", 2),
+    ("knowledge.accepted", 3),
     ("knowledge.rejected", 1),
+    ("knowledge.rejected", 2),
     ("knowledge.reverted", 1),
+    ("knowledge.reverted", 2),
     // Audit (FR-AUD-2, D-60)
     ("replay.finished", 1),
     ("retention.applied", 1),
@@ -89,7 +101,9 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("timer.fired", 1),
     // Setup
     ("pack.loaded", 1),
+    ("pack.loaded", 2),
     ("pack.removed", 1),
+    ("pack.removed", 2),
     ("tool.registered", 1),
     ("skill.registered", 1),
     ("config.warning", 1),

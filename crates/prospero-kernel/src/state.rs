@@ -61,6 +61,10 @@ pub struct State {
     pub policy: BTreeMap<(String, String), Value>,
     /// The reason the kill switch was engaged, while it is.
     pub kill_switch: Option<String>,
+    /// The `killswitch.engaged` event, while it is engaged.
+    pub kill_switch_event: Option<EventId>,
+    /// Owner devices, by name (D-64), revoked ones too.
+    pub devices: BTreeMap<String, DeviceState>,
     /// Registered tools and their adapter's version.
     pub tools: BTreeMap<String, String>,
     /// Registered skills and their version.
@@ -226,6 +230,16 @@ impl ActionState {
     pub fn finished(&self) -> bool {
         self.observation.is_some() || self.failed.is_some() || self.rejected.is_some()
     }
+}
+
+/// An owner device (D-64): its `device.enrolled` event, its public key
+/// (DER `SubjectPublicKeyInfo`, hex) and the key's fingerprint.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DeviceState {
+    pub enrolled: EventId,
+    pub public_key: String,
+    pub key: String,
+    pub revoked: Option<EventId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1015,8 +1029,30 @@ impl State {
                 self.policy
                     .insert((e.scope.as_str().to_owned(), text("key")), p["new"].clone());
             }
-            "killswitch.engaged" => self.kill_switch = Some(text("reason")),
-            "killswitch.released" => self.kill_switch = None,
+            "killswitch.engaged" => {
+                self.kill_switch = Some(text("reason"));
+                self.kill_switch_event = Some(e.id);
+            }
+            "killswitch.released" => {
+                self.kill_switch = None;
+                self.kill_switch_event = None;
+            }
+            "device.enrolled" => {
+                self.devices.insert(
+                    text("name"),
+                    DeviceState {
+                        enrolled: e.id,
+                        public_key: text("public_key"),
+                        key: text("key"),
+                        revoked: None,
+                    },
+                );
+            }
+            "device.revoked" => {
+                if let Some(d) = self.devices.get_mut(&text("name")) {
+                    d.revoked = Some(e.id);
+                }
+            }
             "tool.registered" => {
                 self.tools.insert(text("name"), text("version"));
             }
@@ -1187,6 +1223,37 @@ impl State {
             .or_else(|| latest(scope, false))
             .or_else(|| latest(Scope::Kernel.as_str(), true))
             .unwrap_or(crate::policy::DEFAULT_SAMPLE_RATE)
+    }
+
+    /// Whether an owner device is enrolled: from then on authority
+    /// operations are signed (D-65).
+    pub fn signing(&self) -> bool {
+        self.devices.values().any(|d| d.revoked.is_none())
+    }
+
+    /// How long a signed approval of a class 3 action waits in a pack
+    /// (D-68): the human's value for the pack, the pack's own, the human's
+    /// global value, or the default.
+    pub fn class3_delay(&self, scope: &str) -> u64 {
+        use crate::policy::{CLASS3_DELAY, DEFAULT_CLASS3_DELAY_S};
+        let human = |s: &str| self.policy.get(&(s.to_owned(), CLASS3_DELAY.to_owned()));
+        human(scope)
+            .or_else(|| self.packs.get(scope).and_then(|(_, l)| l.get(CLASS3_DELAY)))
+            .or_else(|| human(Scope::Kernel.as_str()))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(DEFAULT_CLASS3_DELAY_S)
+    }
+
+    /// How long a challenge prepared for signing stays valid (D-66).
+    pub fn challenge_seconds(&self) -> u64 {
+        use crate::policy::{DEFAULT_SIGNING_CHALLENGE_S, SIGNING_CHALLENGE};
+        self.policy
+            .get(&(
+                Scope::Kernel.as_str().to_owned(),
+                SIGNING_CHALLENGE.to_owned(),
+            ))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(DEFAULT_SIGNING_CHALLENGE_S)
     }
 
     /// The escalation threshold in force for a pack (FR-POL-2).

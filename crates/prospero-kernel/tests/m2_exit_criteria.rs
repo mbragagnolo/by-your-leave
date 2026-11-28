@@ -246,6 +246,7 @@ fn idle_kernel_makes_no_model_calls_and_invokes_no_hooks() {
 
     let (reply_tx, reply_rx) = mpsc::channel();
     tx.send(prospero_kernel::kernel::Command::Human {
+        elevation: Default::default(),
         request: HumanRequest::SubmitGoal {
             description: "wake up".into(),
             project: None,

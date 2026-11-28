@@ -209,6 +209,7 @@ fn every_catalogue_type_accepts_a_valid_payload() {
     let mut t = TempLog::new();
     let uuid = EventId::new().to_string();
     let hash = "a".repeat(64);
+    let signed = json!({ "device": "desktop", "key": hash, "statement": "s", "signature": "00ff" });
     let samples: HashMap<&str, serde_json::Value> = HashMap::from([
         ("goal.submitted", json!({ "description": "d" })),
         ("goal.completed", json!({ "summary": "s" })),
@@ -324,6 +325,19 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             "retention.applied",
             json!({ "days": 30, "cutoff_ms": 1000, "expired": 2 }),
         ),
+        (
+            "device.enrolled",
+            json!({ "name": "desktop", "public_key": "00ff", "key": "0".repeat(64),
+                    "how": "first", "signed": signed.clone() }),
+        ),
+        (
+            "device.revoked",
+            json!({ "name": "laptop", "reason": "r", "signed": signed.clone() }),
+        ),
+        (
+            "authority.refused",
+            json!({ "operation": "set_policy", "reason": "r", "device": "laptop" }),
+        ),
     ]);
     let types: Vec<(String, u32)> = t
         .log
@@ -340,6 +354,14 @@ fn every_catalogue_type_accepts_a_valid_payload() {
     );
     // Later versions whose sample differs from the first version's.
     let later: HashMap<(&str, u32), serde_json::Value> = HashMap::from([
+        (
+            ("escalation.answered", 2),
+            json!({ "answer": "approve", "signed": signed.clone() }),
+        ),
+        (
+            ("action.approved", 2),
+            json!({ "by": "human", "delay_seconds": 600 }),
+        ),
         (
             ("action.classified", 2),
             json!({ "class": 1, "basis": "b", "amount": 12 }),

@@ -27,7 +27,7 @@ impl Kernel {
 
     /// The accepted updates of a skill that apply: those over the folder's
     /// present version, oldest first.
-    fn live_updates(&self, skill: &str) -> Vec<(EventId, &ProposalState)> {
+    pub(super) fn live_updates(&self, skill: &str) -> Vec<(EventId, &ProposalState)> {
         let Some(folder) = self.skills.get(skill).map(|s| &s.version) else {
             return Vec::new();
         };
@@ -548,9 +548,11 @@ impl Kernel {
     ) -> Result<Event, String> {
         let p = self.log.get(id).map_err(|e| e.to_string())?;
         let scope = p.as_ref().map_or(Scope::Kernel, |e| e.scope.clone());
-        let mut new = NewEvent::new(event_type, scope, Actor::Human, payload)
+        let new = NewEvent::new(event_type, scope, Actor::Human, payload)
             .schema_version(version)
             .caused_by(cause);
+        // Signed, it is the schema's next version (D-65).
+        let mut new = self.under_signature(new, version + 1);
         new.goal = p.and_then(|e| e.goal);
         self.append(new).map_err(|e| e.to_string())
     }

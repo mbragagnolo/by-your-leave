@@ -21,12 +21,13 @@ use windows::Win32::Security::Authorization::*;
 use windows::Win32::Security::*;
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows::Win32::System::Pipes::*;
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-use super::{ClientHandler, Handler, pipe_name};
+use super::{ClientHandler, Elevation, Handler, pipe_name};
 use crate::protocol::human::{HumanRequest, HumanRequestLine, HumanResponse};
 use crate::protocol::{MAX_LINE_BYTES, check_protocol};
 
@@ -60,6 +61,75 @@ fn sid_text(sid: PSID) -> Result<String, String> {
         let out = text.to_string().map_err(|e| e.to_string());
         let _ = LocalFree(Some(HLOCAL(text.0.cast())));
         out
+    }
+}
+
+/// Whether a token is elevated.
+fn token_elevated(token: HANDLE) -> Result<bool, String> {
+    unsafe {
+        let mut e = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&mut e as *mut TOKEN_ELEVATION).cast()),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+        .map_err(|e| win("GetTokenInformation", e))?;
+        Ok(e.TokenIsElevated != 0)
+    }
+}
+
+/// A DWORD from the User Account Control settings, if it is set.
+fn uac_setting(name: &str) -> Option<u32> {
+    let mut value = 0u32;
+    let mut size = 4u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &HSTRING::from(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"),
+            &HSTRING::from(name),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut size),
+        )
+        .ok()
+        .ok()?;
+    }
+    Some(value)
+}
+
+/// Whether Windows asks a person, on the secure desktop, before it
+/// elevates (D-67). Unset values are Windows' defaults: on, asking for
+/// consent.
+fn uac_prompts() -> bool {
+    let on = uac_setting("EnableLUA").unwrap_or(1) != 0;
+    let consent = uac_setting("ConsentPromptBehaviorAdmin").unwrap_or(5);
+    let secure = uac_setting("PromptOnSecureDesktop").unwrap_or(1) != 0;
+    // 0 elevates without asking; 1 and 2 always ask on the secure desktop;
+    // 3 to 5 ask where `PromptOnSecureDesktop` says.
+    on && consent != 0 && (consent <= 2 || secure)
+}
+
+fn elevation_of(elevated: bool) -> Elevation {
+    match (elevated, elevated && uac_prompts()) {
+        (false, _) => Elevation::No,
+        (true, true) => Elevation::Prompted,
+        (true, false) => Elevation::Silent,
+    }
+}
+
+/// How this process is elevated.
+pub fn current_elevation() -> Result<Elevation, String> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
+            .map_err(|e| win("OpenProcessToken", e))?;
+        let elevated = token_elevated(token);
+        let _ = CloseHandle(token);
+        Ok(elevation_of(elevated?))
     }
 }
 
@@ -357,6 +427,22 @@ fn caller_sid(conn: &File) -> Result<String, String> {
     }
 }
 
+/// How the process at the other end of a connection is elevated, by
+/// impersonating it for a moment (D-67).
+fn caller_elevation(conn: &File) -> Result<Elevation, String> {
+    unsafe {
+        ImpersonateNamedPipeClient(HANDLE(conn.as_raw_handle()))
+            .map_err(|e| win("ImpersonateNamedPipeClient", e))?;
+        let mut token = HANDLE::default();
+        let opened = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token);
+        let _ = RevertToSelf();
+        opened.map_err(|e| win("OpenThreadToken", e))?;
+        let elevated = token_elevated(token);
+        let _ = CloseHandle(token);
+        Ok(elevation_of(elevated?))
+    }
+}
+
 /// The running channel. Dropping it stops accepting new connections.
 pub struct Server {
     name: String,
@@ -368,8 +454,14 @@ impl Server {
     /// The human channel (D-32).
     pub fn start(name: &str, handler: Arc<Handler>) -> Result<Self, String> {
         Self::run(name, owner_sddl()?, move |conn| {
-            serve_connection(conn, |_, request, send| {
-                handler(request, send);
+            // Known only once the caller has written, as on the client
+            // channel. A caller whose token cannot be read is taken as not
+            // elevated.
+            let mut elevation: Option<Elevation> = None;
+            serve_connection(conn, |conn, request, send| {
+                let e = *elevation
+                    .get_or_insert_with(|| caller_elevation(conn).unwrap_or(Elevation::No));
+                handler(e, request, send);
             })
         })
     }
@@ -571,7 +663,7 @@ mod tests {
     fn a_kernel_is_always_found_between_connections() {
         let dir = tempfile::tempdir().unwrap();
         let name = pipe_name(dir.path()).unwrap();
-        let handler: Arc<Handler> = Arc::new(|_, _| {});
+        let handler: Arc<Handler> = Arc::new(|_, _, _| {});
         let _server = Server::start(&name, handler).unwrap();
         for i in 0..500 {
             if let Err(e) = connect(dir.path()) {

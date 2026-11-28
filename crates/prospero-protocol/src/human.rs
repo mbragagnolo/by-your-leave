@@ -173,8 +173,49 @@ pub enum HumanRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invocation: Option<String>,
     },
-    /// Check the log's hash chain (FR-LOG-6).
+    /// Check the log's hash chain (FR-LOG-6), and every device signature in
+    /// it (FR-AUTH-5).
     Verify,
+    /// The owner devices enrolled to sign, revoked ones too (D-64).
+    Devices,
+    /// Enrol a device's key (D-67). Always signed: by the new key itself for
+    /// the first device and for a `recover`, which also revokes every
+    /// device and needs an elevated caller; by an enrolled device
+    /// otherwise.
+    EnrolDevice {
+        name: String,
+        /// DER `SubjectPublicKeyInfo`, in hex.
+        public_key: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        recover: bool,
+    },
+    /// Revoke a device: its signatures are refused from now on. The last
+    /// device cannot be revoked, only replaced by a recovery.
+    RevokeDevice {
+        name: String,
+        reason: String,
+    },
+    /// Withdraw the approval of a class 3 action still waiting out its
+    /// delay (D-68): it is rejected. `action` is its `action.proposed`
+    /// event.
+    WithdrawApproval {
+        action: String,
+        reason: String,
+    },
+    /// Ask the kernel to prepare an authority operation for `device` to sign
+    /// (D-66). The answer holds the `statement` to sign, its `challenge`,
+    /// `expires_ms`, and the kernel's `view` of what it decides, for the
+    /// front end to show (FR-AUTH-7).
+    Prepare {
+        request: Box<HumanRequest>,
+        device: String,
+    },
+    /// The signature, in hex, of the statement prepared for `challenge`. The
+    /// kernel runs the operation it prepared.
+    Signed {
+        challenge: String,
+        signature: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -266,6 +307,10 @@ pub struct PolicyView {
     pub budget_spend_micros: u64,
     pub budget_model_calls: u64,
     pub budget_actions: u64,
+    /// How long a signed approval of a class 3 action waits before it runs
+    /// (D-68).
+    #[serde(default)]
+    pub class3_delay_seconds: u64,
 }
 
 /// One loaded pack (M6).
