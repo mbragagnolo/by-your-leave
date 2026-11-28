@@ -105,6 +105,139 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
+name = "by-your-leave"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "jsonschema",
+ "rsa",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "uuid",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-agent"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-probe",
+ "by-your-leave-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "by-your-leave-handler-scripted"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "by-your-leave-mcp"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-migrate"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave",
+ "tempfile",
+ "uuid",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-model-anthropic"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "ureq",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-model-chat"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "ureq",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-model-claude-code"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-model-scripted"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "by-your-leave-probe"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "by-your-leave-tool-scripted"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "by-your-leave-tool-workspace"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "byleave"
+version = "0.1.0"
+dependencies = [
+ "by-your-leave",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bytecount"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -759,120 +892,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "prospero-agent"
-version = "0.1.0"
-dependencies = [
- "prospero-probe",
- "prospero-protocol",
- "serde_json",
-]
-
-[[package]]
-name = "prospero-handler-scripted"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
-]
-
-[[package]]
-name = "prospero-kernel"
-version = "0.1.0"
-dependencies = [
- "jsonschema",
- "prospero-protocol",
- "rsa",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "uuid",
- "windows",
-]
-
-[[package]]
-name = "prospero-mcp"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "windows",
-]
-
-[[package]]
-name = "prospero-model-anthropic"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "ureq",
- "windows",
-]
-
-[[package]]
-name = "prospero-model-chat"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "ureq",
- "windows",
-]
-
-[[package]]
-name = "prospero-model-claude-code"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "windows",
-]
-
-[[package]]
-name = "prospero-model-scripted"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
-]
-
-[[package]]
-name = "prospero-probe"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "windows",
-]
-
-[[package]]
-name = "prospero-protocol"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "prospero-tool-scripted"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "windows",
-]
-
-[[package]]
-name = "prospero-tool-workspace"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]

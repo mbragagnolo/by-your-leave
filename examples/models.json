@@ -1,16 +1,16 @@
 {
   "adapters": {
     "anthropic": {
-      "command": "prospero-model-anthropic"
+      "command": "byleave-model-anthropic"
     },
     "chat": {
-      "command": "prospero-model-chat",
+      "command": "byleave-model-chat",
       "needs": [
         "ollama"
       ]
     },
     "claude-code": {
-      "command": "prospero-model-claude-code"
+      "command": "byleave-model-claude-code"
     }
   },
   "services": {

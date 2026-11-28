@@ -1,18 +1,20 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/prospero-kernel",
-    "crates/prospero-protocol",
-    "crates/prospero-agent",
-    "crates/prospero-probe",
-    "crates/prospero-model-scripted",
-    "crates/prospero-model-anthropic",
-    "crates/prospero-model-chat",
-    "crates/prospero-model-claude-code",
-    "crates/prospero-tool-workspace",
-    "crates/prospero-tool-scripted",
-    "crates/prospero-handler-scripted",
-    "crates/prospero-mcp",
+    "crates/by-your-leave",
+    "crates/byleave",
+    "crates/by-your-leave-protocol",
+    "crates/by-your-leave-agent",
+    "crates/by-your-leave-probe",
+    "crates/by-your-leave-model-scripted",
+    "crates/by-your-leave-model-anthropic",
+    "crates/by-your-leave-model-chat",
+    "crates/by-your-leave-model-claude-code",
+    "crates/by-your-leave-tool-workspace",
+    "crates/by-your-leave-tool-scripted",
+    "crates/by-your-leave-handler-scripted",
+    "crates/by-your-leave-mcp",
+    "crates/by-your-leave-migrate",
 ]
 
 [workspace.package]

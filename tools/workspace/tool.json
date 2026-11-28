@@ -2,7 +2,7 @@
   "format": 1,
   "adapter": "workspace",
   "version": "0.2.0",
-  "command": "prospero-tool-workspace",
+  "command": "byleave-tool-workspace",
   "tools": [
     {
       "name": "workspace.read",

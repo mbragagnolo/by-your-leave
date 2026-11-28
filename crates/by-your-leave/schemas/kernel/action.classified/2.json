@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/action.classified/2",
+  "title": "action.classified",
+  "description": "The gateway assigned an irreversibility class, and measured the action's amount in the tool's own unit (D-42; 1 when the tool gives none).",
+  "type": "object",
+  "properties": {
+    "class": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "basis": {
+      "type": "string",
+      "minLength": 1
+    },
+    "amount": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "amount",
+    "basis",
+    "class"
+  ],
+  "additionalProperties": false
+}

@@ -4,7 +4,7 @@
   "skill_dirs": ["skills"],
   "tool_dirs": ["../tools"],
   "adapters": {
-    "anthropic": { "command": "prospero-model-anthropic" }
+    "anthropic": { "command": "byleave-model-anthropic" }
   },
   "models": {
     "planner": {

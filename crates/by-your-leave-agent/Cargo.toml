@@ -1,0 +1,15 @@
+[package]
+name = "by-your-leave-agent"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "byleave-agent"
+path = "src/main.rs"
+
+[dependencies]
+by-your-leave-protocol = { path = "../by-your-leave-protocol" }
+by-your-leave-probe = { path = "../by-your-leave-probe" }
+serde_json = "1.0.154"

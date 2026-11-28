@@ -1,7 +1,7 @@
 {
   "pack": "hello",
   "adapters": {
-    "scripted": { "command": "prospero-model-scripted" }
+    "scripted": { "command": "byleave-model-scripted" }
   },
   "models": {
     "scripted": {

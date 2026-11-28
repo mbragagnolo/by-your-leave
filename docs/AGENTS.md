@@ -1,6 +1,6 @@
 # Instructions for the coding agent
 
-You are building **Prospero**: a domain-independent runtime in which groups of LLM agents complete tasks under an auditable, human-governed control loop.
+You are building **By Your Leave**: a domain-independent runtime in which groups of LLM agents complete tasks under an auditable, human-governed control loop.
 
 ## Read first, in this order
 
@@ -75,7 +75,7 @@ Asking is cheaper than rebuilding. The event envelope and the process boundaries
 - **The tool sandbox's tests need Docker with Linux containers** (D-44). They are marked `#[ignore]` and run on request:
 
   ```
-  cargo test -p prospero-kernel --test k1_sandboxed_tools -- --include-ignored
+  cargo test -p by-your-leave --test k1_sandboxed_tools -- --include-ignored
   ```
 
   Run them before you change `container.rs`, `gateway.rs` or the sandbox. CI cannot run them.

@@ -1,7 +1,7 @@
 """A check criterion shipped inside a skill (FR-TOOL-4): it runs only as the
-registered tool `note-style.length`, through Prospero's action gateway.
+registered tool `note-style.length`, through By Your Leave's action gateway.
 
-Speaks Prospero's tool protocol: one JSON request line on stdin, one reply
+Speaks By Your Leave's tool protocol: one JSON request line on stdin, one reply
 line on stdout. It reads nothing else and changes nothing.
 """
 

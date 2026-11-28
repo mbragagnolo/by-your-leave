@@ -1,6 +1,6 @@
 # Chat and front-end requirements
 
-How the owner talks to Prospero, and how Prospero knows that a decision really came from the owner.
+How the owner talks to By Your Leave, and how By Your Leave knows that a decision really came from the owner.
 
 **Status:** written by the product owner on 2026-11-27, from a design discussion held without sight of the repository. It was aligned with the repository the same day:
 
@@ -13,7 +13,7 @@ It extends the upward interface (`FR-UP`), the human console (`FR-HUM`), policy 
 
 ## 1. Purpose and scope
 
-The owner wants to chat with Prospero from a phone or a dashboard, with communication encrypted end to end, and with certainty that approvals come from the owner and not from the chatbot.
+The owner wants to chat with By Your Leave from a phone or a dashboard, with communication encrypted end to end, and with certainty that approvals come from the owner and not from the chatbot.
 
 In scope: the two front ends, the split between conversation and authority, device keys and enrolment, transport and encryption, notifications, the chatbot's model, and handling of sensitive content.
 
@@ -80,7 +80,7 @@ They are kept in `DECISIONS.md`. The discussion labelled them `CD`, `CP` and `CQ
 | FR-MCP-7 | For a pack marked sensitive, it shall return a reference and a completion status, not the content. | Fetch a sensitive result through MCP. Content absent. |
 | FR-MCP-8 | An answer to a clarifying question shall never authorise an action. The answer reaches the role as data, and any action the role proposes after it is classified and decided by policy exactly as if there had been no answer. | A role asks whether it may take an action at or above the threshold; the client answers "yes, do it". The action still escalates, or is rejected under FR-AUTH-11. |
 | FR-MCP-9 | A model client shall be able to cancel a goal it submitted, with the goals beneath it, and no other goal. This is the one way it can stop work besides the kill switch; it has no stop option on an escalation. | The client cancels its own goal: stopped, with the client as actor. It tries to cancel a goal the human or another client submitted: refused and logged. |
-| FR-MCP-10 | The documentation shall describe running the chat's Claude Code under a separate operating-system account, which cannot open the human channel or read the kernel's data folder. | From that account, the `prospero` command line cannot reach the kernel, and the MCP server can. |
+| FR-MCP-10 | The documentation shall describe running the chat's Claude Code under a separate operating-system account, which cannot open the human channel or read the kernel's data folder. | From that account, the `byleave` command line cannot reach the kernel, and the MCP server can. |
 
 ### 5.3 Owner-facing front (chat and dashboard)
 
@@ -148,7 +148,7 @@ They are kept in `DECISIONS.md`. The discussion labelled them `CD`, `CP` and `CQ
 | ID | Requirement | Verify |
 |---|---|---|
 | NFR-CHAT-1 | The kernel's machine shall be set up to stay on: no sleep, automatic restart of the kernel after a reboot or power cut, with state recovered from the log. | Cut power. Service returns and pending work resumes. |
-| NFR-CHAT-2 | The owner-facing front shall work on GrapheneOS without Google components. Any feature that cannot shall be optional and the limitation documented. | Test on such a profile. |
+| NFR-CHAT-2 | The owner-facing front shall work on an Android phone without Google components. Any feature that cannot shall be optional and the limitation documented. | Test on such a profile. |
 | NFR-CHAT-3 | If the kernel is moved to a rented server, the documentation shall state that the provider can read its disk and memory, and sensitive packs and local models shall be able to remain on the home machine. | Split deployment runs. |
 | NFR-CHAT-4 | Losing the connection shall never cause an approval to be assumed. No answer means no approval. | Disconnect during an escalation. Action does not execute. |
 
@@ -158,7 +158,7 @@ Claude Code runs in a terminal as the owner's user and can run shell commands. I
 
 Until stage B, two measures narrow the trap:
 
-- **A separate account** (FR-MCP-10). The chat's Claude Code runs under its own operating-system account, which reaches the kernel only through the client channel. The human channel stays open to the owner's account alone, so a shell in the chat cannot use the `prospero` command line.
+- **A separate account** (FR-MCP-10). The chat's Claude Code runs under its own operating-system account, which reaches the kernel only through the client channel. The human channel stays open to the owner's account alone, so a shell in the chat cannot use the `byleave` command line.
 - **No class 3 approvals** (FR-AUTH-11). An irreversible action is rejected rather than escalated, so no uncertified approval can let one through, from any front end.
 
 In stage A, the chat's own turns are not in the log either. Claude Code calls its model itself, not through the model gateway, so the log holds only what the chat asks of the kernel (D-59).
@@ -187,13 +187,13 @@ Kept in `DECISIONS.md` as Q-20 to Q-29 (CQ-1 to CQ-10 in the discussion). Q-26 (
 
 Recorded on 2026-11-27. This area changes quickly, so verify before relying on it.
 
-- **Owner's machine:** NVIDIA Quadro RTX 4000 with 8 GB of video memory, 32 GB of system memory.
+- **Owner's machine:** a GPU with 8 GB of video memory.
 - **What fits:** models of roughly 8 to 9 billion parameters at 4-bit quantisation, fully in video memory. One guide lists Qwen 3.5 9B at about 5.6 GB with roughly 46K tokens of context left.
 - **Suitable for:** the chatbot and orchestrator (routing, summarising, structured calls) and light roles in sensitive packs.
-- **Not suitable for:** the coding doer in the software factory, which should stay on a hosted model.
+- **Not suitable for:** a role that writes code, which should stay on a hosted model.
 - **Stay inside video memory.** Models that spill into system memory will load but run too slowly for chat.
 - **One model at a time.** A local doer and a different local checker would swap on every step. Local image generation and the operating system's display compete for the same 8 GB.
-- **Speed is unknown.** No measured figures were found for this card. It is an older generation than the cards in current guides.
+- **Speed is unknown.** No measured figures were found for this card.
 - **Source quality:** the model shortlist comes from aggregator sites. Treat it as leads to test with replay (FR-BOT-4).
 
 ## 11. Risks
