@@ -28,23 +28,25 @@ const VALID: &str = r#"{"work": {"summary": "a plan", "answer": "42"}}"#;
 /// so a test never runs against a stale agent or adapter.
 fn bin(name: &str) -> PathBuf {
     static BUILT: std::sync::Once = std::sync::Once::new();
-    let dir = std::env::current_exe()
-        .unwrap()
+    let dir = // Beside the workspace's other programs: `target/tmp`'s sibling for
+    // this profile.
+    Path::new(env!("CARGO_TARGET_TMPDIR"))
         .parent()
-        .and_then(Path::parent)
         .unwrap()
-        .to_owned();
+        .join(if cfg!(debug_assertions) { "debug" } else { "release" });
     BUILT.call_once(|| {
         let mut cmd = Command::new(env!("CARGO"));
         cmd.args([
             "build",
             "-q",
             "-p",
-            "byleave-agent",
+            "byleave",
             "-p",
-            "byleave-model-scripted",
+            "by-your-leave-agent",
             "-p",
-            "byleave-model-anthropic",
+            "by-your-leave-model-scripted",
+            "-p",
+            "by-your-leave-model-anthropic",
         ]);
         if dir.ends_with("release") {
             cmd.arg("--release");

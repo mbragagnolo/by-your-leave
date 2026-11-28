@@ -21,19 +21,19 @@ const IMAGE: &str = "byleave-test-boxed:1";
 
 fn bin(name: &str) -> PathBuf {
     static BUILT: std::sync::Once = std::sync::Once::new();
-    let dir = std::env::current_exe()
-        .unwrap()
+    let dir = // Beside the workspace's other programs: `target/tmp`'s sibling for
+    // this profile.
+    Path::new(env!("CARGO_TARGET_TMPDIR"))
         .parent()
-        .and_then(Path::parent)
         .unwrap()
-        .to_owned();
+        .join(if cfg!(debug_assertions) { "debug" } else { "release" });
     BUILT.call_once(|| {
         let mut cmd = Command::new(env!("CARGO"));
         cmd.args(["build", "-q", "-p", "byleave"]);
         for p in [
-            "byleave-agent",
-            "byleave-model-scripted",
-            "byleave-tool-workspace",
+            "by-your-leave-agent",
+            "by-your-leave-model-scripted",
+            "by-your-leave-tool-workspace",
         ] {
             cmd.args(["-p", p]);
         }
