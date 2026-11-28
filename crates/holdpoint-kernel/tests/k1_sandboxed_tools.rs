@@ -293,7 +293,7 @@ fn writing_outside_the_project_fails_and_a_commit_inside_it_lands_in_the_project
 // own folders and nothing of the host, and none of the kernel's environment.
 // ---------------------------------------------------------------------------
 
-/// Reported by `shoggoth` on v0.6.0: a tool folder named relative to the
+/// Reported by the private distribution on v0.6.0: a tool folder named relative to the
 /// configuration file (`"tool_dirs": ["../tools"]`) reached the engine as a
 /// path it refuses, so every call failed. The unit test in `container.rs`
 /// covers a relative path; this one a configuration file on disk.
@@ -340,7 +340,7 @@ fn a_tool_folder_relative_to_the_configuration_file_works() {
     assert!(projects.join("alpha").join("rel.txt").exists());
 }
 
-/// Reported by `shoggoth` on v0.8.1: with a relative `--data`, the tool's
+/// Reported by the private distribution on v0.8.1: with a relative `--data`, the tool's
 /// commits were fetched from a bundle path that `git`, run in the project's
 /// folder, could not find, so every sandboxed call failed on the way back.
 #[test]
@@ -780,5 +780,5 @@ fn a_project_name_that_is_not_a_plain_folder_name_is_refused() {
             "`{bad}` was accepted as a project"
         );
     }
-    assert!(k.submit("goal", Some("sunken-bell_2"), false).is_ok());
+    assert!(k.submit("goal", Some("harbour-light_2"), false).is_ok());
 }

@@ -81,11 +81,11 @@ These three are cheap now and very hard to add later. They apply from the milest
 
 **Build:** the pack format, the skill library, on-demand skill loading, planner role, check criteria with deterministic checks first, rate and cumulative limits, undo, simulator mode. Prove them with a small example pack kept in this repository for its own tests.
 
-**The first real pack lives elsewhere** (D-33). The product owner's game factory, migrated from kiln, is built in the private repository `shoggoth` against this milestone's pack format and a pinned version of this repository. Its plan and its own exit criteria are in that repository's roadmap. When it needs something the kernel cannot do, the change is made here, generically (invariant 12), never as a special case for that pack.
+**The first real pack lives elsewhere** (D-33). The product owner's first real pack, migrated from their existing tools, is built in a private repository, the private distribution, against this milestone's pack format and a pinned version of this repository. Its plan and its own exit criteria are in that repository's roadmap. When it needs something the kernel cannot do, the change is made here, generically (invariant 12), never as a special case for that pack.
 
 **Kernel requests from the first pack.** Made here after M5, generically, each with its own tests: K-1, tools that run code a role wrote run in the tool sandbox, and the project-write convention (D-44, `tests/k1_sandboxed_tools.rs`); K-2, prompt caching (B-73); K-3, a model adapter on the user's Claude subscription (B-75); K-4, a failed task can send an earlier task back (B-77).
 
-**Met on 2026-11-26** (B-78). The last exit criterion was checked in `shoggoth` by a live run on v0.7.0; see `milestones/M5.md`.
+**Met on 2026-11-26** (B-78). The last exit criterion was checked in the private distribution by a live run on v0.7.0; see `milestones/M5.md`.
 
 **Exit criteria**
 - A pack loads from declarative files alone.
@@ -97,7 +97,7 @@ These three are cheap now and very hard to add later. They apply from the milest
 - Slicing one large action into many small ones triggers the cumulative limit.
 - A class 1 action can be undone within its window.
 - Adding a tool or a skill to a pack requires no kernel change.
-- The product owner's first real pack loads and runs on this milestone's kernel (checked in `shoggoth`).
+- The product owner's first real pack loads and runs on this milestone's kernel (checked in the private distribution).
 
 **Requirements:** FR-ROLE-5, FR-ACT-8, FR-ACT-9, FR-POL-4, FR-TOOL-4, FR-SKL-1 to FR-SKL-3, FR-PACK-1, FR-PACK-5
 
@@ -105,9 +105,9 @@ These three are cheap now and very hard to add later. They apply from the milest
 
 **Build:** a second reference pack in a domain unlike the first, sharing at least one tool with it. Shared tool registry with per-pack grants. Pack-scoped hooks.
 
-**The second real pack lives elsewhere** (D-45). The house organiser is built in `shoggoth`, on a release of this milestone's kernel. This repository builds and tests the kernel's side against small example packs of its own; the check that both real packs run on one kernel at once is made in `shoggoth`.
+**The second real pack lives elsewhere** (D-45). The second real pack is built in the private distribution, on a release of this milestone's kernel. This repository builds and tests the kernel's side against small example packs of its own; the check that both real packs run on one kernel at once is made in the private distribution.
 
-**Met on 2026-11-27** (B-82). The real-pack check was made in `shoggoth` by a live run on v0.8.1; the findings it forced are B-80 and B-81. See `milestones/M6.md`.
+**Met on 2026-11-27** (B-82). The real-pack check was made in the private distribution by a live run on v0.8.1; the findings it forced are B-80 and B-81. See `milestones/M6.md`.
 
 This milestone is the test of HR-1. **Every kernel change it forces is a finding: record each one in `DECISIONS.md`.** If the kernel needs domain-specific logic to fit the second pack, the abstraction is wrong and must be fixed here, not worked around.
 
@@ -249,7 +249,7 @@ Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in or
 - `LICENSE-MIT`, `LICENSE-APACHE`, the README, `deny.toml` and the workspace's `license = "MIT OR Apache-2.0"` are on `main`, through a pull request labelled `windows-ci` with every check green.
 - `cargo deny check licenses` passes on the merged tree.
 - An annotated tag, `v0.12.1`, says it is the last release under the Prospero name.
-- `shoggoth` is told of the release.
+- The private distribution is told of the release.
 
 ### Step 2. The tool sandbox as a state (D-71, amends D-44)
 
@@ -287,7 +287,7 @@ Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in or
 - A device enrolled before the rename signs without enrolling again.
 - `holdpoint-migrate` shows what it would do and changes nothing without `--apply`; with it, it moves the stored credentials (never printing a secret), the Claude Code adapter's home and the old sandbox profile, and refuses while a kernel of either name runs. It lists what it leaves to the owner: the network block for the renamed AppContainer, the client accounts' Claude Code registration, the configuration's old names.
 - A README at the top says what Holdpoint is, how it differs from tools that only coordinate agents, how to start, and the license.
-- A release is tagged under the new name, and `shoggoth` is given the new binary and repository names and the new pin.
+- A release is tagged under the new name, and the private distribution is given the new binary and repository names and the new pin.
 
 ### Step 4. Second P-25 spike
 

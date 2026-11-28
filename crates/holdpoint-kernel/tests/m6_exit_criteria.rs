@@ -2,7 +2,7 @@
 //! one tool registry shared under per-pack grants, hooks scoped to a pack, a
 //! pack replaced or removed while another keeps running, and a pack that may
 //! only make policy stricter for itself. The second real pack is built in
-//! `shoggoth` (D-45); these tests use small packs written here. They run the
+//! The private distribution (D-45); these tests use small packs written here. They run the
 //! real binaries, with scripted models and tools. Windows only until the
 //! Linux sandbox exists (D-26).
 #![cfg(windows)]
@@ -865,7 +865,7 @@ fn the_example_packs_load_together() {
 }
 
 // ---------------------------------------------------------------------------
-// Findings from the house pack (B-80): a grant held only for some
+// Findings from the second real pack (B-80): a grant held only for some
 // arguments, and a role told when its invocation started.
 // ---------------------------------------------------------------------------
 

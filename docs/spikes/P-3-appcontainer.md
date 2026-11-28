@@ -36,7 +36,7 @@ Timing (release build, mean of 20 starts with one pipe round trip each): **plain
 ### Findings
 
 1. **Files, the secret, the environment and the internet are all closed.** The process starts and talks over pipes normally.
-2. **Localhost is open.** Windows is meant to block AppContainers from localhost by default, but here an agent could connect to a localhost listener and receive data. No AppContainer is exempted (`CheckNetIsolation LoopbackExempt -s` lists none). The machine's active firewall is Bitdefender, and the localhost block appears to come from Windows Firewall's filtering rules, which are probably not enforced while a third-party firewall owns the machine. 17 services were listening on localhost at the time. Any local service is reachable: a local model runtime such as Ollama (bypassing the model gateway, invariant 5), or a future kernel or adapter port.
+2. **Localhost is open.** Windows is meant to block AppContainers from localhost by default, but here an agent could connect to a localhost listener and receive data. No AppContainer is exempted (`CheckNetIsolation LoopbackExempt -s` lists none). The machine's active firewall is a third-party product, and the localhost block appears to come from Windows Firewall's filtering rules, which are probably not enforced while a third-party firewall owns the machine. 17 services were listening on localhost at the time. Any local service is reachable: a local model runtime such as Ollama (bypassing the model gateway, invariant 5), or a future kernel or adapter port.
 3. **A plain child process inherits the kernel's environment, credentials included.** The control run saw the fake API key. The real launcher must always pass an explicit environment.
 4. **The environment can't be empty.** `CreateProcessW` fails with `0xCB` (environment option not found) unless `LOCALAPPDATA`, `TEMP` and `TMP` are present. Windows rewrites them to the container's own folders, so passing them reveals nothing.
 5. **Inherited handles must be listed explicitly.** Otherwise, any handle the kernel opened as inheritable would pass to the agent, including a handle to the log. The spike passes only the two pipe ends. It does not test the failure case.
@@ -56,7 +56,7 @@ After one elevated `wfp install`, `kernel.exe` was run again without admin:
 | Connect to localhost and receive bytes | allowed | **denied** (10013, same as internet) |
 | Every other probe | allowed | **denied**, unchanged |
 
-Verdict: every route denied, with Bitdefender still the active firewall. The plain child is unaffected, so the filters apply only to the container. Timing over three runs: AppContainer 24 to 31 ms, plain 10 to 11 ms. The filters add no measurable cost.
+Verdict: every route denied, with the third-party firewall still active. The plain child is unaffected, so the filters apply only to the container. Timing over three runs: AppContainer 24 to 31 ms, plain 10 to 11 ms. The filters add no measurable cost.
 
 ## Recommendation
 

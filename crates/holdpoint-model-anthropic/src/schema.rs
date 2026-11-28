@@ -234,7 +234,7 @@ mod tests {
             .collect()
     }
 
-    /// The case shoggoth hit: a role granted the workspace tools and skills.
+    /// The case a real pack hit: a role granted the workspace tools and skills.
     #[test]
     fn a_role_with_the_workspace_tools_gets_a_schema_the_api_accepts() {
         let work = json!({

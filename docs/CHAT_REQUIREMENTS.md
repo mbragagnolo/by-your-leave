@@ -148,7 +148,7 @@ They are kept in `DECISIONS.md`. The discussion labelled them `CD`, `CP` and `CQ
 | ID | Requirement | Verify |
 |---|---|---|
 | NFR-CHAT-1 | The kernel's machine shall be set up to stay on: no sleep, automatic restart of the kernel after a reboot or power cut, with state recovered from the log. | Cut power. Service returns and pending work resumes. |
-| NFR-CHAT-2 | The owner-facing front shall work on GrapheneOS without Google components. Any feature that cannot shall be optional and the limitation documented. | Test on such a profile. |
+| NFR-CHAT-2 | The owner-facing front shall work on an Android phone without Google components. Any feature that cannot shall be optional and the limitation documented. | Test on such a profile. |
 | NFR-CHAT-3 | If the kernel is moved to a rented server, the documentation shall state that the provider can read its disk and memory, and sensitive packs and local models shall be able to remain on the home machine. | Split deployment runs. |
 | NFR-CHAT-4 | Losing the connection shall never cause an approval to be assumed. No answer means no approval. | Disconnect during an escalation. Action does not execute. |
 
@@ -187,13 +187,13 @@ Kept in `DECISIONS.md` as Q-20 to Q-29 (CQ-1 to CQ-10 in the discussion). Q-26 (
 
 Recorded on 2026-11-27. This area changes quickly, so verify before relying on it.
 
-- **Owner's machine:** NVIDIA Quadro RTX 4000 with 8 GB of video memory, 32 GB of system memory.
+- **Owner's machine:** a GPU with 8 GB of video memory.
 - **What fits:** models of roughly 8 to 9 billion parameters at 4-bit quantisation, fully in video memory. One guide lists Qwen 3.5 9B at about 5.6 GB with roughly 46K tokens of context left.
 - **Suitable for:** the chatbot and orchestrator (routing, summarising, structured calls) and light roles in sensitive packs.
-- **Not suitable for:** the coding doer in the software factory, which should stay on a hosted model.
+- **Not suitable for:** a role that writes code, which should stay on a hosted model.
 - **Stay inside video memory.** Models that spill into system memory will load but run too slowly for chat.
 - **One model at a time.** A local doer and a different local checker would swap on every step. Local image generation and the operating system's display compete for the same 8 GB.
-- **Speed is unknown.** No measured figures were found for this card. It is an older generation than the cards in current guides.
+- **Speed is unknown.** No measured figures were found for this card.
 - **Source quality:** the model shortlist comes from aggregator sites. Treat it as leads to test with replay (FR-BOT-4).
 
 ## 11. Risks

@@ -86,7 +86,7 @@ mod tests {
     use crate::{ToolSpec, proposal};
     use serde_json::json;
 
-    /// The case shoggoth hit: the tool is named before its arguments, and
+    /// The case a real pack hit: the tool is named before its arguments, and
     /// `workspace.write`'s path comes before its content.
     #[test]
     fn properties_follow_the_required_order() {

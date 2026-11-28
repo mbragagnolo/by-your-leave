@@ -697,7 +697,7 @@ fn a_packs_own_daily_limit_stops_it_and_not_the_other() {
 
 /// A handler role calls no model, so a model-call budget of zero does not
 /// hold it; the first role that calls a model is held instead (B-85). Found
-/// by `shoggoth`, whose scaffolder was held at a budget of no model calls.
+/// by the private distribution, whose scaffolder was held at a budget of no model calls.
 #[test]
 fn a_model_call_budget_holds_a_model_role_and_not_a_handler() {
     let dir = tempfile::tempdir().unwrap();
@@ -705,7 +705,7 @@ fn a_model_call_budget_holds_a_model_role_and_not_a_handler() {
         { "when_contains": NOTES, "text": work(json!({ "summary": "a note" })) }
     ]);
     let handler = bin("holdpoint-handler-scripted");
-    // It acts, and is invoked again once the action has run, as shoggoth's
+    // It acts, and is invoked again once the action has run, as the private distribution's
     // scaffolder was: that second invocation is where it was held.
     let steps = json!([
         { "action": { "tool": "t.none", "arguments": {} } },

@@ -464,7 +464,7 @@ mod tests {
     }
 
     /// One real call that can only be answered with `workspace.write`, the
-    /// tool shoggoth's role could never propose on v0.6.2 (B-74). About $0.001.
+    /// tool a real pack's role could never propose on v0.6.2 (B-74). About $0.001.
     #[test]
     #[ignore = "calls the Anthropic API with the stored key; costs money"]
     fn the_model_can_propose_a_write() {

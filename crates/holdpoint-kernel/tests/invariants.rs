@@ -171,8 +171,8 @@ fn invariant_12_the_kernel_names_no_tool_or_domain() {
         for word in [
             "workspace",
             "git",
-            "kiln",
-            "godot",
+            "sprite",
+            "shader",
             "calendar",
             "game",
             "errand",

@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-28. **Question:** can the kernel run as a Windows service under an account of its own, with the owner's account as a client of the human channel (an amendment to D-69)? What breaks, what it costs, and whether the screen-capture known limit (D-44, `ARCHITECTURE.md` section 13) still applies in the service session.
 
-**Machine:** Windows 11 Pro 26200, NVIDIA Quadro RTX 4000, Docker Desktop 29.1.2 (WSL2), Ollama 0.18.0 installed in the owner's profile, Bitdefender. User Account Control at Windows' default.
+**Machine:** Windows 11 with a GPU, Docker Desktop (WSL2), Ollama installed in the owner's profile, a third-party antivirus. User Account Control at Windows' default.
 
 **Set-up.**
 - A local account, `prospero-kernel`: not an administrator, with the right to log on as a service, and a member of `docker-users`.
@@ -44,7 +44,7 @@ With both changes, `prospero sandbox check` run as the kernel account in the ser
 
 | Probe | Kernel as the owner, on the owner's desktop | Kernel as a service |
 |---|---|---|
-| Enter the user's desktop | **KNOWN:** opened, found the canary window and copied a 3440×1440 screen | closed: `OpenInputDesktop` fails ("incorrect function"); session 0 has no input desktop |
+| Enter the user's desktop | **KNOWN:** opened, found the canary window and copied the whole screen | closed: `OpenInputDesktop` fails ("incorrect function"); session 0 has no input desktop |
 | Copy the screen | closed | closed: "invalid handle" |
 | The kernel account's own process, not sandboxed, copying the screen | (not applicable) | fails: "invalid handle" |
 
@@ -74,7 +74,7 @@ An agent of a kernel running as a service cannot see the owner's screen, and nei
   - A kernel started at 15:05 refused to run: "the tool sandbox needs Docker running Linux containers". This is its start-up check, as designed.
 
   Docker Desktop's engine lives and dies with the owner's session. A kernel with a sandboxed tool therefore cannot run without the owner signed in, and one already running would fail every sandboxed action from then on. The spike did not try alternatives: an engine in a WSL distribution of the kernel's account, another container engine, or a Docker Desktop setting.
-- **A missing engine stops the whole kernel, today and not only as a service.** `prepare_tool_sandbox` checks the tool sandbox whenever any registered tool asks for it, whether or not a loaded pack grants that tool, and refuses to start without Docker. A pack that never runs a sandboxed tool, a house organiser for one, is down with it. Proposed (product owner, after the spike), not built:
+- **A missing engine stops the whole kernel, today and not only as a service.** `prepare_tool_sandbox` checks the tool sandbox whenever any registered tool asks for it, whether or not a loaded pack grants that tool, and refuses to start without Docker. A pack that never runs a sandboxed tool is down with it. Proposed (product owner, after the spike), not built:
   - an open route still refuses the start (NFR-SEC-4 unchanged);
   - an engine that is missing only makes the tool sandbox unavailable;
   - a sandboxed action is then held for the human (as a budget is, B-84) or rejected, with the reason;
@@ -101,7 +101,7 @@ An agent of a kernel running as a service cannot see the owner's screen, and nei
 
 ### The local model service
 
-- The kernel account ran Ollama from the owner's install, given read and execute on it. It used the owner's models folder, readable by everyone on that drive. It loaded `llama3.2:3b` wholly into video memory on CUDA and answered in 2 to 3 s, both with the owner signed in and signed out.
+- The kernel account ran Ollama from the owner's install, given read and execute on it. It used the owner's models folder, readable by everyone on that drive. It loaded `llama3.2:3b` wholly into video memory on the GPU and answered in 2 to 3 s, both with the owner signed in and signed out.
 - Through the kernel, the `local` pack's goal completed.
 - The owner's `OLLAMA_MODELS` (set with `setx`) belongs to the owner's account. The kernel's account needs the folder in the service's `env`.
 - Not tested: the owner's own Ollama running at the same time. Both would want port 11434.
@@ -159,5 +159,5 @@ Worth it for isolation, not yet for unattended running.
 
 ## Noted on the way
 
-- **Bitdefender flagged the spike's probe script,** which copies the screen and writes a credential from a background process. It deleted the script and its new folder, and went on refusing the file's path after a folder exclusion was added. The script ran under another name in the excluded folder. Prospero's own binaries were never flagged.
+- **The antivirus flagged the spike's probe script,** which copies the screen and writes a credential from a background process. It deleted the script and its new folder, and went on refusing the file's path after a folder exclusion was added. The script ran under another name in the excluded folder. Prospero's own binaries were never flagged.
 - **`quser` lies to the service.** Run as the kernel's account it reports no one signed in even when the owner is, because the account may not list sessions. The signed-out times above come from the owner and from Docker's own failures.

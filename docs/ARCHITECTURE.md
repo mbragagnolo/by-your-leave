@@ -361,9 +361,9 @@ How it is built (M8):
 
 ## 12. Reference flows
 
-**Script and calendar.** The orchestrator submits two goals. The content pack plans, drafts with a script-writing skill, fails a length check on a second model, revises, passes. The house pack reads the calendar (class 0), finds it full, and escalates with options. The human picks a slot. The pack creates the event (class 1, under threshold), a checker confirms it, and both goals complete.
+**Script and calendar.** The orchestrator submits two goals. The content pack plans, drafts with a script-writing skill, fails a length check on a second model, revises, passes. A scheduling pack reads the calendar (class 0), finds it full, and escalates with options. The human picks a slot. The pack creates the event (class 1, under threshold), a checker confirms it, and both goals complete.
 
-**Game factory.** One pack, because code, sprites and music share a contract. The planner writes a design spec and an asset manifest. Coder, artist and composer work in parallel against the manifest. Deterministic checks (file format, size, the engine importing the project without errors) run before model-based ones. When every manifest item has passed, the assets are integrated and a headless smoke test with scripted input runs. Nearly everything is class 1 because the workspace is versioned. The real limiter is spend on generation.
+**Asset pipeline.** One pack, because code, images and audio share a contract. The planner writes a design spec and an asset manifest. Coder, artist and composer work in parallel against the manifest. Deterministic checks (file format, size, the engine importing the project without errors) run before model-based ones. When every manifest item has passed, the assets are integrated and a headless smoke test with scripted input runs. Nearly everything is class 1 because the workspace is versioned. The real limiter is spend on generation.
 
 ## 13. Known limits
 
