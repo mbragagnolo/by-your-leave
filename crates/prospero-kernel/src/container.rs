@@ -99,19 +99,119 @@ pub struct ToolSandbox {
 
 type Watched<'a> = (&'a Supervisor, Option<EventId>, Kind);
 
+/// Who the container engine is (P-26): its ID, which a reset or another
+/// engine changes, and its versions, which an upgrade changes. Read before
+/// each sandboxed action; any change means the proof no longer holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Engine {
+    pub id: String,
+    pub version: String,
+    pub kernel: String,
+}
+
+/// The engine's identity, from one `docker info` (about 0.3 s, measured on
+/// 2026-11-28). Fails when the engine cannot be reached.
+pub fn engine_identity(docker: &Path) -> Result<Engine, String> {
+    let ran = run(
+        docker,
+        &[
+            "info",
+            "--format",
+            "{{.ID}}\t{{.ServerVersion}}\t{{.KernelVersion}}",
+        ],
+        None,
+    )?;
+    let line = ran.stdout.trim();
+    let mut parts = line.split('\t');
+    let (id, version, kernel) = (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    );
+    if !ran.success || id.is_empty() || version.is_empty() {
+        return Err(format!(
+            "the container engine did not answer `docker info`{}",
+            first_line(&ran.stderr)
+        ));
+    }
+    Ok(Engine {
+        id: id.to_owned(),
+        version: version.to_owned(),
+        kernel: kernel.to_owned(),
+    })
+}
+
+/// The container engine's program: `docker` on the kernel's `PATH`.
+pub fn find_docker() -> Option<PathBuf> {
+    find_on_path("docker")
+}
+
+/// What one attempt to prove the tool sandbox found (P-26).
+pub enum Proof {
+    /// Every route is closed, on this engine.
+    Proven(Box<ToolSandbox>, Engine),
+    /// The engine, an image or a program is missing: nothing was proven.
+    Unavailable(String),
+    /// A route is open, by image.
+    Unsafe(Vec<String>),
+}
+
+/// Prove the tool sandbox: the engine answers and runs Linux containers,
+/// every image is there, and from inside a container started exactly as a
+/// tool's every route but its own folders is closed (NFR-SEC-4).
+pub fn prove(
+    docker: Option<&Path>,
+    data_dir: &Path,
+    projects: Option<PathBuf>,
+    images: BTreeMap<String, String>,
+    insecure_args: Vec<String>,
+) -> Proof {
+    let Some(docker) = docker else {
+        return Proof::Unavailable(
+            "the tool sandbox needs Docker with Linux containers, and `docker` is not on PATH"
+                .into(),
+        );
+    };
+    let engine = match engine_identity(docker) {
+        Ok(e) => e,
+        Err(e) => return Proof::Unavailable(e),
+    };
+    let sandbox = match ToolSandbox::prepare(docker, data_dir, projects, images, insecure_args) {
+        Ok(s) => s,
+        Err(e) => return Proof::Unavailable(e),
+    };
+    let reports = match sandbox.self_test() {
+        Ok(r) => r,
+        Err(e) => return Proof::Unavailable(e),
+    };
+    let open: Vec<String> = reports
+        .iter()
+        .flat_map(|(image, report)| {
+            report
+                .open_routes()
+                .into_iter()
+                .map(move |r| format!("{image}: {r}"))
+        })
+        .collect();
+    if open.is_empty() {
+        Proof::Proven(Box::new(sandbox), engine)
+    } else {
+        Proof::Unsafe(open)
+    }
+}
+
 impl ToolSandbox {
     /// Check the engine runs Linux containers and that every image is
     /// there, and remove containers an earlier run of this kernel left.
     /// `images`: the image of each sandboxed adapter, by adapter name.
     pub fn prepare(
+        docker: &Path,
         data_dir: &Path,
         projects: Option<PathBuf>,
         images: BTreeMap<String, String>,
         insecure_args: Vec<String>,
     ) -> Result<Self, String> {
-        let docker = find_on_path("docker").ok_or(
-            "the tool sandbox needs Docker with Linux containers, and `docker` is not on PATH",
-        )?;
+        let docker = docker.to_owned();
         let git = find_on_path("git").ok_or("the tool sandbox needs `git` on PATH")?;
         let os = run(&docker, &["version", "--format", "{{.Server.Os}}"], None)?;
         if !os.success || os.stdout.trim() != "linux" {
@@ -177,6 +277,11 @@ impl ToolSandbox {
     /// The image an adapter runs in.
     pub fn image_of(&self, adapter: &str) -> Option<&str> {
         self.images.get(adapter).map(String::as_str)
+    }
+
+    /// The container engine's program.
+    pub fn docker(&self) -> &Path {
+        &self.docker
     }
 
     fn label(&self) -> String {

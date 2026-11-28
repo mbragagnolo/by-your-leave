@@ -69,6 +69,7 @@ fn options() -> KernelOptions {
         crash: None,
         insecure_test_grants: vec![],
         insecure_tool_args: vec![],
+        container_engine: None,
     }
 }
 

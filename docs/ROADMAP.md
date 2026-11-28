@@ -251,19 +251,27 @@ Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in or
 - An annotated tag, `v0.12.1`, says it is the last release under the Prospero name.
 - `shoggoth` is told of the release.
 
-### Step 2. Start-up rule for the tool sandbox (P-26, amends D-44)
+### Step 2. The tool sandbox as a state (D-71, amends D-44)
 
-**Build:** the tool sandbox's states (ready, unavailable, unsafe), the hold on a sandboxed action, and the check run only for loaded packs.
+**Built** (D-71, B-91). The tests are `p26_tool_sandbox_state`, with a scripted engine in place of Docker; `k1_sandboxed_tools` passes against the real one.
+
+**Build:** the tool sandbox's state (unproven, proven, unavailable, unsafe), the proof attempts, the hold on a sandboxed action, the engine identity check and the proof's maximum age.
 
 **Exit criteria**
+- A sandboxed action runs only when the state is proven, whatever happened before it.
 - With no loaded pack granting a sandboxed tool, the kernel starts without calling the container engine, even when a sandboxed adapter is registered.
-- With a loaded pack granting one and no engine reachable, the kernel starts. `prospero status` shows the tool sandbox unavailable and why, and the log records it.
-- A check at start that finds an open route still refuses the start (NFR-SEC-4).
-- A sandboxed action while the sandbox is unavailable is held for the human with two answers, retry or stop. The hold is answered like any other: on the human channel, signed once a device is enrolled.
-- Retry reruns the full check, the self-test included, not a ping. If it passes, the action runs. If the engine is still missing, the action is held again.
+- At start with a loaded pack granting one, and at the load of such a pack, the proof is attempted. With no engine reachable, the kernel starts or the pack loads, the state is unavailable, `prospero status` shows why, and the log records it.
+- Pack load always succeeds, and its result reports the sandbox's state.
+- A proof at start that finds an open route still refuses the start (NFR-SEC-4).
+- Before a sandboxed action, the proof is attempted when the state is unproven or unavailable. If it fails for want of the engine, the action is held for the human with two answers, retry or stop. The hold is answered like any other: on the human channel, signed once a device is enrolled.
+- An action whose tool classifies its own calls in the sandbox is held the same way before it is classified, and is classified only once a retry proves the sandbox; it is not rated up and escalated.
+- Retry attempts the full proof again, the self-test included, not a ping. If it passes, the action runs; if the engine is still missing, the action is held again.
 - Stop rejects the action with the reason, and the role is told.
-- A later check that finds an open route marks the sandbox unsafe. Every sandboxed action is then rejected and logged, with no hold, and a retry does not clear it. Only a restart whose check passes does.
-- Actions that need no sandbox run throughout, whatever the tool sandbox's state.
+- An engine failure during an action sets the state to unavailable.
+- A proof that finds an open route, at any time, sets the state to unsafe. Every sandboxed action is then rejected and logged, with no hold. Retry and pack load do not clear it; only a restart whose proof passes does.
+- While proven, one `docker info` before each sandboxed action reads the engine's ID and versions. A change sets the state back to unproven, and the action proves it again; a failed call sets it to unavailable.
+- A proof older than `tool_sandbox.max_age_seconds` (global, an hour by default), measured between event timestamps, counts as unproven, and the next sandboxed action proves it again.
+- Actions that need no sandbox run throughout, whatever the state.
 - `k1_sandboxed_tools` passes with `--include-ignored`, and every invariant test stays.
 
 ### Step 3. Rename to Holdpoint (P-27, supersedes D-23)
@@ -274,7 +282,7 @@ Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in or
 - The new name is checked for conflicts with existing crates, repositories and trademarks before anything is published under it, as D-23 asks.
 - No `prospero` is left in the crates, binaries, pipe names, data paths, Docker volume names, Windows Hello key names or documents, but in the history: the decision log, the milestone records and the release tags.
 - An installation made under the old name either moves to the new one by a documented step, or is said not to.
-- `shoggoth` is told before the first release under the new name.
+- `shoggoth` is told the new binary and repository names before the first release under the new name, so it can move its pin and its documents.
 
 ### Step 4. Second P-25 spike
 

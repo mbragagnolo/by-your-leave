@@ -42,7 +42,7 @@ use crate::log::{Actor, Event, EventId, EventLog, GoalId, LogError, LogReader, N
 use crate::policy::{self, ActionFacts, Decision};
 use crate::protocol::human::{
     DayView, EscalationView, GoalView, HumanRequest, HumanResponse, PackView, PolicyView,
-    StatusView,
+    StatusView, ToolSandboxView,
 };
 use crate::protocol::proposal::Proposal;
 use crate::protocol::tool::{ToolCall, ToolReply};
@@ -62,6 +62,7 @@ mod learner;
 mod replay;
 mod retention;
 mod sampling;
+mod tool_box;
 
 #[derive(Debug, thiserror::Error)]
 pub enum KernelError {
@@ -102,6 +103,9 @@ pub struct KernelOptions {
     /// Arguments added to every tool sandbox container, for the tests that
     /// prove its self-test catches a leak. Never set this in real use.
     pub insecure_tool_args: Vec<String>,
+    /// The container engine's program, in place of `docker` on `PATH`. For
+    /// the tests that stand a scripted engine in for Docker (P-26).
+    pub container_engine: Option<PathBuf>,
 }
 
 /// Whether a project name is one plain folder name (D-40, D-44): no path,
@@ -138,6 +142,7 @@ impl KernelOptions {
             crash: None,
             insecure_test_grants: Vec::new(),
             insecure_tool_args: Vec::new(),
+            container_engine: None,
         })
     }
 }
@@ -363,8 +368,8 @@ pub struct Kernel {
     role_hooks: BTreeMap<String, Vec<(String, Hook)>>,
     queue: VecDeque<(EventId, Hook)>,
     sandbox: Sandbox,
-    /// The tool sandbox, when an adapter asks for it (D-44).
-    tool_sandbox: Option<Arc<ToolSandbox>>,
+    /// The tool sandbox and its state (D-44, P-26).
+    tool_box: tool_box::ToolBox,
     options: KernelOptions,
     metrics: Metrics,
     supervisor: Arc<Supervisor>,
@@ -438,7 +443,7 @@ impl Kernel {
         for pack in config.packs.values() {
             admit(&registry, &skills, pack).map_err(KernelError::Config)?;
         }
-        let tool_sandbox = prepare_tool_sandbox(&config, &registry, &options, data_dir)?;
+        let tool_images = tool_sandbox_images(&config, &registry)?;
         let mut handlers = HashMap::new();
         let mut role_hooks = BTreeMap::new();
         for pack in config.packs.values() {
@@ -556,7 +561,7 @@ impl Kernel {
             role_hooks,
             queue: VecDeque::new(),
             sandbox,
-            tool_sandbox,
+            tool_box: tool_box::ToolBox::new(tool_images),
             options,
             metrics: Metrics::default(),
             supervisor,
@@ -577,6 +582,8 @@ impl Kernel {
         kernel.register_tools()?;
         kernel.register_skills_and_pack()?;
         kernel.warn_about_config()?;
+        // P-26: proven at start if a loaded pack grants a sandboxed tool.
+        kernel.prove_at_start()?;
         // Timers survive restarts: arm every one that has not fired.
         let pending: Vec<(EventId, i64, Option<EventId>)> = kernel
             .state
@@ -1184,7 +1191,12 @@ impl Kernel {
             .reviews
             .get(&subject)
             .is_some_and(|r| r.failed_task.is_some() || r.hold.is_some());
-        if action.is_some() {
+        let sandbox_hold = self
+            .state
+            .reviews
+            .get(&subject)
+            .is_some_and(|r| r.sandbox.is_some());
+        if action.is_some() || sandbox_hold {
             self.append(kernel_event(
                 &fired,
                 "action.rejected",
@@ -1614,7 +1626,10 @@ impl Kernel {
                     })
             }
             Hook::Retry => s.handled_rejections.contains(&event.id),
-            Hook::Classify => action().is_none_or(|a| a.classified.is_some()),
+            Hook::Classify => {
+                action().is_none_or(|a| a.classified.is_some() || a.rejected.is_some())
+                    || s.sandbox_held(event.id)
+            }
             Hook::Decide => action().is_none_or(|a| {
                 a.approved.is_some() || a.rejected.is_some() || a.escalated.is_some()
             }),
@@ -1623,6 +1638,7 @@ impl Kernel {
             Hook::Execute => {
                 self.supervisor.is_engaged()
                     || self.running_tools.contains(&event.id)
+                    || s.sandbox_held(event.id)
                     || action().is_none_or(|a| {
                         a.executed.is_some() || a.failed.is_some() || a.rejected.is_some()
                     })
@@ -3587,6 +3603,33 @@ impl Kernel {
     /// reading of the arguments. Never from the role (invariant 7).
     fn classify(&mut self, proposed: &Event) -> Result<(), KernelError> {
         let a = self.state.actions[&proposed.id].clone();
+        // P-26: a tool that classifies its own calls in the tool sandbox is
+        // classified only on a proven sandbox. Otherwise the action is held
+        // before classification, and classified once a retry proves it.
+        let mut ready = None;
+        let self_classifying = self.registry.get(&a.tool).is_some_and(|t| {
+            t.class.is_some()
+                && t.class_from_arguments
+                && argument_errors(&t.input_schema, &a.arguments).is_empty()
+                && self.registry.adapters[&t.adapter].sandbox
+        });
+        if self_classifying {
+            let cause = self.sandbox_cause(proposed.id, proposed)?;
+            match self.sandbox_gate(&cause)? {
+                tool_box::Gate::Run(sb) => ready = Some(sb),
+                tool_box::Gate::Unavailable(reason) => {
+                    return self.sandbox_hold(&cause, proposed.id, &a.tool, reason, false);
+                }
+                gate @ tool_box::Gate::Unsafe(_) => {
+                    self.append(kernel_event(
+                        &cause,
+                        "action.rejected",
+                        json!({ "by": "policy", "reason": gate.refusal().unwrap_or_default() }),
+                    ))?;
+                    return Ok(());
+                }
+            }
+        }
         let project = self.project_of(proposed);
         let mut amount = 1;
         let mut syncs = Vec::new();
@@ -3613,6 +3656,7 @@ impl Kernel {
                         (base, format!("declared class of `{}`", t.name))
                     }
                     Some(base) => {
+                        let t = t.clone();
                         let adapter = self.registry.adapters[&t.adapter].clone();
                         let (reply, synced) = gateway::call_tool(
                             &adapter,
@@ -3630,8 +3674,11 @@ impl Kernel {
                             },
                             &self.supervisor,
                             proposed.id,
-                            self.tool_sandbox.as_deref(),
+                            ready.as_deref(),
                         );
+                        if adapter.sandbox && matches!(reply, ToolReply::Error { .. }) {
+                            self.after_sandboxed_error(proposed)?;
+                        }
                         syncs = synced;
                         match reply {
                             ToolReply::Classified {
@@ -3819,6 +3866,26 @@ impl Kernel {
             ))?;
             return Ok(());
         };
+        // P-26: a sandboxed action runs only on a proven sandbox. What asks
+        // for it is the human's last `retry`, if it was held, or its approval.
+        let mut sandboxed = None;
+        if adapter.sandbox {
+            let cause = self.sandbox_cause(id, approved)?;
+            match self.sandbox_gate(&cause)? {
+                tool_box::Gate::Run(sb) => sandboxed = Some(sb),
+                tool_box::Gate::Unavailable(reason) => {
+                    return self.sandbox_hold(&cause, id, &a.tool, reason, true);
+                }
+                gate @ tool_box::Gate::Unsafe(_) => {
+                    self.append(kernel_event(
+                        &cause,
+                        "action.rejected",
+                        json!({ "by": "policy", "reason": gate.refusal().unwrap_or_default() }),
+                    ))?;
+                    return Ok(());
+                }
+            }
+        }
         let deadline = self
             .pack_of(approved)
             .map_or(self.config.deadlines.action_s, |p| p.deadlines.action_s);
@@ -3844,7 +3911,6 @@ impl Kernel {
         self.running_tools.insert(approved.id);
         let tx = self.commands_tx.clone();
         let supervisor = self.supervisor.clone();
-        let sandboxed = self.tool_sandbox.clone();
         let tag = approved.id;
         std::thread::spawn(move || {
             let started = Instant::now();
@@ -3885,16 +3951,26 @@ impl Kernel {
                 ))?;
             }
             ToolReply::Error { message } => {
-                if self.supervisor.timed_out(approved.id) {
+                let stopped = if self.supervisor.timed_out(approved.id) {
                     self.log_timeout(approved.id, ACTION_TIMEOUT)?;
+                    true
                 } else if self.supervisor.is_engaged() {
                     self.log_kill_switch()?;
-                }
-                self.append(kernel_event(
+                    true
+                } else {
+                    false
+                };
+                let failed = self.append(kernel_event(
                     approved,
                     "action.failed",
                     json!({ "error": message }),
                 ))?;
+                // P-26: an engine that stopped answering during the action
+                // makes the sandbox unavailable.
+                let tool = &self.state.actions[&action].tool;
+                if !stopped && self.registry.adapter_of(tool).is_some_and(|a| a.sandbox) {
+                    self.after_sandboxed_error(&failed)?;
+                }
             }
             ToolReply::Classified { .. } => {
                 self.append(kernel_event(
@@ -3925,6 +4001,13 @@ impl Kernel {
     }
 
     fn apply_answer(&mut self, answered: &Event) -> Result<(), KernelError> {
+        let sandbox = answered
+            .caused_by
+            .and_then(|c| self.state.reviews.get(&c))
+            .and_then(|r| r.sandbox);
+        if let Some(action) = sandbox {
+            return self.answer_sandbox_hold(answered, action);
+        }
         let hold = answered
             .caused_by
             .and_then(|c| self.state.reviews.get(&c))
@@ -4568,11 +4651,12 @@ impl Kernel {
             if !policy::global_key(key) {
                 return Err(format!(
                     "`{key}` is set per pack; the global keys are the daily budgets (D-47), \
-                     `{}`, `{}`, `{}` and `{}`",
+                     `{}`, `{}`, `{}`, `{}` and `{}`",
                     policy::SAMPLE_RATE,
                     policy::RETENTION_DAYS,
                     policy::CLASS3_DELAY,
-                    policy::SIGNING_CHALLENGE
+                    policy::SIGNING_CHALLENGE,
+                    policy::TOOL_SANDBOX_MAX_AGE
                 ));
             }
             return Ok(Scope::Kernel);
@@ -4677,6 +4761,33 @@ impl Kernel {
         let Some(adapter) = self.registry.adapter_of(&a.tool).cloned() else {
             return Err(bad(format!("tool `{}` is no longer registered", a.tool)));
         };
+        // P-26: an undo through a sandboxed tool runs only on a proven
+        // sandbox. The human is there, so it is refused, not held.
+        let mut sandboxed = None;
+        if adapter.sandbox {
+            let gate = self.sandbox_gate(&executed)?;
+            if let Some(why) = gate.refusal() {
+                // The window keeps running meanwhile (P-31): say how long is left.
+                let left = match self.state.timer_for(executed.id, UNDO_WINDOW) {
+                    Some((_, t)) => {
+                        let s = (t.fires_at_ms - self.clock.now()).max(0) / 1000;
+                        format!(
+                            "its undo window closes in {} ({}), and does not wait for the \
+                             sandbox",
+                            duration_text(s),
+                            utc_text(t.fires_at_ms)
+                        )
+                    }
+                    None => "it has no undo window, so it can still be undone later".into(),
+                };
+                return Err(bad(format!(
+                    "{why}; try the undo again once it is back: {left}"
+                )));
+            }
+            if let tool_box::Gate::Run(sb) = gate {
+                sandboxed = Some(sb);
+            }
+        }
         let (reply, syncs) = gateway::call_tool(
             &adapter,
             &ToolCall {
@@ -4693,9 +4804,12 @@ impl Kernel {
             },
             &self.supervisor,
             id,
-            self.tool_sandbox.as_deref(),
+            sandboxed.as_deref(),
         );
         self.log_syncs(&executed, id, syncs)?;
+        if adapter.sandbox && matches!(reply, ToolReply::Error { .. }) {
+            self.after_sandboxed_error(&executed)?;
+        }
         match reply {
             ToolReply::Executed { result } => {
                 let output = self.log.put_json(&result)?;
@@ -4855,13 +4969,34 @@ impl Kernel {
         self.role_hooks.insert(name.to_owned(), hooks_of(&pack));
         self.config.packs.insert(name.to_owned(), pack);
         let logged = self.log_pack_loaded(name).map_err(|e| e.to_string())?;
+        // P-26: a pack that grants a sandboxed tool has it proven now. The
+        // load succeeds whatever the proof finds, and says what it found.
+        let grants = self
+            .config
+            .packs
+            .get(name)
+            .is_some_and(|p| self.grants_sandboxed(p));
+        if grants {
+            self.prove_tool_sandbox("pack_load", None)
+                .map_err(|e| e.to_string())?;
+        }
         // As at start: queue each of the pack's events whose handling is
         // not finished, now with this version's hooks.
         let events = self.log.read_all().map_err(|e| e.to_string())?;
         for e in events.iter().filter(|e| e.scope.as_str() == name) {
             self.enqueue(e);
         }
-        Ok(json!({ "name": name, "version": version, "changed": logged }))
+        let tool_sandbox = self
+            .tool_box
+            .view()
+            .filter(|_| grants)
+            .map(|v| json!({ "state": v.state, "reason": v.reason }));
+        Ok(json!({
+            "name": name,
+            "version": version,
+            "changed": logged,
+            "tool_sandbox": tool_sandbox,
+        }))
     }
 
     /// Stop running a pack. Refused while one of its goals is open: stop
@@ -4978,6 +5113,7 @@ impl Kernel {
                 .unwrap_or_else(|| self.policy_view("")),
             packs,
             kill_switch: self.state.kill_switch.clone(),
+            tool_sandbox: self.tool_box.view(),
         })
     }
 
@@ -5061,6 +5197,8 @@ impl Kernel {
                 id: id.to_string(),
                 kind: if r.hold.is_some() {
                     "budget".into()
+                } else if r.sandbox.is_some() {
+                    "tool_sandbox".into()
                 } else if r.failed_task.is_some() {
                     "task_failed".into()
                 } else {
@@ -5466,11 +5604,19 @@ fn lock_dir(data_dir: &Path) -> Result<File, KernelError> {
         .map_err(|_| KernelError::Locked(data_dir.to_owned()))
 }
 
-/// Prepare the tool sandbox when an adapter asks for it (D-44): check the
-/// installation names an image for each such adapter and nothing else, that
-/// the engine and the images are there, and prove from inside a container
-/// that every route but the tool's own folders is closed. No adapter asks:
-/// no sandbox, and no container engine needed.
+/// A length of time in whole seconds, for a person: `1 h 5 min`, `4 min
+/// 10 s`, `30 s`.
+pub fn duration_text(secs: i64) -> String {
+    let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
+    match (h, m) {
+        (0, 0) => format!("{s} s"),
+        (0, _) if s == 0 => format!("{m} min"),
+        (0, _) => format!("{m} min {s} s"),
+        (_, 0) => format!("{h} h"),
+        _ => format!("{h} h {m} min"),
+    }
+}
+
 /// A time in milliseconds since the Unix epoch as RFC 3339 UTC, to the
 /// second: `2026-11-26T15:04:05Z`.
 pub fn utc_text(ms: i64) -> String {
@@ -5600,12 +5746,13 @@ fn hooks_of(pack: &Pack) -> Vec<(String, Hook)> {
     hooks
 }
 
-fn prepare_tool_sandbox(
+/// The image of every registered adapter that asks for the tool sandbox,
+/// checked against the installation. Nothing here calls the engine: the
+/// proof waits for a pack that grants a sandboxed tool (P-26).
+fn tool_sandbox_images(
     config: &Config,
     registry: &Registry,
-    options: &KernelOptions,
-    data_dir: &Path,
-) -> Result<Option<Arc<ToolSandbox>>, KernelError> {
+) -> Result<BTreeMap<String, String>, KernelError> {
     let bad = |m: String| KernelError::Config(format!("config: {m}"));
     if let Some(p) = &config.projects
         && (!p.is_absolute() || !p.is_dir())
@@ -5632,39 +5779,27 @@ fn prepare_tool_sandbox(
         };
         images.insert(adapter.name.clone(), c.image.clone());
     }
-    if images.is_empty() {
-        return Ok(None);
-    }
-    let tools = ToolSandbox::prepare(
-        data_dir,
-        config.projects.clone(),
-        images,
-        options.insecure_tool_args.clone(),
-    )
-    .map_err(KernelError::Sandbox)?;
-    let mut open = Vec::new();
-    for (image, report) in tools.self_test().map_err(KernelError::Sandbox)? {
-        open.extend(
-            report
-                .open_routes()
-                .into_iter()
-                .map(|r| format!("{image}: {r}")),
-        );
-    }
-    if !open.is_empty() {
-        return Err(KernelError::ToolSandboxLeak(open));
-    }
-    Ok(Some(Arc::new(tools)))
+    Ok(images)
 }
 
 #[cfg(test)]
 mod time_tests {
-    use super::utc_text;
+    use super::{duration_text, utc_text};
 
     #[test]
     fn times_are_written_in_utc_to_the_second() {
         assert_eq!(utc_text(0), "1970-01-01T00:00:00Z");
         assert_eq!(utc_text(1_795_705_445_000), "2026-11-26T15:04:05Z");
         assert_eq!(utc_text(1_709_251_199_999), "2024-02-29T23:59:59Z");
+    }
+
+    #[test]
+    fn durations_are_written_for_a_person() {
+        assert_eq!(duration_text(0), "0 s");
+        assert_eq!(duration_text(30), "30 s");
+        assert_eq!(duration_text(240), "4 min");
+        assert_eq!(duration_text(250), "4 min 10 s");
+        assert_eq!(duration_text(7200), "2 h");
+        assert_eq!(duration_text(3900), "1 h 5 min");
     }
 }

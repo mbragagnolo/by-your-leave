@@ -182,7 +182,19 @@ The workspace tool (D-31) is the reference implementation, and a tool that write
 - **What it starts with:** no network (localhost included), a read-only root, no capabilities, no new privileges, an unprivileged user and a scratch `/tmp`.
 - **What it sees:** its own folder at `/tool`, read-only, and the project's clone at `/project`. Nothing else of the machine: no profile, credential, screen or host folder.
 - **Its image:** the installation names it per adapter (`tool_sandbox`). The kernel never fetches one.
-- **Start-up check:** the kernel proves all of this from inside a container at start and refuses to run if any route is open.
+- **Its state (D-71):** `unproven`, `proven`, `unavailable` or `unsafe`, and a sandboxed call (classify, execute, undo) runs only while it is `proven`. The call is the binding gate, not the start.
+
+**Proving it.** A proof shows all of the above from inside a container started exactly as a tool's, for the images of the sandboxed tools the loaded packs grant. It is attempted:
+
+- at start and at a pack's load, when a loaded pack grants a sandboxed tool; a sandboxed adapter that is only registered is never proven, and the engine is never called for it;
+- before a sandboxed call, when the state is `unproven` or `unavailable`.
+
+What it finds, and what follows:
+
+- **Engine, image or program missing:** `unavailable`. The kernel starts and a pack loads anyway, and both say so. An approved action is held for the human, who answers `retry` (prove again, and run the action if the proof passes) or `stop` (reject it); with no answer by the escalation deadline it is rejected. An undo is refused, with the reason and the time its undo window has left: the window does not wait for the sandbox (P-31). An action whose tool classifies its own calls in the sandbox is held the same way before it is classified, and is classified only once a retry proves the sandbox: it is never rated up for want of a class.
+- **A route open:** at start, the kernel refuses to run (NFR-SEC-4). Later, `unsafe`: every sandboxed action is rejected with no hold, and nothing but a restart whose proof passes clears it.
+
+**While proven.** Before each sandboxed call the kernel reads the engine's identity: its ID and its engine and kernel versions, in one `docker info` (about 0.3 s). A change sets the state back to `unproven`, and a failed read sets it to `unavailable`; either way the call then proves it again. So does a proof older than `tool_sandbox.max_age_seconds` (an hour unless set), measured between event timestamps, the proof's and the newest event's, so nothing polls. A sandboxed call that fails while the engine no longer answers also sets `unavailable`. Every change of state is logged as `tool_sandbox.changed`.
 
 **The clone and the syncs.** The clone lives in a Docker volume, one per project, because a host folder mounted into a container is five to ten times slower for programs that read many files (`docs/spikes/C-1-containers.md`). The host repository stays the authority. For each call, holding the project lock:
 
@@ -225,7 +237,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 | Planning | `plan.created`, `task.assigned`, `task.completed`, `task.failed`, `task.reopened`, `task.blocked`, `task.resumed`, `task.timed_out` |
 | Roles | `role.invoked`, `role.started`, `role.output_rejected`, `skill.loaded`, `model.called` |
 | Work | `work.produced`, `check.passed`, `check.failed` |
-| Actions | `action.proposed`, `action.classified`, `action.approved`, `action.rejected`, `action.escalated`, `action.executed`, `action.failed`, `action.undone`, `observation.recorded`, `project.synced` |
+| Actions | `action.proposed`, `action.classified`, `action.approved`, `action.rejected`, `action.escalated`, `action.executed`, `action.failed`, `action.undone`, `observation.recorded`, `project.synced`, `tool_sandbox.changed` |
 | Sampled review | `review.sampled`, `sample.reviewed` (FR-POL-8) |
 | Human | `escalation.raised`, `escalation.answered`, `policy.changed`, `killswitch.engaged`, `killswitch.released` |
 | Model clients | `client.refused` (D-57) |
