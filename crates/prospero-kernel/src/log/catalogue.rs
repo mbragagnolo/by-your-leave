@@ -63,6 +63,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("action.undone", 1),
     ("action.undone", 2),
     ("project.synced", 1),
+    ("tool_sandbox.changed", 1),
     ("observation.recorded", 1),
     // Sampled review (FR-POL-8)
     ("review.sampled", 1),
@@ -70,6 +71,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     // Human
     ("escalation.raised", 1),
     ("escalation.raised", 2),
+    ("escalation.raised", 3),
     ("escalation.answered", 1),
     ("escalation.answered", 2),
     ("policy.changed", 1),

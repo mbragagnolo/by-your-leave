@@ -264,6 +264,9 @@ pub struct ReviewState {
     /// For work a budget stopped (B-84): the role to invoke again on
     /// `continue`, and why it stopped.
     pub hold: Option<(String, String)>,
+    /// For an approved action held because the tool sandbox is unavailable
+    /// (P-26): the action, by its `action.proposed`.
+    pub sandbox: Option<EventId>,
     pub answered: Option<(EventId, String)>,
 }
 
@@ -911,8 +914,22 @@ impl State {
                 }
             }
             "escalation.raised" if matches!(e.actor, Actor::Kernel) => {
+                let sandbox = p["sandbox"]["action_event_id"]
+                    .as_str()
+                    .and_then(|a| a.parse::<EventId>().ok());
                 if let Some(c) = e.caused_by {
-                    self.consumed.insert(c);
+                    // A sandbox hold raised on the action itself, its
+                    // proposal or its approval: that is not used up, it goes
+                    // on once the hold is answered.
+                    let on_action = sandbox.is_some() && self.action_of.contains_key(&c);
+                    if !on_action {
+                        self.consumed.insert(c);
+                    }
+                }
+                // What follows from the hold belongs to its action: its
+                // deadline's timer and a rejection when it fires.
+                if let Some(a) = sandbox {
+                    self.action_of.insert(e.id, a);
                 }
                 let hold = p["hold"]["role"].as_str().map(|r| {
                     (
@@ -966,6 +983,7 @@ impl State {
                         options,
                         failed_task,
                         hold,
+                        sandbox,
                         answered: None,
                     },
                 );
@@ -988,6 +1006,17 @@ impl State {
             | "action.failed"
             | "observation.recorded" => {
                 let Some(c) = e.caused_by else { return };
+                // The human's answer to a sandbox hold rejects its action
+                // (P-26): the answer belongs to the action from then on.
+                if !self.action_of.contains_key(&c)
+                    && let Some(a) = self
+                        .reviews
+                        .values()
+                        .find(|r| r.answered.as_ref().is_some_and(|(x, _)| *x == c))
+                        .and_then(|r| r.sandbox)
+                {
+                    self.action_of.insert(c, a);
+                }
                 let id = e.id;
                 let Some(a) = self.action_mut(c, id) else {
                     return;
@@ -1254,6 +1283,38 @@ impl State {
             ))
             .and_then(|v| v.as_u64())
             .unwrap_or(DEFAULT_SIGNING_CHALLENGE_S)
+    }
+
+    /// Whether an action waits on an unanswered sandbox hold (P-26), by its
+    /// proposal or its approval.
+    pub fn sandbox_held(&self, event: EventId) -> bool {
+        let Some(action) = self.action_of.get(&event) else {
+            return false;
+        };
+        self.reviews
+            .values()
+            .any(|r| r.sandbox == Some(*action) && r.answered.is_none())
+    }
+
+    /// The last answer to a sandbox hold of an action, if any.
+    pub fn sandbox_answer(&self, action: EventId) -> Option<EventId> {
+        self.reviews
+            .values()
+            .filter(|r| r.sandbox == Some(action))
+            .filter_map(|r| r.answered.as_ref().map(|(a, _)| *a))
+            .max()
+    }
+
+    /// How long a proof of the tool sandbox holds, in seconds (P-26).
+    pub fn tool_sandbox_max_age(&self) -> u64 {
+        use crate::policy::{DEFAULT_TOOL_SANDBOX_MAX_AGE_S, TOOL_SANDBOX_MAX_AGE};
+        self.policy
+            .get(&(
+                Scope::Kernel.as_str().to_owned(),
+                TOOL_SANDBOX_MAX_AGE.to_owned(),
+            ))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(DEFAULT_TOOL_SANDBOX_MAX_AGE_S)
     }
 
     /// The escalation threshold in force for a pack (FR-POL-2).

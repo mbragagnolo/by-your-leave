@@ -63,6 +63,12 @@ pub const DEFAULT_CLASS3_DELAY_S: u64 = 600;
 pub const SIGNING_CHALLENGE: &str = "signing.challenge_seconds";
 pub const DEFAULT_SIGNING_CHALLENGE_S: u64 = 300;
 
+/// P-26: how long a proof of the tool sandbox holds, measured between event
+/// timestamps. Past it, the next sandboxed action proves it again. For the
+/// whole installation only.
+pub const TOOL_SANDBOX_MAX_AGE: &str = "tool_sandbox.max_age_seconds";
+pub const DEFAULT_TOOL_SANDBOX_MAX_AGE_S: u64 = 3600;
+
 /// Keys that may be set for the whole installation, not for one pack.
 pub fn global_key(key: &str) -> bool {
     matches!(
@@ -74,12 +80,13 @@ pub fn global_key(key: &str) -> bool {
             | RETENTION_DAYS
             | CLASS3_DELAY
             | SIGNING_CHALLENGE
+            | TOOL_SANDBOX_MAX_AGE
     )
 }
 
 /// Keys set for the whole installation only.
 pub fn only_global(key: &str) -> bool {
-    key == RETENTION_DAYS || key == SIGNING_CHALLENGE
+    key == RETENTION_DAYS || key == SIGNING_CHALLENGE || key == TOOL_SANDBOX_MAX_AGE
 }
 
 /// Whether the action `id` is in the sample at `rate` (FR-POL-8): decided
@@ -125,7 +132,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             _ => Err("`threshold` must be a class from 0 to 3: actions of that class and above wait for the human".into()),
         },
         BUDGET_SPEND | BUDGET_CALLS | BUDGET_ACTIONS | DAY_SPEND | DAY_CALLS | DAY_ACTIONS
-        | RETENTION_DAYS | CLASS3_DELAY => match value.as_u64() {
+        | RETENTION_DAYS | CLASS3_DELAY | TOOL_SANDBOX_MAX_AGE => match value.as_u64() {
             Some(_) => Ok(()),
             None => Err(format!("`{key}` must be a whole number, 0 or more")),
         },
@@ -148,7 +155,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             }
         }
         other => Err(format!(
-            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {SAMPLE_RATE}, {RETENTION_DAYS}, {CLASS3_DELAY}, {SIGNING_CHALLENGE}, {CUMULATIVE}<tool> and {RATE}<tool>"
+            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {SAMPLE_RATE}, {RETENTION_DAYS}, {CLASS3_DELAY}, {SIGNING_CHALLENGE}, {TOOL_SANDBOX_MAX_AGE}, {CUMULATIVE}<tool> and {RATE}<tool>"
         )),
     }
 }

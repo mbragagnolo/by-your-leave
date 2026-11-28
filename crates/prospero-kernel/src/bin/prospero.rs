@@ -677,6 +677,13 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                 Some(reason) => println!("kill switch ENGAGED: {reason}"),
                 None => println!("kill switch released"),
             }
+            if let Some(t) = &v.tool_sandbox {
+                match (&t.engine, &t.reason) {
+                    (Some(engine), _) => println!("tool sandbox {} on engine {engine}", t.state),
+                    (None, Some(reason)) => println!("tool sandbox {}: {reason}", t.state),
+                    (None, None) => println!("tool sandbox {}", t.state),
+                }
+            }
             println!("{} escalation(s) waiting", v.escalations.len());
         }
         "escalations" => {
@@ -776,6 +783,12 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     );
                 } else {
                     println!("pack `{name}` is already loaded at that version");
+                }
+                if let Some(state) = r["tool_sandbox"]["state"].as_str() {
+                    match r["tool_sandbox"]["reason"].as_str() {
+                        Some(reason) => println!("tool sandbox {state}: {reason}"),
+                        None => println!("tool sandbox {state}"),
+                    }
                 }
             }
             [op, name] if op == "remove" => {

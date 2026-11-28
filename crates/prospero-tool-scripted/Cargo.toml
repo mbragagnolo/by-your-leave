@@ -14,3 +14,13 @@ windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Security_Credentials",
 ] }
+
+# The scripted container engine is for the tests of the tool sandbox's state
+# (P-26). It is built only when they ask for it, never in a release build.
+[features]
+scripted-engine = []
+
+[[bin]]
+name = "prospero-engine-scripted"
+path = "src/bin/prospero-engine-scripted.rs"
+required-features = ["scripted-engine"]

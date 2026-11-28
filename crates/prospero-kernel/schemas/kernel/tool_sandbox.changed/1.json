@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/tool_sandbox.changed/1",
+  "title": "tool_sandbox.changed",
+  "description": "The tool sandbox's state was set (P-26). A sandboxed action runs only while it is `proven`. `trigger`: what set it. `start`, `pack_load`, `action` and `retry` are attempts to prove it, and the state is their result; `age` (the last proof is older than `tool_sandbox.max_age_seconds`, by event timestamps) and `engine_changed` set it back to `unproven`; `engine_failed` (the engine did not answer before or after a sandboxed call) sets it to `unavailable`. `reason`: why it is not proven. `engine`: the engine a proof held on. `open_routes`: what a proof found open; the state is then `unsafe` until a restart whose proof passes. `images`: those the proof covered, of the tools the loaded packs grant.",
+  "type": "object",
+  "properties": {
+    "state": {
+      "enum": ["unproven", "proven", "unavailable", "unsafe"]
+    },
+    "trigger": {
+      "enum": ["start", "pack_load", "action", "retry", "age", "engine_changed", "engine_failed"]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "engine": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 },
+        "kernel": { "type": "string" }
+      },
+      "required": ["id", "version", "kernel"],
+      "additionalProperties": false
+    },
+    "open_routes": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "minItems": 1
+    },
+    "images": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  },
+  "required": ["state", "trigger"],
+  "additionalProperties": false
+}

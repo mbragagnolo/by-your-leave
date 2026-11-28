@@ -242,6 +242,24 @@ pub struct StatusView {
     pub days: Vec<DayView>,
     /// The reason it was engaged, while it is engaged.
     pub kill_switch: Option<String>,
+    /// The tool sandbox's state (P-26), when a registered adapter asks for
+    /// it.
+    #[serde(default)]
+    pub tool_sandbox: Option<ToolSandboxView>,
+}
+
+/// The tool sandbox's state (P-26). A sandboxed action runs only while it
+/// is `proven`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSandboxView {
+    /// `unproven`, `proven`, `unavailable` or `unsafe`.
+    pub state: String,
+    /// Why it is not proven.
+    pub reason: Option<String>,
+    /// The `tool_sandbox.changed` that set it, if any.
+    pub event: Option<String>,
+    /// The engine's ID and version, while proven.
+    pub engine: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
