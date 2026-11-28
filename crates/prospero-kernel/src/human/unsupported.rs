@@ -5,7 +5,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::{ClientHandler, Handler};
+use super::{ClientHandler, Elevation, Handler};
 
 const MESSAGE: &str = "the human channel is implemented for Windows only so far (D-26)";
 
@@ -36,6 +36,10 @@ pub fn connect_pipe(_name: &str) -> Result<File, String> {
 }
 
 pub fn account_sid(_account: &str) -> Result<String, String> {
+    Err(MESSAGE.into())
+}
+
+pub fn current_elevation() -> Result<Elevation, String> {
     Err(MESSAGE.into())
 }
 

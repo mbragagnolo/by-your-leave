@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "prospero:kernel/pack.loaded/2",
+  "title": "pack.loaded",
+  "description": "A pack was loaded, with the default limits it brings (D-38). They apply until the human sets a value. `signed` is there when an owner device signed it (D-65).",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "limits": {
+      "type": "object"
+    },
+    "signed": {
+      "type": "object",
+      "description": "The owner device's signature on this decision (FR-AUTH-5, D-66): the device, its key's fingerprint, the statement the kernel wrote, and the signature over it, in hex.",
+      "properties": {
+        "device": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]+$"
+        }
+      },
+      "required": [
+        "device",
+        "key",
+        "signature",
+        "statement"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "limits",
+    "name",
+    "version"
+  ],
+  "additionalProperties": false
+}

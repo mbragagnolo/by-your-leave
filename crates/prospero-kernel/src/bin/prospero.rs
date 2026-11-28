@@ -57,8 +57,19 @@
 //!     Replay a role invocation, on its recorded responses or another model;
 //!     nothing it proposes is acted on (FR-AUD-1 to FR-AUD-3).
 //! prospero verify --data DIR
-//!     Check the log's hash chain (FR-LOG-6). With no kernel running it
-//!     reads the log itself, so it works on a log the kernel refuses.
+//!     Check the log's hash chain (FR-LOG-6), and every device signature in
+//!     it (FR-AUTH-5). With no kernel running it reads the log itself, so it
+//!     works on a log the kernel refuses.
+//!
+//! Owner devices (chat stage B, D-64 to D-68):
+//! prospero device --data DIR [enrol NAME [--recover] | revoke NAME --reason TEXT]
+//!     List the devices; enrol this machine's Windows Hello key as NAME (the
+//!     first device, and a recovery, from a terminal run as administrator);
+//!     or revoke one. Once a device is enrolled, every command that decides
+//!     something is signed: `prospero` shows what the kernel prepared, and
+//!     Windows Hello asks you to confirm.
+//! prospero withdraw --data DIR ACTION --reason TEXT
+//!     Withdraw the approval of a class 3 action still in its delay.
 //! ```
 
 use prospero_kernel::config::Config;
@@ -83,7 +94,8 @@ fn main() -> ExitCode {
         Some(
             cmd @ ("submit" | "undo" | "status" | "escalations" | "answer" | "policy" | "pack"
             | "kill" | "release" | "events" | "watch" | "result" | "cancel" | "log"
-            | "trace" | "tree" | "samples" | "review" | "knowledge" | "replay" | "replays"),
+            | "trace" | "tree" | "samples" | "review" | "knowledge" | "replay" | "replays"
+            | "device" | "withdraw"),
         ) => client(cmd, rest),
         Some("verify") => verify(rest),
         _ => Err(USAGE.into()),
@@ -119,12 +131,20 @@ const USAGE: &str = "usage:
   prospero trace --data DIR EVENT
   prospero tree --data DIR GOAL
   prospero samples --data DIR [--all]
+      Actions a role proposed that ran without asking, sampled for you to
+      review. The kernel's own runs of a pack's check criteria are not sampled.
   prospero review --data DIR SAMPLE ok|concern [--note TEXT]
   prospero knowledge --data DIR [accept ID [--note TEXT] | reject ID --reason TEXT
                      | revert SKILL --reason TEXT]
   prospero replay --data DIR INVOCATION [--model BINDING]
   prospero replays --data DIR [--invocation ID]
-  prospero verify --data DIR";
+  prospero verify --data DIR
+  prospero device --data DIR [enrol NAME [--recover] | revoke NAME --reason TEXT]
+      The owner devices that sign. Enrol the first one, or recover, from a
+      terminal run as administrator. Once one is enrolled, every command that
+      decides something is signed with Windows Hello.
+  prospero withdraw --data DIR ACTION --reason TEXT
+      Withdraw the approval of a class 3 action still in its delay.";
 
 /// Flags that take a value.
 const VALUED: [&str; 13] = [
@@ -329,12 +349,243 @@ fn report(kernel: &Kernel, only: Option<prospero_kernel::log::GoalId>) {
 
 // -- the human channel's command-line client ----------------------------------
 
-fn ask(data: &Path, request: HumanRequest) -> Result<Value, String> {
+fn send(data: &Path, request: HumanRequest) -> Result<Value, String> {
     match human::request(data, request)? {
         HumanResponse::Ok { result } => Ok(result),
         HumanResponse::Error { message } => Err(message),
         HumanResponse::Event { .. } => Err("unexpected event from the kernel".into()),
     }
+}
+
+/// Send `request`. Once a device is enrolled, a request that decides
+/// something is signed (D-65): by this machine's enrolled device, with
+/// Windows Hello.
+fn ask(data: &Path, request: HumanRequest) -> Result<Value, String> {
+    let may_decide = matches!(
+        request,
+        HumanRequest::Answer { .. }
+            | HumanRequest::SetPolicy { .. }
+            | HumanRequest::Undo { .. }
+            | HumanRequest::LoadPack { .. }
+            | HumanRequest::RemovePack { .. }
+            | HumanRequest::ReleaseKillSwitch { .. }
+            | HumanRequest::AcceptKnowledge { .. }
+            | HumanRequest::RejectKnowledge { .. }
+            | HumanRequest::RevertKnowledge { .. }
+            | HumanRequest::RevokeDevice { .. }
+            | HumanRequest::EnrolDevice { .. }
+    );
+    if !may_decide {
+        return send(data, request);
+    }
+    match local_device(data)? {
+        Ok(Some(device)) => signed(data, request, &device),
+        Ok(None) => send(data, request),
+        // Devices are enrolled, none of them here: what needs no signature
+        // still goes through.
+        Err(enrolled) => send(data, request).map_err(|e| {
+            if e.contains("must be signed") {
+                format!(
+                    "{e}. The enrolled devices are {}, and none of their keys is on this \
+                     machine",
+                    enrolled.join(", ")
+                )
+            } else {
+                e
+            }
+        }),
+    }
+}
+
+/// The enrolled device whose key this machine holds; `Ok(None)` if none is
+/// enrolled; `Err` with the enrolled devices' names if none of their keys
+/// is here.
+#[cfg(windows)]
+fn local_device(data: &Path) -> Result<Result<Option<String>, Vec<String>>, String> {
+    use prospero_kernel::hello;
+    let devices = send(data, HumanRequest::Devices)?;
+    let active: Vec<&str> = devices
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["revoked"].is_null())
+        .filter_map(|d| d["name"].as_str())
+        .collect();
+    if active.is_empty() {
+        return Ok(Ok(None));
+    }
+    for name in &active {
+        if hello::exists(&hello::key_name(data, name)?) {
+            return Ok(Ok(Some((*name).to_owned())));
+        }
+    }
+    Ok(Err(active.iter().map(|n| (*n).to_owned()).collect()))
+}
+
+#[cfg(not(windows))]
+fn local_device(_data: &Path) -> Result<Result<Option<String>, Vec<String>>, String> {
+    Ok(Ok(None))
+}
+
+/// Prepare `request`, show what the kernel prepared, have Windows Hello
+/// sign it as `device`, and send the signature (D-66).
+#[cfg(windows)]
+fn signed(data: &Path, request: HumanRequest, device: &str) -> Result<Value, String> {
+    sign_as(data, request, device, device)
+}
+
+#[cfg(not(windows))]
+fn signed(_data: &Path, _request: HumanRequest, _device: &str) -> Result<Value, String> {
+    Err("signing needs Windows Hello (D-64)".into())
+}
+
+/// As `signed`, with the statement signed by the key named for `key_of`:
+/// the device's own, or for a first enrolment or a recovery the new one.
+#[cfg(windows)]
+fn sign_as(
+    data: &Path,
+    request: HumanRequest,
+    device: &str,
+    key_of: &str,
+) -> Result<Value, String> {
+    use prospero_kernel::hello;
+    let prepared = send(
+        data,
+        HumanRequest::Prepare {
+            request: Box::new(request.clone()),
+            device: device.to_owned(),
+        },
+    );
+    let prepared = match prepared {
+        Ok(p) => p,
+        // A role's question: it decides nothing.
+        Err(e) if e.contains("is not an authority operation") => return send(data, request),
+        Err(e) => return Err(e),
+    };
+    let statement = prepared["statement"].as_str().unwrap_or_default();
+    let challenge = prepared["challenge"].as_str().unwrap_or_default();
+    print_prepared(&prepared["view"], statement);
+    println!("Windows Hello will ask you to confirm, as device `{device}`.");
+    let signature = hello::sign(&hello::key_name(data, key_of)?, statement.as_bytes())?;
+    send(
+        data,
+        HumanRequest::Signed {
+            challenge: challenge.to_owned(),
+            signature,
+        },
+    )
+}
+
+/// What a device is about to sign, from the kernel's data (FR-AUTH-7).
+#[cfg(windows)]
+fn print_prepared(view: &Value, statement: &str) {
+    let said: Value = serde_json::from_str(statement).unwrap_or_default();
+    println!(
+        "You are signing: {}",
+        said["operation"].as_str().unwrap_or("?")
+    );
+    if let Some(tool) = view["tool"].as_str() {
+        println!(
+            "  action:    `{tool}` (class {}) in pack `{}`",
+            view["class"],
+            view["pack"].as_str().unwrap_or("?")
+        );
+        println!(
+            "  arguments: {}",
+            serde_json::to_string_pretty(&view["arguments"]).unwrap_or_default()
+        );
+        println!(
+            "  role `{}`, goal {}; {} raw events behind it (prospero escalations --raw)",
+            view["role"].as_str().unwrap_or("?"),
+            view["goal"].as_str().unwrap_or("-"),
+            view["events"].as_array().map_or(0, Vec::len)
+        );
+    } else if let Some(q) = view["question"].as_str() {
+        println!("  {q}");
+    }
+    println!(
+        "  request:   {}",
+        serde_json::to_string(&said["request"]).unwrap_or_default()
+    );
+    println!(
+        "  subject:   {}",
+        serde_json::to_string(&said["subject"]).unwrap_or_default()
+    );
+    println!(
+        "  valid until {} (Unix ms)",
+        said["expires_ms"].as_i64().unwrap_or(0)
+    );
+}
+
+/// `prospero device enrol`: make this machine's Windows Hello key for the
+/// device, and enrol it (D-67).
+#[cfg(windows)]
+fn enrol(data: &Path, name: &str, recover: bool) -> Result<Value, String> {
+    use prospero_kernel::hello;
+    if !hello::supported()? {
+        return Err(
+            "Windows Hello is not set up for this account: set up a PIN in Settings, Accounts, \
+             Sign-in options, then try again"
+                .into(),
+        );
+    }
+    let devices = send(data, HumanRequest::Devices)?;
+    let any = devices
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|d| d["revoked"].is_null());
+    // The first device and a recovery need an elevated caller with a
+    // prompt (D-67). Say so before making a key the kernel would refuse;
+    // the kernel checks again.
+    if recover || !any {
+        match human::current_elevation()? {
+            human::Elevation::Prompted => {}
+            human::Elevation::No => {
+                return Err(
+                    "the first device, and a recovery, are enrolled only from an \
+                            elevated `prospero` (D-67): run it from a terminal opened as \
+                            administrator"
+                        .into(),
+                );
+            }
+            human::Elevation::Silent => {
+                return Err(
+                    "this terminal is elevated, but User Account Control elevates \
+                            without asking, so the kernel will refuse the enrolment (D-67): set \
+                            it to ask, on the secure desktop (CHAT_SETUP.md, stage B, step 2)"
+                        .into(),
+                );
+            }
+        }
+    }
+    let key = hello::key_name(data, name)?;
+    println!("Windows Hello will ask you to confirm, to make the key for `{name}`.");
+    let public_key = hello::create(&key)?;
+    let request = HumanRequest::EnrolDevice {
+        name: name.to_owned(),
+        public_key,
+        recover,
+    };
+    // The first device and a recovery are signed by the new key itself;
+    // a later one by a device already enrolled.
+    let result = if recover || !any {
+        sign_as(data, request, name, name)
+    } else {
+        match local_device(data)? {
+            Ok(Some(signer)) => sign_as(data, request, &signer, &signer),
+            _ => Err("no enrolled device's key is on this machine to sign for it".into()),
+        }
+    };
+    if result.is_err() {
+        let _ = hello::delete(&key);
+    }
+    result
+}
+
+#[cfg(not(windows))]
+fn enrol(_data: &Path, _name: &str, _recover: bool) -> Result<Value, String> {
+    Err("devices need Windows Hello (D-64)".into())
 }
 
 fn client(cmd: &str, args: &[String]) -> Result<(), String> {
@@ -798,6 +1049,67 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                 print_replay(replay);
             }
         }
+        "device" => match pos.as_slice() {
+            [] => {
+                let devices = ask(&data, HumanRequest::Devices)?;
+                let list = devices.as_array().cloned().unwrap_or_default();
+                if list.is_empty() {
+                    println!(
+                        "no device is enrolled: nothing is signed, and class 3 actions are \
+                         rejected (D-58)"
+                    );
+                }
+                for d in list {
+                    let state = match d["revoked"].as_str() {
+                        Some(r) => format!("revoked by {r}"),
+                        None => "enrolled".to_owned(),
+                    };
+                    let key = d["key"].as_str().unwrap_or("?");
+                    println!(
+                        "{}  {state}  key {}",
+                        d["name"].as_str().unwrap_or("?"),
+                        &key[..key.len().min(16)]
+                    );
+                }
+            }
+            [op, name] if op == "enrol" => {
+                let r = enrol(&data, name, has(args, "--recover"))?;
+                println!("device `{name}` enrolled");
+                for other in r["revoked"].as_array().into_iter().flatten() {
+                    println!("device `{}` revoked", other.as_str().unwrap_or("?"));
+                }
+            }
+            [op, name] if op == "revoke" => {
+                ask(
+                    &data,
+                    HumanRequest::RevokeDevice {
+                        name: name.clone(),
+                        reason: need("--reason")?,
+                    },
+                )?;
+                println!("device `{name}` revoked");
+            }
+            _ => {
+                return Err(
+                    "usage: prospero device --data DIR [enrol NAME [--recover] | revoke NAME \
+                     --reason TEXT]"
+                        .into(),
+                );
+            }
+        },
+        "withdraw" => {
+            let [action] = pos.as_slice() else {
+                return Err("usage: prospero withdraw --data DIR ACTION --reason TEXT".into());
+            };
+            ask(
+                &data,
+                HumanRequest::WithdrawApproval {
+                    action: action.clone(),
+                    reason: need("--reason")?,
+                },
+            )?;
+            println!("approval withdrawn: the action is rejected");
+        }
         _ => return Err(USAGE.into()),
     }
     Ok(())
@@ -831,6 +1143,11 @@ fn verify(args: &[String]) -> Result<(), String> {
             "the log holds {} events, none of them chained yet",
             report["events"]
         ),
+    }
+    match report["signatures"].as_u64() {
+        Some(0) | None => {}
+        Some(1) => println!("1 device signature checked against the keys enrolled in it"),
+        Some(n) => println!("{n} device signatures checked against the keys enrolled in it"),
     }
     Ok(())
 }

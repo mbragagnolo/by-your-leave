@@ -1109,6 +1109,7 @@ fn a_goal_stopped_while_its_role_works_gets_nothing_more_from_it() {
                 reason: "Not needed after all.".into(),
             },
             reply,
+            elevation: Default::default(),
         })
         .unwrap();
         answer.recv().unwrap()

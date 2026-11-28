@@ -156,7 +156,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## Chat track
 
-The stages of `CHAT_REQUIREMENTS.md` section 7. The product owner put stage A before M8 on 2026-11-27. The order of the later stages relative to M8 is not settled. A stage follows the same rules as a milestone: its exit criteria become tests first.
+The stages of `CHAT_REQUIREMENTS.md` section 7. The product owner put stage A before M8 on 2026-11-27, and stage B after it. A stage follows the same rules as a milestone: its exit criteria become tests first.
 
 ### Stage A. Chat in a terminal, through MCP
 
@@ -197,11 +197,40 @@ D-56 to D-59 cover this stage.
 
 **Requirements:** FR-MCP-1 to FR-MCP-6, FR-MCP-8 to FR-MCP-10, FR-AUTH-1, FR-AUTH-9 to FR-AUTH-11
 
+### Stage B. Signed approvals on the desktop
+
+**Built** (D-64 to D-69, B-90). The manual check with Windows Hello was made on 2026-11-28; see `milestones/CHAT_B.md`.
+
+D-64 to D-69 cover this stage.
+
+**Build:**
+- devices: enrolment, recovery and revocation, with their events;
+- the elevation check for a first enrolment and a recovery;
+- the signing protocol: prepare, the statement, the challenge, the signed answer;
+- signatures required on every authority operation once a device is enrolled, and `authority.refused`;
+- `signed` in each decision event, and `verify` checking every signature;
+- class 3 escalating again, with the per-pack delay and its withdrawal;
+- Windows Hello signing in `prospero`, which shows the kernel's view before the prompt;
+- the documented setup, and a manual check.
+
+**Exit criteria**
+- Once a device is enrolled, an authority operation that is unsigned, wrongly signed or signed by an unknown or revoked device is refused, and the refusal is logged. Before any device is enrolled, the human channel works as in stage A.
+- A signature is spent by its first use: reusing it fails, attaching it to another challenge fails, and an expired one fails. One made for one action cannot approve another.
+- A signed policy change holds the old and the new value, and they match `policy.changed`. If the value changed after the statement was made, the signature is refused.
+- Every signed decision's event holds the device and the signature, and `verify` checks each one from the log alone.
+- The statement and the approval view are built from the kernel's data: the tool, its arguments, the class, the pack and the raw events. Text a model wrote changes neither.
+- With a device enrolled, a class 3 action escalates. Its signed approval runs only after the pack's delay. An approval withdrawn during the delay rejects the action, and a pack whose delay is 0 runs it at once.
+- The first device is enrolled only from an elevated caller, with User Account Control prompting. The new key must sign its own enrolment. A recovery revokes every device. The last device cannot be revoked.
+- Enrolment and revocation are logged with the signing device.
+- No private key is in the data folder or the log, and an agent cannot reach either channel.
+- A manual check, recorded: a device is enrolled with Windows Hello from an elevated `prospero`, an approval is signed with the prompt, and a process with no person present cannot get a signature.
+
+**Requirements:** FR-AUTH-2 to FR-AUTH-8, FR-DEV-1, FR-DEV-2, FR-DEV-5 to FR-DEV-7
+
 ### Later stages
 
 | Stage | Content | Requirements |
 |---|---|---|
-| B. Signed approvals on the desktop | Device key, enrolment at the kernel's machine, signed approvals and policy changes that need physical presence, signatures in the log. Class 3 actions may escalate again. | FR-AUTH-2 to FR-AUTH-8, FR-DEV-1, FR-DEV-2, FR-DEV-5 to FR-DEV-7 |
 | C. Private dashboard and phone chat | Private network, encrypted transport, a chatbot on the kernel's side, kernel cards, direct goal entry. | FR-ENC-1 to FR-ENC-5, FR-OWN-1 to FR-OWN-6, FR-BOT-1 to FR-BOT-3, NFR-CHAT-1, NFR-CHAT-2, NFR-CHAT-4 |
 | D. Notifications | Self-hosted, content-free notifications. Rules for unanswered escalations. | FR-NTF-1 to FR-NTF-5 |
 | E. Sensitive packs and a local chatbot | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
@@ -214,10 +243,10 @@ D-56 to D-59 cover this stage.
 |---|---|---|
 | Learner | M8 (built) | It needs a history of failures to learn from |
 | Hash chain enforcement | M8 (built) | Append-only with restricted writes is enough while the builder is the only user |
-| Signed checkpoints of the hash chain | Chat stage B | The chain shows an alteration not followed to the end of the log; a checkpoint needs a key the kernel's account cannot use, which comes with the owner's device |
+| Signed checkpoints of the hash chain | Chat stage B (built) | Each signed decision names the head of the log (B-90); what comes after the last one is covered by the chain alone |
 | Postmortem role (P-15) | The private distribution | It needs an issue tool, which belongs there (D-33, D-63) |
 | Cross-pack limits | M7 | Meaningless with one pack |
 | Orchestrator | M7 | The human can play goal-setter by hand. Its contract should survive two packs first |
 | Graphical console | Chat stage C | A command line is enough to approve and inspect. A private dashboard is settled (D-52), and the rest of its shape is open (Q-18). Any shape is a client of the human channel (D-32) |
-| Signed approvals, and class 3 approvals | Chat stage B | Until an approval needs the owner's physical presence, a class 3 action is rejected (D-58) |
+| Signed approvals, and class 3 approvals | Chat stage B (built) | Until a device is enrolled, a class 3 action is rejected (D-58) |
 | Chat turns in the log | Chat stage C | In stage A, Claude Code calls its model itself, not through the model gateway (D-59) |

@@ -52,17 +52,34 @@ pub const DEFAULT_SAMPLE_RATE: f64 = 0.05;
 /// it. For the whole installation only; unset, nothing expires.
 pub const RETENTION_DAYS: &str = "retention.days";
 
+/// D-68: how long a signed approval of a class 3 action waits before the
+/// action runs, per pack and globally. A pack's manifest may only lengthen
+/// it; the human may shorten it.
+pub const CLASS3_DELAY: &str = "class3.delay_seconds";
+pub const DEFAULT_CLASS3_DELAY_S: u64 = 600;
+
+/// D-66: how long a challenge prepared for signing stays valid. For the
+/// whole installation only.
+pub const SIGNING_CHALLENGE: &str = "signing.challenge_seconds";
+pub const DEFAULT_SIGNING_CHALLENGE_S: u64 = 300;
+
 /// Keys that may be set for the whole installation, not for one pack.
 pub fn global_key(key: &str) -> bool {
     matches!(
         key,
-        DAY_SPEND | DAY_CALLS | DAY_ACTIONS | SAMPLE_RATE | RETENTION_DAYS
+        DAY_SPEND
+            | DAY_CALLS
+            | DAY_ACTIONS
+            | SAMPLE_RATE
+            | RETENTION_DAYS
+            | CLASS3_DELAY
+            | SIGNING_CHALLENGE
     )
 }
 
 /// Keys set for the whole installation only.
 pub fn only_global(key: &str) -> bool {
-    key == RETENTION_DAYS
+    key == RETENTION_DAYS || key == SIGNING_CHALLENGE
 }
 
 /// Whether the action `id` is in the sample at `rate` (FR-POL-8): decided
@@ -108,9 +125,15 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             _ => Err("`threshold` must be a class from 0 to 3: actions of that class and above wait for the human".into()),
         },
         BUDGET_SPEND | BUDGET_CALLS | BUDGET_ACTIONS | DAY_SPEND | DAY_CALLS | DAY_ACTIONS
-        | RETENTION_DAYS => match value.as_u64() {
+        | RETENTION_DAYS | CLASS3_DELAY => match value.as_u64() {
             Some(_) => Ok(()),
             None => Err(format!("`{key}` must be a whole number, 0 or more")),
+        },
+        SIGNING_CHALLENGE => match value.as_u64() {
+            Some(v) if (1..=86_400).contains(&v) => Ok(()),
+            _ => Err(format!(
+                "`{SIGNING_CHALLENGE}` must be a whole number of seconds from 1 to 86400"
+            )),
         },
         SAMPLE_RATE => match value.as_f64() {
             Some(v) if (0.0..=1.0).contains(&v) => Ok(()),
@@ -125,7 +148,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             }
         }
         other => Err(format!(
-            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {SAMPLE_RATE}, {RETENTION_DAYS}, {CUMULATIVE}<tool> and {RATE}<tool>"
+            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {SAMPLE_RATE}, {RETENTION_DAYS}, {CLASS3_DELAY}, {SIGNING_CHALLENGE}, {CUMULATIVE}<tool> and {RATE}<tool>"
         )),
     }
 }
@@ -134,6 +157,15 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
 /// threshold, smaller budgets, any cumulative or rate limit (the kernel has
 /// none). Only the human loosens policy (invariant 9).
 pub fn check_tightens(key: &str, value: &Value) -> Result<(), String> {
+    // A longer wait is stricter.
+    if key == CLASS3_DELAY {
+        return match value.as_u64() {
+            Some(v) if v < DEFAULT_CLASS3_DELAY_S => Err(format!(
+                "a pack may only tighten `{key}`: {v} seconds is shorter than the default,                  {DEFAULT_CLASS3_DELAY_S}; the human may shorten it for the pack"
+            )),
+            _ => Ok(()),
+        };
+    }
     // More samples is stricter.
     if key == SAMPLE_RATE {
         return match value.as_f64() {
@@ -234,6 +266,9 @@ pub struct ActionFacts<'a> {
     /// With this action, how many actions with this tool were approved in the
     /// last minute, and the rate limit, if one is set.
     pub rate: Option<(u64, u64)>,
+    /// An owner device is enrolled, so approvals are signed (D-65): a class
+    /// 3 action may escalate (D-68).
+    pub signed_approvals: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -283,8 +318,9 @@ pub fn decide(facts: &ActionFacts, threshold: u8) -> Decision {
     // D-58: until approvals are signed by an owner device (chat stage B),
     // an approval proves only that something running as the owner's
     // account answered, so no approval may let an irreversible action
-    // through, from any front end.
-    if facts.class >= IRREVERSIBLE {
+    // through, from any front end. Once a device is enrolled, a class 3
+    // action escalates at every threshold, to a signed approval (D-68).
+    if facts.class >= IRREVERSIBLE && !facts.signed_approvals {
         return Decision::Reject(format!(
             "class {} actions are rejected, not escalated, until approvals are signed by an \
              owner device (D-58)",
@@ -335,6 +371,7 @@ mod tests {
             over_budget: None,
             cumulative: None,
             rate: None,
+            signed_approvals: false,
         }
     }
 
@@ -379,6 +416,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// D-68: once approvals are signed, class 3 escalates at every
+    /// threshold; a pack may only lengthen its delay.
+    #[test]
+    fn with_signed_approvals_class_3_escalates_and_a_pack_only_lengthens_its_delay() {
+        let mut f = facts(IRREVERSIBLE);
+        f.signed_approvals = true;
+        for threshold in 0..=3u8 {
+            assert!(matches!(decide(&f, threshold), Decision::Escalate(_)));
+        }
+        assert!(check_tightens(CLASS3_DELAY, &json!(900)).is_ok());
+        assert!(check_tightens(CLASS3_DELAY, &json!(0)).is_err());
+        assert!(check_value(CLASS3_DELAY, &json!(0)).is_ok());
+        assert!(check_value(SIGNING_CHALLENGE, &json!(0)).is_err());
+        assert!(only_global(SIGNING_CHALLENGE) && global_key(CLASS3_DELAY));
+        assert!(!only_global(CLASS3_DELAY));
     }
 
     #[test]

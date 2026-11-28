@@ -115,6 +115,8 @@ pub struct ChainReport {
     pub chained_from: Option<u64>,
     /// The hash of the last event.
     pub head: String,
+    /// How many owner-device signatures were checked (FR-AUTH-5, D-66).
+    pub signatures: u64,
 }
 
 /// Where a log stops holding together (FR-LOG-6).
@@ -296,10 +298,25 @@ impl SqliteStore {
         let mut before: Option<String> = None;
         let mut chained_from = None;
         let mut events = 0;
+        let mut audit = crate::signing::Audit::default();
         for row in rows {
             let row = row.map_err(unreadable)?;
             let seq = row.seq as u64;
             let computed = row.content_hash();
+            // Each signature against the devices the log has enrolled by
+            // then, and the log as it was when it was prepared (FR-AUTH-5,
+            // B-90).
+            if row.payload.contains("\"signed\"") || row.event_type.starts_with("device.") {
+                let payload: serde_json::Value =
+                    serde_json::from_str(&row.payload).map_err(|e| ChainError {
+                        seq,
+                        reason: format!("its payload is not JSON: {e}"),
+                    })?;
+                audit
+                    .event(&row.event_type, &payload)
+                    .map_err(|reason| ChainError { seq, reason })?;
+            }
+            audit.seen(seq, &computed);
             match (&row.hash, &row.prev_hash) {
                 (Some(h), Some(p)) => {
                     if *h != computed {
@@ -339,7 +356,17 @@ impl SqliteStore {
             events,
             chained_from,
             head: before.unwrap_or_else(|| GENESIS.to_owned()),
+            signatures: audit.signatures,
         })
+    }
+
+    /// The last event's sequence number and hash: the head of the log, or
+    /// 0 and `GENESIS` while it is empty.
+    pub fn head(&self) -> Result<(u64, String), LogError> {
+        let seq: Option<i64> = self
+            .conn
+            .query_row("SELECT MAX(seq) FROM events", [], |r| r.get(0))?;
+        Ok((seq.unwrap_or(0) as u64, self.head.clone()))
     }
 
     /// The hash of every blob in the store.

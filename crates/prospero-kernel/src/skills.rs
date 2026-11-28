@@ -171,9 +171,14 @@ fn unquote(v: &str) -> String {
     }
 }
 
-/// The first 16 hex digits of a hash over every file in `dir`: each file's
-/// path relative to `dir` (with `/`), then its bytes, in path order.
+/// The first 16 hex digits of `folder_digest`.
 pub fn folder_hash(dir: &Path) -> std::io::Result<String> {
+    Ok(folder_digest(dir)?[..16].to_owned())
+}
+
+/// A SHA-256 hash, in hex, over every file in `dir`: each file's path
+/// relative to `dir` (with `/`), then its bytes, in path order.
+pub fn folder_digest(dir: &Path) -> std::io::Result<String> {
     let mut files = Vec::new();
     collect(dir, dir, &mut files)?;
     files.sort();
@@ -185,11 +190,7 @@ pub fn folder_hash(dir: &Path) -> std::io::Result<String> {
         h.update((bytes.len() as u64).to_le_bytes());
         h.update(&bytes);
     }
-    Ok(h.finalize()
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> std::io::Result<()> {

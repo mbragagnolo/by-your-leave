@@ -18,17 +18,36 @@ mod pipe;
 #[cfg(windows)]
 pub use pipe::{
     Server, account_sid, clients_sddl, connect, connect_pipe, create_instance,
-    create_instance_with, current_user_sid, dacl_sddl, data_dir_rule, secure_dir,
+    create_instance_with, current_elevation, current_user_sid, dacl_sddl, data_dir_rule,
+    secure_dir,
 };
 
 #[cfg(not(windows))]
 mod unsupported;
 #[cfg(not(windows))]
-pub use unsupported::{Server, account_sid, connect, connect_pipe, secure_dir};
+pub use unsupported::{Server, account_sid, connect, connect_pipe, current_elevation, secure_dir};
 
-/// Handles one request. Calls `send` once, or for a subscription once per
-/// event until `send` returns false (the client has gone).
-pub type Handler = dyn Fn(HumanRequest, &mut dyn FnMut(&HumanResponse) -> bool) + Send + Sync;
+/// Handles one request, given how its caller is elevated. Calls `send`
+/// once, or for a subscription once per event until `send` returns false
+/// (the client has gone).
+pub type Handler =
+    dyn Fn(Elevation, HumanRequest, &mut dyn FnMut(&HumanResponse) -> bool) + Send + Sync;
+
+/// How the process at the other end of the human channel is elevated
+/// (D-67). Only an elevation Windows asked the person for shows that the
+/// owner is at the kernel's machine: a process running as the owner cannot
+/// answer that prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Elevation {
+    /// Not elevated.
+    #[default]
+    No,
+    /// Elevated, and Windows asks on the secure desktop before elevating.
+    Prompted,
+    /// Elevated, but Windows elevates without asking (User Account Control
+    /// off, or set never to notify).
+    Silent,
+}
 
 /// Handles one request on the client channel (D-56), given the SID of the
 /// account that sent it.
