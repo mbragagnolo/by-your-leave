@@ -87,6 +87,7 @@ Found on the way:
 - **A background process can put a Windows Hello prompt in front of the owner.** In a first try of step 4, the task's prompt appeared on the owner's screen, and the owner answered it. The approval was then signed and ran. The prompt says only that Windows wants to confirm it is the owner; what is being signed is shown by `prospero`, and a background process shows it nowhere. So a signature proves the owner was present, not that the owner saw what was signed. `ARCHITECTURE.md` section 13 now says so, and `CHAT_SETUP.md` tells the owner to answer a prompt only for a command they started themselves.
 - **`prospero device enrol` made the key before the kernel could refuse.** Not elevated, it made the Windows Hello key, was refused, and deleted it. It now checks its own elevation first, and says why before any prompt. The kernel still checks.
 - **This machine's User Account Control never asked.** The check needed it set back to Windows' default.
+- **The scheduler's time limit stopped the task, not the `prospero` it had started.** That process went on waiting at the prompt, out of reach of an unelevated shell. Answering it later would have approved nothing: its challenge had expired after five minutes, and the kernel had stopped.
 
 ## Changed behaviour
 

@@ -722,6 +722,11 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                         v.budget_model_calls,
                         v.budget_actions
                     );
+                    println!(
+                        "  class 3 approvals wait {} s before the action runs \
+                         (class3.delay_seconds), once a device signs them",
+                        v.class3_delay_seconds
+                    );
                 }
             }
             [set, key, value] if set == "set" => {

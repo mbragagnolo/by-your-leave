@@ -4,7 +4,7 @@ Eight milestones. Each one ends in something that runs and can be checked. Do th
 
 The order follows one rule: build the kernel as a thin slice driven by a real pack, prove it with a second pack in a different domain, and only then build the orchestrator on top.
 
-Beside the milestones runs the chat track: stages A to G of `CHAT_REQUIREMENTS.md`, from the end of this file.
+Beside the milestones runs the chat track: stages A to G of `CHAT_REQUIREMENTS.md`, from the end of this file. After stage B comes the hardening track, after the chat track.
 
 ## From the first day
 
@@ -121,7 +121,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 **Requirements:** FR-DSP-4, FR-POL-6, FR-TOOL-1, FR-PACK-2, FR-PACK-3, NFR-EXT-1
 
-**After this milestone:** the repository can be published (D-33), once Q-19 (license) is answered and the name is checked (D-23).
+**After this milestone:** the repository can be published (D-33), once the name is checked (D-23). The license is settled: MIT OR Apache-2.0 (D-70).
 
 ## M7. Upward interface and orchestrator
 
@@ -236,6 +236,82 @@ D-64 to D-69 cover this stage.
 | E. Sensitive packs and a local chatbot | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
 | F. Approvals on the phone | A signing key on the phone, enrolled from the desktop, with revocation. | FR-DEV-3, FR-DEV-4, FR-OWN-6 in full |
 | G. Rented server, if wanted | The kernel moved, with sensitive packs and local models left at home. | NFR-CHAT-3 |
+
+## Hardening track
+
+Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in order; a step's exit criteria become tests first, as a milestone's do. A step whose decision is still Proposed waits for the product owner's confirmation before it starts.
+
+### Step 1. Release the license and the spike
+
+**Build:** nothing new. Commit the license work (D-70, closes Q-19), the P-25 spike report and its proposal, and the patch already on the branch: the `class3.delay_seconds` line in `prospero policy` and the stage B note.
+
+**Exit criteria**
+- `LICENSE-MIT`, `LICENSE-APACHE`, the README, `deny.toml` and the workspace's `license = "MIT OR Apache-2.0"` are on `main`, through a pull request labelled `windows-ci` with every check green.
+- `cargo deny check licenses` passes on the merged tree.
+- An annotated tag, `v0.12.1`, says it is the last release under the Prospero name.
+- `shoggoth` is told of the release.
+
+### Step 2. Start-up rule for the tool sandbox (P-26, amends D-44)
+
+**Build:** the tool sandbox's states (ready, unavailable, unsafe), the hold on a sandboxed action, and the check run only for loaded packs.
+
+**Exit criteria**
+- With no loaded pack granting a sandboxed tool, the kernel starts without calling the container engine, even when a sandboxed adapter is registered.
+- With a loaded pack granting one and no engine reachable, the kernel starts. `prospero status` shows the tool sandbox unavailable and why, and the log records it.
+- A check at start that finds an open route still refuses the start (NFR-SEC-4).
+- A sandboxed action while the sandbox is unavailable is held for the human with two answers, retry or stop. The hold is answered like any other: on the human channel, signed once a device is enrolled.
+- Retry reruns the full check, the self-test included, not a ping. If it passes, the action runs. If the engine is still missing, the action is held again.
+- Stop rejects the action with the reason, and the role is told.
+- A later check that finds an open route marks the sandbox unsafe. Every sandboxed action is then rejected and logged, with no hold, and a retry does not clear it. Only a restart whose check passes does.
+- Actions that need no sandbox run throughout, whatever the tool sandbox's state.
+- `k1_sandboxed_tools` passes with `--include-ignored`, and every invariant test stays.
+
+### Step 3. Rename to Holdpoint (P-27, supersedes D-23)
+
+**Build:** set by the product owner's brief, to come.
+
+**Exit criteria** (the brief may add to them)
+- The new name is checked for conflicts with existing crates, repositories and trademarks before anything is published under it, as D-23 asks.
+- No `prospero` is left in the crates, binaries, pipe names, data paths, Docker volume names, Windows Hello key names or documents, but in the history: the decision log, the milestone records and the release tags.
+- An installation made under the old name either moves to the new one by a documented step, or is said not to.
+- `shoggoth` is told before the first release under the new name.
+
+### Step 4. Second P-25 spike
+
+**Build:** a smaller set-up and clean-up script for the kernel's account and service, and the four checks the first spike left open. No kernel change is kept; the results go into `docs/spikes/P-25-kernel-service.md`.
+
+**Exit criteria**, each with a recorded result:
+- `git -c safe.directory=<project>`, on a repository owned by the other account, works from each account with the account's own git settings removed. The workspace tool, the version tool and the tool sandbox's sync work through it with the adapters' cleared environment.
+- A file the kernel's account wrote can be saved from the owner's editor, and both accounts can still read and write it afterwards.
+- After the owner's git repacks the repository (`git gc`), the kernel's git still reads it and the next sync fast-forwards it.
+- A project in the owner's profile, with an explicit inherited rule for both accounts on its folder, syncs. The rest of the profile stays closed to the kernel's account.
+- The spike's account, service, folders and Docker volumes are gone afterwards.
+
+### Step 5. Hardened mode (P-25, amends D-69)
+
+**Build:** running the kernel as a Windows service under an account of its own, as an option of the installation. The owner's account becomes a client of the human channel. Both tool-sandbox mounts move out of the data folder. The default installation stays as D-69 has it.
+
+**Exit criteria**
+- An installation without the option behaves as before, and its tests pass unchanged.
+- In hardened mode, the owner's account cannot open the data folder or the log: the channel's name is found without opening the folder, and no mount is under it.
+- The probe's mount is read-only to the container's side; the bundle comes back through a writable folder outside the data folder, or with no mount at all.
+- Every git command the kernel runs on a project passes `-c safe.directory=<project>`, for projects under the configured `projects` folder only.
+- The agent sandbox's self-test passes inside the service, every route closed. The screen-capture route is reported closed, not as a known limit.
+- From the owner's account, `prospero` works as a client of the human channel: status, approvals signed with Windows Hello, and a device's enrolment.
+- The model adapters' credentials are kept in the kernel account's store.
+- With no one signed in and no container engine, the kernel keeps running under step 2's rule.
+- The set-up is documented, and a manual check is recorded.
+
+### Step 6. Backlog, proposals only
+
+Recorded, not scheduled. Each needs the product owner's confirmation before it is planned.
+
+- (a) Adapters are fully trusted code, and each declares its network destinations in `tool.json` (P-28).
+- (b) A client library crate that renders the canonical approval view, with signed statements a person can read (P-29).
+- (c) A pack author's guide (P-30).
+- (d) Chat stage C, as in the chat track above. It still waits on Q-18, Q-20, P-17 and P-18.
+
+**Exit criteria:** each is a row of `DECISIONS.md`.
 
 ## Deliberately deferred
 
