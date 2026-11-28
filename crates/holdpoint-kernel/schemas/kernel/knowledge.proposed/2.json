@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/knowledge.proposed/2",
+  "title": "knowledge.proposed",
+  "description": "The learner proposes a new text for one file of a skill (FR-LRN-1). `base_version` is the skill's version the proposal starts from, `content` the new text, in the payload store. `evidence` holds the failures it learns from; `from_observation` is true if any of them rests on content from the environment (FR-SKL-4). It takes effect only once the human accepts it (D-15).",
+  "type": "object",
+  "properties": {
+    "skill": {
+      "type": "string",
+      "minLength": 1
+    },
+    "file": {
+      "type": "string",
+      "minLength": 1
+    },
+    "base_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "content": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "from_observation": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "base_version",
+    "content",
+    "evidence",
+    "file",
+    "from_observation",
+    "rationale",
+    "skill"
+  ],
+  "additionalProperties": false
+}

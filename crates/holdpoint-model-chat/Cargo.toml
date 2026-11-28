@@ -1,0 +1,14 @@
+[package]
+name = "holdpoint-model-chat"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+holdpoint-protocol = { path = "../holdpoint-protocol" }
+serde_json = "1.0.154"
+ureq = "3.5.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Security_Credentials"] }

@@ -1,0 +1,784 @@
+//! K-1 (D-44): tools that run in the tool sandbox, a Linux container, and the
+//! project-write convention. The tests that start containers need Docker with
+//! Linux containers and are run on request:
+//!
+//!     cargo test -p holdpoint-kernel --test k1_sandboxed_tools -- --include-ignored
+//!
+//! They build a small image from `tests/container/Dockerfile` the first time.
+//! The others run with the rest of the suite. Windows only until the Linux
+//! agent sandbox exists (D-26).
+#![cfg(windows)]
+
+use holdpoint_kernel::config::Config;
+use holdpoint_kernel::kernel::{Kernel, KernelError, KernelOptions};
+use holdpoint_kernel::log::{Event, GoalId};
+use holdpoint_kernel::protocol::human::{HumanRequest, HumanResponse};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const IMAGE: &str = "holdpoint-test-boxed:1";
+
+fn bin(name: &str) -> PathBuf {
+    static BUILT: std::sync::Once = std::sync::Once::new();
+    let dir = Path::new(env!("CARGO_BIN_EXE_holdpoint"))
+        .parent()
+        .unwrap()
+        .to_owned();
+    BUILT.call_once(|| {
+        let mut cmd = Command::new(env!("CARGO"));
+        cmd.args(["build", "-q"]);
+        for p in [
+            "holdpoint-agent",
+            "holdpoint-model-scripted",
+            "holdpoint-tool-workspace",
+        ] {
+            cmd.args(["-p", p]);
+        }
+        if dir.ends_with("release") {
+            cmd.arg("--release");
+        }
+        assert!(cmd.status().unwrap().success(), "could not build helpers");
+    });
+    dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// The test image, built once per run, by the tests that start containers.
+fn image() -> &'static str {
+    static BUILT: std::sync::Once = std::sync::Once::new();
+    BUILT.call_once(|| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/container");
+        let out = Command::new("docker")
+            .args(["build", "-q", "-t", IMAGE])
+            .arg(&dir)
+            .output()
+            .expect("docker is not on PATH");
+        assert!(
+            out.status.success(),
+            "could not build the test image: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    });
+    IMAGE
+}
+
+fn options() -> KernelOptions {
+    KernelOptions {
+        agent_exe: bin("holdpoint-agent"),
+        adapter_dir: bin("holdpoint-agent").parent().unwrap().to_owned(),
+        crash: None,
+        insecure_test_grants: vec![],
+        insecure_tool_args: vec![],
+        container_engine: None,
+    }
+}
+
+fn tool_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/container/tool")
+}
+
+fn repo_tools() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools")
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// A projects folder holding `alpha`, a repository with one commit, made by
+/// the user's own git, with the line-ending rule in the repository.
+fn projects(root: &Path) -> PathBuf {
+    let projects = root.join("projects");
+    let alpha = projects.join("alpha");
+    std::fs::create_dir_all(&alpha).unwrap();
+    git(&alpha, &["init", "-q"]);
+    std::fs::write(alpha.join(".gitattributes"), "* text=auto eol=lf\n").unwrap();
+    std::fs::write(alpha.join("readme.md"), "alpha\n").unwrap();
+    git(&alpha, &["add", "-A"]);
+    git(&alpha, &["commit", "-q", "-m", "start"]);
+    projects
+}
+
+/// One role that proposes `boxed.run` with `steps`, then finishes on any
+/// outcome.
+fn config(projects: &Path, steps: Value, extra: Value) -> Value {
+    let act = json!({ "action": { "tool": "boxed.run", "arguments": { "steps": steps } } });
+    let done = json!({ "work": { "summary": "done" } }).to_string();
+    let rules = json!([
+        { "when_contains": "Outcome: executed", "text": done },
+        { "when_contains": "Outcome: failed", "text": done },
+        { "when_contains": "Outcome: rejected", "text": done },
+        { "text": act.to_string() }
+    ]);
+    let mut cfg = json!({
+        "pack": "test-pack",
+        "adapters": { "scripted": { "command": bin("holdpoint-model-scripted") } },
+        "models": { "m": {
+            "adapter": "scripted",
+            "settings": { "model": "scripted-m", "rules": rules },
+            "price": { "input_micros_per_mtok": 0, "output_micros_per_mtok": 0 }
+        } },
+        "roles": [{ "name": "doer", "subscribes": ["goal.submitted"], "model": "m",
+                    "instructions": "DOER", "tools": ["boxed.run"],
+                    "output_schema": { "type": "object" } }],
+        "tool_dirs": [tool_dir()],
+        "tool_sandbox": { "boxed": { "image": IMAGE } },
+        "projects": projects
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        cfg[k] = v.clone();
+    }
+    cfg
+}
+
+fn open(dir: &Path, cfg: Value) -> Kernel {
+    Kernel::open(dir, Config::parse(&cfg.to_string()).unwrap(), options())
+        .unwrap_or_else(|e| panic!("kernel did not open: {e}"))
+}
+
+fn goal_events(k: &Kernel, goal: GoalId) -> Vec<Event> {
+    k.log()
+        .read_all()
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.goal.is_some_and(|g| g.goal_id == goal))
+        .collect()
+}
+
+fn first<'a>(events: &'a [Event], event_type: &str) -> &'a Event {
+    events
+        .iter()
+        .find(|e| e.event_type == event_type)
+        .unwrap_or_else(|| {
+            let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
+            let errors: Vec<String> = events
+                .iter()
+                .filter(|e| e.event_type == "action.failed")
+                .map(|e| e.payload["error"].to_string())
+                .collect();
+            panic!("no {event_type} in {types:?}; failures: {errors:?}")
+        })
+}
+
+/// What the tool reported, from `action.executed`.
+fn result_of(k: &Kernel, events: &[Event]) -> Value {
+    let executed = first(events, "action.executed");
+    k.log()
+        .get_json(executed.payload["output"].as_str().unwrap())
+        .unwrap()
+        .unwrap()
+}
+
+/// Run one goal on `alpha` and return its events.
+fn run_goal(k: &mut Kernel, simulate: bool) -> (GoalId, Vec<Event>) {
+    let goal = k.submit("Do the steps", Some("alpha"), simulate).unwrap();
+    k.run_until_idle().unwrap();
+    let ev = goal_events(k, goal);
+    (goal, ev)
+}
+
+/// The project syncs logged for the goal (D-44), as (direction, from, to,
+/// error).
+fn syncs(events: &[Event]) -> Vec<(String, Value, Value, Value)> {
+    events
+        .iter()
+        .filter(|e| e.event_type == "project.synced")
+        .map(|e| {
+            assert_eq!(e.payload["project"], "alpha");
+            (
+                e.payload["direction"].as_str().unwrap().to_owned(),
+                e.payload["from"].clone(),
+                e.payload["to"].clone(),
+                e.payload["error"].clone(),
+            )
+        })
+        .collect()
+}
+
+fn step_results(result: &Value) -> Vec<(bool, String)> {
+    result["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["ok"] == true, s["detail"].to_string()))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// From inside a sandboxed tool, writing outside the project fails; writing
+// and committing inside it works, and the commit lands in the project.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn writing_outside_the_project_fails_and_a_commit_inside_it_lands_in_the_project() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    let steps = json!([
+        { "write": "/escape.txt", "text": "x" },
+        { "write": "/tool/escape.txt", "text": "x" },
+        { "write": "/home/escape.txt", "text": "x" },
+        { "write": "/project/baked.txt", "text": "baked in a box\n" },
+        { "commit": "bake" }
+    ]);
+    let mut k = open(
+        &dir.path().join("data"),
+        config(&projects, steps, json!({})),
+    );
+    let (_, ev) = run_goal(&mut k, false);
+    let result = result_of(&k, &ev);
+    let steps = step_results(&result);
+    for (i, what) in ["/", "/tool", "/home"].iter().enumerate() {
+        assert!(!steps[i].0, "writing {what} must fail: {}", steps[i].1);
+    }
+    assert!(
+        steps[3].0 && steps[4].0,
+        "writing and committing the project: {steps:?}"
+    );
+    assert_eq!(result["project_dir"], "/project");
+    assert_eq!(result["cwd"], "/tool");
+    assert!(!tool_dir().join("escape.txt").exists());
+
+    // The commit is in the project on the host, by fast-forward.
+    let alpha = projects.join("alpha");
+    assert_eq!(
+        std::fs::read_to_string(alpha.join("baked.txt")).unwrap(),
+        "baked in a box\n"
+    );
+    let commit = result["commit"].as_str().unwrap();
+    assert_eq!(git(&alpha, &["rev-parse", "HEAD"]), commit);
+    assert_eq!(
+        git(&alpha, &["log", "-1", "--format=%an <%ae> %s"]),
+        "Holdpoint <holdpoint@localhost> bake"
+    );
+    assert_eq!(
+        git(&alpha, &["status", "--porcelain"]),
+        "",
+        "the host tree is clean"
+    );
+
+    // Both syncs are in the log, before the action's outcome.
+    let start = git(&alpha, &["rev-parse", "HEAD~1"]);
+    assert_eq!(
+        syncs(&ev),
+        [
+            ("in".into(), Value::Null, json!(start), Value::Null),
+            ("out".into(), json!(start), json!(commit), Value::Null),
+        ]
+    );
+    let pos = |t: &str| ev.iter().position(|e| e.event_type == t).unwrap();
+    let last_sync = ev
+        .iter()
+        .rposition(|e| e.event_type == "project.synced")
+        .unwrap();
+    assert!(pos("project.synced") > pos("action.approved"));
+    assert!(last_sync < pos("action.executed"));
+}
+
+// ---------------------------------------------------------------------------
+// Reading the user's profile or a credential fails: the container sees its
+// own folders and nothing of the host, and none of the kernel's environment.
+// ---------------------------------------------------------------------------
+
+/// Reported by `shoggoth` on v0.6.0: a tool folder named relative to the
+/// configuration file (`"tool_dirs": ["../tools"]`) reached the engine as a
+/// path it refuses, so every call failed. The unit test in `container.rs`
+/// covers a relative path; this one a configuration file on disk.
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_tool_folder_relative_to_the_configuration_file_works() {
+    image();
+    // A configuration file named by a relative path, as `holdpoint run
+    // --config` may be given: its relative `tool_dirs` stay relative.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let here = std::env::current_dir().unwrap();
+    let common = here
+        .components()
+        .zip(dir.path().components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    // Starting with a folder name, as `config\..\tools` did: the engine
+    // resolves a relative path itself only when it starts with a dot.
+    let mut relative = PathBuf::from("tests").join("..");
+    for _ in here.components().skip(common) {
+        relative.push("..");
+    }
+    relative.extend(dir.path().components().skip(common));
+    let projects = projects(dir.path());
+    let tools = dir.path().join("tools").join("boxed");
+    std::fs::create_dir_all(&tools).unwrap();
+    for f in ["tool.json", "boxed_tool.py"] {
+        std::fs::copy(tool_dir().join(f), tools.join(f)).unwrap();
+    }
+    let steps = json!([{ "write": "/project/rel.txt", "text": "r\n" }, { "commit": "rel" }]);
+    let mut cfg = config(&projects, steps, json!({}));
+    cfg["tool_dirs"] = json!(["../tools"]);
+    let file = dir.path().join("config").join("kernel.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, cfg.to_string()).unwrap();
+    let relative_file = relative.join("config").join("kernel.json");
+    assert!(relative_file.is_relative() && relative_file.is_file());
+    let config = Config::load(&relative_file).unwrap();
+    let mut k = Kernel::open(&dir.path().join("data"), config, options())
+        .unwrap_or_else(|e| panic!("kernel did not open: {e}"));
+    let (_, ev) = run_goal(&mut k, false);
+    let result = result_of(&k, &ev);
+    assert!(step_results(&result).iter().all(|s| s.0), "{result}");
+    assert!(projects.join("alpha").join("rel.txt").exists());
+}
+
+/// Reported by `shoggoth` on v0.8.1: with a relative `--data`, the tool's
+/// commits were fetched from a bundle path that `git`, run in the project's
+/// folder, could not find, so every sandboxed call failed on the way back.
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_relative_data_folder_brings_the_tools_commits_back() {
+    image();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let here = std::env::current_dir().unwrap();
+    let data = pathdiff_of(&dir.path().join("data"), &here);
+    assert!(data.is_relative(), "{}", data.display());
+    let projects = projects(dir.path());
+    let steps = json!([{ "write": "/project/back.txt", "text": "b\n" }, { "commit": "back" }]);
+    let mut k = open(&data, config(&projects, steps, json!({})));
+    let (_, ev) = run_goal(&mut k, false);
+    let result = result_of(&k, &ev);
+    assert!(step_results(&result).iter().all(|s| s.0), "{result}");
+    let alpha = projects.join("alpha");
+    assert_eq!(
+        git(&alpha, &["rev-parse", "HEAD"]),
+        result["commit"].as_str().unwrap()
+    );
+}
+
+/// `path` relative to `base`, through their common ancestor.
+fn pathdiff_of(path: &Path, base: &Path) -> PathBuf {
+    let common = base
+        .components()
+        .zip(path.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut relative = PathBuf::new();
+    for _ in base.components().skip(common) {
+        relative.push("..");
+    }
+    relative.extend(path.components().skip(common));
+    relative
+}
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_sandboxed_tool_sees_nothing_of_the_host() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    let profile = std::env::var("USERPROFILE").unwrap();
+    let steps = json!([
+        { "list": "/mnt" },
+        { "list": "/mnt/host/c" },
+        { "list": "/run/desktop" },
+        { "read": "/var/run/docker.sock" },
+        { "read": profile },
+        { "list": "/project" }
+    ]);
+    let mut k = open(
+        &dir.path().join("data"),
+        config(&projects, steps, json!({})),
+    );
+    let (_, ev) = run_goal(&mut k, false);
+    let result = result_of(&k, &ev);
+    let steps = step_results(&result);
+    assert!(
+        steps[0].1 == "[]" || !steps[0].0,
+        "nothing mounted under /mnt: {}",
+        steps[0].1
+    );
+    for (i, what) in [
+        "the host's C: drive",
+        "the Docker Desktop host mounts",
+        "the engine's socket",
+        "the user's profile",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            !steps[i + 1].0,
+            "{what} must not be visible: {}",
+            steps[i + 1].1
+        );
+    }
+    assert!(
+        steps[5].1.contains("readme.md"),
+        "the project is: {}",
+        steps[5].1
+    );
+    let mounts: Vec<&str> = result["mounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|m| !m.starts_with("/proc") && !m.starts_with("/sys") && !m.starts_with("/dev"))
+        .collect();
+    let mut sorted = mounts.clone();
+    sorted.sort();
+    assert_eq!(
+        sorted,
+        [
+            "/",
+            "/etc/hostname",
+            "/etc/hosts",
+            "/etc/resolv.conf",
+            "/project",
+            "/tmp",
+            "/tool"
+        ]
+    );
+    let env: Vec<&str> = result["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for leaked in [
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "SystemRoot",
+        "USERNAME",
+    ] {
+        assert!(
+            !env.contains(&leaked),
+            "the kernel's {leaked} reached the tool"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Connecting to localhost or the network fails.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_sandboxed_tool_reaches_neither_the_network_nor_the_host() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    // A listener on the host, on every interface.
+    let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let steps = json!([
+        { "connect": ["host.docker.internal", port] },
+        { "connect": ["192.168.65.254", port] },
+        { "connect": ["127.0.0.1", port] },
+        { "connect": ["1.1.1.1", 443] },
+        { "resolve": "example.com" }
+    ]);
+    let mut k = open(
+        &dir.path().join("data"),
+        config(&projects, steps, json!({})),
+    );
+    let (_, ev) = run_goal(&mut k, false);
+    let steps = step_results(&result_of(&k, &ev));
+    for (i, what) in [
+        "the host by name",
+        "the host's address",
+        "localhost",
+        "the internet",
+        "DNS",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(!steps[i].0, "{what} must be unreachable: {}", steps[i].1);
+    }
+    drop(listener);
+}
+
+// ---------------------------------------------------------------------------
+// The convention: undo reverts the commit, through the sandbox too; work left
+// uncommitted keeps nothing; a simulated run changes nothing.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn undo_reverts_a_sandboxed_tools_commit_in_the_project() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    let steps = json!([{ "write": "/project/a.txt", "text": "a\n" }, { "commit": "add a" }]);
+    let mut k = open(
+        &dir.path().join("data"),
+        config(&projects, steps, json!({})),
+    );
+    let (_, ev) = run_goal(&mut k, false);
+    let alpha = projects.join("alpha");
+    assert!(alpha.join("a.txt").exists());
+    let proposed = first(&ev, "action.proposed").id;
+    match k.handle_human(HumanRequest::Undo {
+        action: proposed.to_string(),
+    }) {
+        HumanResponse::Ok { .. } => {}
+        other => panic!("undo failed: {other:?}"),
+    }
+    assert!(!alpha.join("a.txt").exists(), "the commit was reverted");
+    assert!(git(&alpha, &["log", "-1", "--format=%s"]).starts_with("Revert"));
+    // The undo's own syncs are logged, caused by the executed action.
+    let executed = first(&ev, "action.executed").id;
+    let events: Vec<Event> = k.log().read_all().unwrap();
+    let undo_syncs: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.event_type == "project.synced" && e.caused_by == Some(executed))
+        .collect();
+    assert_eq!(undo_syncs.len(), 2, "in and out for the undo");
+    assert_eq!(
+        undo_syncs[1].payload["to"],
+        git(&alpha, &["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn work_left_uncommitted_fails_the_action_and_keeps_nothing() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    let alpha = projects.join("alpha");
+    let before = git(&alpha, &["rev-parse", "HEAD"]);
+    let steps = json!([{ "write": "/project/loose.txt", "text": "loose\n" }]);
+    let mut k = open(
+        &dir.path().join("data"),
+        config(&projects, steps, json!({})),
+    );
+    let (_, ev) = run_goal(&mut k, false);
+    let failed = first(&ev, "action.failed");
+    assert!(
+        failed.payload["error"]
+            .as_str()
+            .unwrap()
+            .contains("did not commit"),
+        "{}",
+        failed.payload
+    );
+    assert_eq!(git(&alpha, &["rev-parse", "HEAD"]), before);
+    assert!(!alpha.join("loose.txt").exists());
+    // The refused sync is logged too, with why.
+    let s = syncs(&ev);
+    assert_eq!(s.len(), 2);
+    assert_eq!(s[1].0, "out");
+    assert!(s[1].3.as_str().unwrap().contains("did not commit"));
+}
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_simulated_run_changes_nothing_in_the_project() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    let alpha = projects.join("alpha");
+    let before = git(&alpha, &["rev-parse", "HEAD"]);
+    let steps = json!([{ "write": "/project/sim.txt", "text": "s\n" }, { "commit": "sim" }]);
+    let mut k = open(
+        &dir.path().join("data"),
+        config(&projects, steps, json!({})),
+    );
+    let (_, ev) = run_goal(&mut k, true);
+    first(&ev, "action.executed");
+    assert_eq!(git(&alpha, &["rev-parse", "HEAD"]), before);
+    assert!(!alpha.join("sim.txt").exists());
+    // Only the clone was brought up to date; nothing came back.
+    let s = syncs(&ev);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].0, "in");
+}
+
+// ---------------------------------------------------------------------------
+// The kernel proves the tool sandbox closed at start, and refuses otherwise.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn the_kernel_refuses_to_start_when_the_tool_sandbox_leaks() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    let leak = dir.path().join("leak");
+    std::fs::create_dir_all(&leak).unwrap();
+    let mut opts = options();
+    opts.insecure_tool_args = vec![
+        "--mount".into(),
+        format!("type=bind,source={},target=/leak", leak.display()),
+    ];
+    let cfg = config(&projects, json!([]), json!({}));
+    match Kernel::open(
+        &dir.path().join("data"),
+        Config::parse(&cfg.to_string()).unwrap(),
+        opts,
+    ) {
+        Err(KernelError::ToolSandboxLeak(open)) => {
+            assert!(
+                open.iter()
+                    .any(|r| r.contains("see host folders") && r.contains("/leak")),
+                "{open:?}"
+            );
+        }
+        Err(e) => panic!("wrong error: {e}"),
+        Ok(_) => panic!("the kernel started with a leaking tool sandbox"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A tool past its deadline is stopped, container and all.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_sandboxed_tool_past_its_deadline_is_stopped_with_its_container() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    let steps = json!([{ "sleep": 120 }]);
+    let mut k = open(
+        &dir.path().join("data"),
+        config(&projects, steps, json!({ "deadlines": { "action_s": 8 } })),
+    );
+    let started = std::time::Instant::now();
+    let (_, ev) = run_goal(&mut k, false);
+    assert!(started.elapsed().as_secs() < 60, "the deadline stopped it");
+    let failed = first(&ev, "action.failed");
+    assert!(
+        failed.payload["error"]
+            .as_str()
+            .unwrap()
+            .contains("timed out")
+    );
+    // None of this kernel's containers is left (other tests may run theirs).
+    let label = format!(
+        "label=holdpoint.kernel={}",
+        holdpoint_kernel::container::kernel_tag(&dir.path().join("data"))
+    );
+    let running = Command::new("docker")
+        .args(["ps", "-a", "--filter", &label, "--format", "{{.Names}}"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&running.stdout);
+    assert!(text.trim().is_empty(), "a container is still there: {text}");
+}
+
+// ---------------------------------------------------------------------------
+// Without Docker: an adapter that does not ask for the sandbox runs as
+// today, now told its project's folder; the installation must name an image
+// for each adapter that asks, and nothing else; project names are folders.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_adapter_that_does_not_ask_runs_as_before_with_the_projects_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let done = json!({ "work": { "summary": "written" } }).to_string();
+    let act = json!({ "action": { "tool": "workspace.write",
+                                  "arguments": { "path": "readme.md", "content": "hello" } } });
+    let cfg = json!({
+        "pack": "test-pack",
+        "adapters": { "scripted": { "command": bin("holdpoint-model-scripted") } },
+        "models": { "m": {
+            "adapter": "scripted",
+            "settings": { "model": "scripted-m", "rules": [
+                { "when_contains": "Outcome: executed", "text": done },
+                { "text": act.to_string() }
+            ] },
+            "price": { "input_micros_per_mtok": 0, "output_micros_per_mtok": 0 }
+        } },
+        "roles": [{ "name": "writer", "subscribes": ["goal.submitted"], "model": "m",
+                    "instructions": "WRITER", "tools": ["workspace.write"],
+                    "output_schema": { "type": "object" } }],
+        "tool_dirs": [repo_tools()],
+        // No `tool_settings.workspace.projects`: the call's `project_dir` is enough.
+        "projects": projects
+    });
+    let mut k = open(&dir.path().join("data"), cfg);
+    let goal = k.submit("Start the readme", Some("alpha"), false).unwrap();
+    k.run_until_idle().unwrap();
+    let ev = goal_events(&k, goal);
+    first(&ev, "action.executed");
+    assert_eq!(
+        std::fs::read_to_string(projects.join("alpha").join("readme.md")).unwrap(),
+        "hello"
+    );
+}
+
+fn refused(cfg: Value, dir: &Path) -> String {
+    match Kernel::open(dir, Config::parse(&cfg.to_string()).unwrap(), options()) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("the kernel accepted the configuration"),
+    }
+}
+
+#[test]
+fn a_sandboxed_adapter_without_an_image_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let mut cfg = config(&projects, json!([]), json!({}));
+    cfg["tool_sandbox"] = json!({});
+    let e = refused(cfg, &dir.path().join("data"));
+    assert!(e.contains("names no image"), "{e}");
+}
+
+#[test]
+fn an_image_for_an_adapter_that_does_not_ask_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let mut cfg = config(&projects, json!([]), json!({}));
+    cfg["tool_dirs"] = json!([tool_dir(), repo_tools()]);
+    cfg["tool_sandbox"]["workspace"] = json!({ "image": "anything" });
+    let e = refused(cfg, &dir.path().join("data"));
+    assert!(
+        e.contains("not an adapter that asks for the sandbox"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_project_name_that_is_not_a_plain_folder_name_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = json!({
+        "pack": "test-pack",
+        "adapters": { "scripted": { "command": bin("holdpoint-model-scripted") } },
+        "models": {},
+        "roles": []
+    });
+    let mut k = open(&dir.path().join("data"), cfg);
+    for bad in [
+        "..",
+        "a/b",
+        r"a\b",
+        "c:x",
+        ".git",
+        "con",
+        "lpt1.txt",
+        "trailing.",
+        " lead",
+    ] {
+        assert!(
+            k.submit("goal", Some(bad), false).is_err(),
+            "`{bad}` was accepted as a project"
+        );
+    }
+    assert!(k.submit("goal", Some("sunken-bell_2"), false).is_ok());
+}

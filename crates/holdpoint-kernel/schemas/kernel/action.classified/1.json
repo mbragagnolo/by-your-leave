@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/action.classified/1",
+  "title": "action.classified",
+  "description": "The gateway assigned an irreversibility class.",
+  "type": "object",
+  "properties": {
+    "class": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "basis": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "basis",
+    "class"
+  ],
+  "additionalProperties": false
+}

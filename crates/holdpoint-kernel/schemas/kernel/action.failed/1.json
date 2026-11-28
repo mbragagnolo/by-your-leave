@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/action.failed/1",
+  "title": "action.failed",
+  "description": "The tool failed to run the action.",
+  "type": "object",
+  "properties": {
+    "error": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "error"
+  ],
+  "additionalProperties": false
+}

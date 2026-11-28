@@ -88,7 +88,7 @@ jobs:
         run: cargo build --workspace --locked
       - name: Install the agent network block
         # Hosted runners run as administrator; this needs admin once (NFR-PORT-2).
-        run: target\debug\prospero.exe sandbox install
+        run: target\debug\holdpoint.exe sandbox install
       - name: Clippy (Windows code paths)
         timeout-minutes: 5
         run: cargo clippy --workspace --all-targets --locked -- -D warnings

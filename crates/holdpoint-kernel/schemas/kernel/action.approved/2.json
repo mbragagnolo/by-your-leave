@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/action.approved/2",
+  "title": "action.approved",
+  "description": "The action may execute. A class 3 action the human approved once a device is enrolled waits `delay_seconds` first, its pack's `class3.delay_seconds`, and may be withdrawn meanwhile (D-68).",
+  "type": "object",
+  "properties": {
+    "by": {
+      "enum": [
+        "policy",
+        "human"
+      ]
+    },
+    "delay_seconds": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "by"
+  ],
+  "additionalProperties": false
+}

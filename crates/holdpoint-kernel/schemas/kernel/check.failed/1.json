@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/check.failed/1",
+  "title": "check.failed",
+  "description": "A check criterion failed on the work that caused it.",
+  "type": "object",
+  "properties": {
+    "criterion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "criterion",
+    "reason"
+  ],
+  "additionalProperties": false
+}

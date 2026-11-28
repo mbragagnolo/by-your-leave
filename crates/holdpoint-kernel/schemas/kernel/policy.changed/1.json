@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/policy.changed/1",
+  "title": "policy.changed",
+  "description": "A human changed policy.",
+  "type": "object",
+  "properties": {
+    "key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "old": {},
+    "new": {}
+  },
+  "required": [
+    "key",
+    "new",
+    "old"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/observation.recorded/1",
+  "title": "observation.recorded",
+  "description": "A result from the environment. Untrusted data. The content is the tool's result, in the payload store.",
+  "type": "object",
+  "properties": {
+    "content": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "required": [
+    "content"
+  ],
+  "additionalProperties": false
+}

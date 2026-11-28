@@ -1,10 +1,10 @@
 # Architecture
 
-This document says how Prospero is put together and why. `REQUIREMENTS.md` says what it must do. Requirement IDs are given in brackets where a section implements them.
+This document says how Holdpoint is put together and why. `REQUIREMENTS.md` says what it must do. Requirement IDs are given in brackets where a section implements them.
 
 ## 1. The idea in one paragraph
 
-A group of agents completing a task is a feedback control loop: a goal, something that acts, something that checks, and a way to learn. Prospero fixes that loop in a small **kernel** that is the same for every kind of work, and puts everything specific to one kind of work in a **domain pack**. Agents never act and never write to the record. They **propose**. The kernel validates, records, and decides.
+A group of agents completing a task is a feedback control loop: a goal, something that acts, something that checks, and a way to learn. Holdpoint fixes that loop in a small **kernel** that is the same for every kind of work, and puts everything specific to one kind of work in a **domain pack**. Agents never act and never write to the record. They **propose**. The kernel validates, records, and decides.
 
 ## 2. Governing principles
 
@@ -56,7 +56,7 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 - **Written by:** the kernel only.
 - **Read by:** the kernel, projections, the console, replay.
 - **Never:** updated, deleted, or reachable from an agent process.
-- **Tamper evidence (FR-LOG-6):** each event carries the hash of the one before it, and has its own hash over its content and that link. The kernel checks the whole chain at every start and will not start on a log that fails; `prospero verify` checks it on demand, with or without a running kernel. Events written before M8 carry no hash; the chain begins at the first event after them.
+- **Tamper evidence (FR-LOG-6):** each event carries the hash of the one before it, and has its own hash over its content and that link. The kernel checks the whole chain at every start and will not start on a log that fails; `holdpoint verify` checks it on demand, with or without a running kernel. Events written before M8 carry no hash; the chain begins at the first event after them.
 - **Retention (D-60):** events are never removed. The payloads they point to may expire after a period the human sets, unless something still needs them. An expired payload is recorded before it goes.
 - **Read access (NFR-SEC-3):** the kernel closes its data folder to every account but the user's, SYSTEM and the Administrators at every start.
 
@@ -127,7 +127,7 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 
 A declarative bundle: a folder with a `pack.json` and the files it names, such as role instructions (D-38). It contains no tool code. The model bindings, adapters and the folders of tools and skills belong to the installation, not the pack.
 
-**Several packs on one kernel (M6, B-79).** The configuration names the packs it runs (`packs`), and the human can load, replace or remove one while the others keep running (`prospero pack load|remove`, FR-PACK-2). A goal is submitted to one pack, and every event of it carries that pack's name (FR-PACK-3). The kernel's own hooks serve every loaded pack; a role is woken only by events of its own pack (FR-DSP-4), and is granted only what its own pack grants it. Role names need only be unique within their pack. A replaced pack is checked as at start; an invocation already running finishes under the version it started with, and the next one uses the new version. A pack with open goals is not removed. A pack the configuration leaves out at start is logged as removed, and its events wait in the log until it is loaded again.
+**Several packs on one kernel (M6, B-79).** The configuration names the packs it runs (`packs`), and the human can load, replace or remove one while the others keep running (`holdpoint pack load|remove`, FR-PACK-2). A goal is submitted to one pack, and every event of it carries that pack's name (FR-PACK-3). The kernel's own hooks serve every loaded pack; a role is woken only by events of its own pack (FR-DSP-4), and is granted only what its own pack grants it. Role names need only be unique within their pack. A replaced pack is checked as at start; an invocation already running finishes under the version it started with, and the next one uses the new version. A pack with open goals is not removed. A pack the configuration leaves out at start is logged as removed, and its events wait in the log until it is loaded again.
 
 | Part | Content |
 |---|---|
@@ -149,7 +149,7 @@ Four operations, the same for every pack: submit a goal, read status, answer an 
 
 **The orchestrator is a role the kernel hosts (M7, D-46).** The installation configures it (`orchestrator`: a model or a handler, and instructions). It runs in the agent sandbox like any role, so it has no route to the log, the policy store, tools or credentials, and its model calls are logged. Its events are under the reserved scope `orchestrator`. It is woken by a goal submitted to no pack, and by a need. It sees the request or the need, each pack's capability descriptor (the pack's name and `description`) and its own earlier steps, never a pack's work. Its only work is a list of goals, each for one pack; the kernel checks that each pack is loaded, then submits the goals itself, with the orchestrator as actor.
 
-**Model clients use the client channel (chat stage A, D-56, D-57).** A model client is a program outside the kernel that a model drives, such as a chat. The first one is `prospero-mcp`, the MCP server that Claude Code starts. It reaches the kernel through the client channel, a second named pipe that only the operating-system accounts named as clients can open. The kernel identifies each client by its account. The client is the actor on every event it causes, with orchestrator authority and its own budgets and goal rate. On this channel the kernel accepts:
+**Model clients use the client channel (chat stage A, D-56, D-57).** A model client is a program outside the kernel that a model drives, such as a chat. The first one is `holdpoint-mcp`, the MCP server that Claude Code starts. It reaches the kernel through the client channel, a second named pipe that only the operating-system accounts named as clients can open. The kernel identifies each client by its account. The client is the actor on every event it causes, with orchestrator authority and its own budgets and goal rate. On this channel the kernel accepts:
 
 - submitting a goal;
 - reading status, results, events, pending escalations and pack descriptors;
@@ -169,8 +169,8 @@ Answer escalations, change policy, engage the kill switch, read and search the l
 
 **The project-write convention.** A tool that changes a project follows these rules, so that every change can be undone and no two tools trip over each other:
 
-1. Hold the project lock, `.git/prospero-project.lock`, for the whole call.
-2. Make one commit per action, as `Prospero <prospero@localhost>`, and report it in the result.
+1. Hold the project lock, `.git/holdpoint-project.lock`, for the whole call.
+2. Make one commit per action, as `Holdpoint <holdpoint@localhost>`, and report it in the result.
 3. Undo is `git revert` of that commit.
 4. Never rewrite history, and never leave changes uncommitted.
 5. Keep the line-ending rule in the repository's own `.gitattributes`, not in a user's git settings, which a tool in the sandbox never reads.
@@ -283,7 +283,7 @@ The measure is the **cost of return**: the least effort needed to bring things b
 | 2 | Reversible at a cost, or only with someone else's help | Refund, correction, spending money or credits, moving a meeting others attend |
 | 3 | Irreversible | Disclosure, publication, deletion without backup, physical effect |
 
-What moves an action up: a high cost of undoing relative to doing, a short undo window, the effect leaving the system Prospero logs and controls, and needing a third party to undo it.
+What moves an action up: a high cost of undoing relative to doing, a short undo window, the effect leaving the system Holdpoint logs and controls, and needing a third party to undo it.
 
 Rules  [FR-ACT-3 to FR-ACT-5, FR-POL-4, FR-POL-6]:
 
@@ -321,7 +321,7 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 | Orchestrator | Orchestrator LLM | No | No | No |
 | Learner | Learner LLM, a role the kernel hosts (FR-LRN-1) | No | No | No |
 | Console | Human interface, a client of the human channel (D-32) | Only as human events through the kernel | Human's own login; from stage B, the owner device's key, which Windows Hello keeps (D-64) | No |
-| Model client | A chat or other program a model drives, a client of the client channel (D-56), under its own operating-system account | Only as the client's events through the kernel, with orchestrator authority | No | Not through Prospero |
+| Model client | A chat or other program a model drives, a client of the client channel (D-56), under its own operating-system account | Only as the client's events through the kernel, with orchestrator authority | No | Not through Holdpoint |
 
 An agent with a route to the log's storage breaks auditability whatever its instructions say. This boundary must exist from the first day a role runs.
 
@@ -337,15 +337,15 @@ An agent with a route to the log's storage breaks auditability whatever its inst
 
 The kernel keeps public keys only: nothing the kernel, an agent or a tool can read is able to sign. The first device, and a recovery, need an elevated caller with User Account Control prompting, which a process running as the owner cannot provide alone.
 
-**How the agent sandbox is enforced (D-25).** On Windows, each role invocation is a process in a Prospero AppContainer with no capabilities. The OS denies it every file, the registry and the network, except:
+**How the agent sandbox is enforced (D-25).** On Windows, each role invocation is a process in a Holdpoint AppContainer with no capabilities. The OS denies it every file, the registry and the network, except:
 
 - read and execute on the folder holding the agent binary;
 - the two pipe ends it uses to talk to the kernel;
 - a minimal environment of four variables.
 
-Every agent process starts on Prospero's private desktop, in a job with the UI limits, so a window it opens never reaches the user's screen and it cannot read the clipboard (D-44). Windows lets any AppContainer open the user's own desktop and copy the screen from it; Prospero cannot close that with the user's rights, so the self-test reports it as a known limit (section 13).
+Every agent process starts on Holdpoint's private desktop, in a job with the UI limits, so a window it opens never reaches the user's screen and it cannot read the clipboard (D-44). Windows lets any AppContainer open the user's own desktop and copy the screen from it; Holdpoint cannot close that with the user's rights, so the self-test reports it as a known limit (section 13).
 
-AppContainer alone does not reliably block localhost; that depends on which firewall owns the machine. So Prospero installs its own Windows Filtering Platform block on the container, once, with admin rights. The kernel checks the whole boundary at startup and refuses to run if any route is open (NFR-SEC-4). No Prospero component listens on a TCP port, so even a failed block exposes no Prospero service. The human channel (D-32) is a named pipe that only the user's account can open; an agent runs as that user but inside the container, and the self-test proves it is refused. The Linux backend arrives with Linux support (D-26).
+AppContainer alone does not reliably block localhost; that depends on which firewall owns the machine. So Holdpoint installs its own Windows Filtering Platform block on the container, once, with admin rights. The kernel checks the whole boundary at startup and refuses to run if any route is open (NFR-SEC-4). No Holdpoint component listens on a TCP port, so even a failed block exposes no Holdpoint service. The human channel (D-32) is a named pipe that only the user's account can open; an agent runs as that user but inside the container, and the self-test proves it is refused. The Linux backend arrives with Linux support (D-26).
 
 ## 11. Replay
 
@@ -389,7 +389,7 @@ How it is built (M8):
 - **Goal:** what a goal-setter asks for. A root goal is the original request, and sub-goals descend from it.
 - **Goal-setter:** the human, or the orchestrator acting for the human.
 - **Hook:** a registration that says "invoke this when that event type occurs."
-- **Kernel:** the fixed part of Prospero, identical for every domain.
+- **Kernel:** the fixed part of Holdpoint, identical for every domain.
 - **Need:** a statement by a pack that it requires something outside its grants.
 - **Observation:** information from the environment. Untrusted.
 - **Projection:** a read-only view derived from the log.

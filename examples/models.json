@@ -1,16 +1,16 @@
 {
   "adapters": {
     "anthropic": {
-      "command": "prospero-model-anthropic"
+      "command": "holdpoint-model-anthropic"
     },
     "chat": {
-      "command": "prospero-model-chat",
+      "command": "holdpoint-model-chat",
       "needs": [
         "ollama"
       ]
     },
     "claude-code": {
-      "command": "prospero-model-claude-code"
+      "command": "holdpoint-model-claude-code"
     }
   },
   "services": {

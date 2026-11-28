@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/client.refused/1",
+  "title": "client.refused",
+  "description": "The kernel refused a model client's request (D-57): an operation the client channel does not allow, an answer to anything but a role's question, a goal it did not submit, or a request over its limits.",
+  "type": "object",
+  "properties": {
+    "operation": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "operation",
+    "reason"
+  ],
+  "additionalProperties": false
+}

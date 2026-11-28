@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/replay.finished/1",
+  "title": "replay.finished",
+  "description": "The human replayed the role invocation `invocation` (FR-AUD-2). Its results are kept apart from the history, under `replay`. `model` is the binding it ran on; `identical` says, for a replay on the recorded responses, whether every model request was the recorded one. No action was taken (FR-AUD-3).",
+  "type": "object",
+  "properties": {
+    "invocation": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "replay": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "calls": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "cost_micros": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "identical": {
+      "type": "boolean"
+    },
+    "outcome": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "calls",
+    "cost_micros",
+    "invocation",
+    "model",
+    "outcome",
+    "replay"
+  ],
+  "additionalProperties": false
+}

@@ -437,6 +437,130 @@ dependencies = [
 ]
 
 [[package]]
+name = "holdpoint-agent"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-probe",
+ "holdpoint-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "holdpoint-handler-scripted"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "holdpoint-kernel"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-protocol",
+ "jsonschema",
+ "rsa",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "uuid",
+ "windows",
+]
+
+[[package]]
+name = "holdpoint-mcp"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "holdpoint-migrate"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-kernel",
+ "tempfile",
+ "uuid",
+ "windows",
+]
+
+[[package]]
+name = "holdpoint-model-anthropic"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-protocol",
+ "serde_json",
+ "ureq",
+ "windows",
+]
+
+[[package]]
+name = "holdpoint-model-chat"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-protocol",
+ "serde_json",
+ "ureq",
+ "windows",
+]
+
+[[package]]
+name = "holdpoint-model-claude-code"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "holdpoint-model-scripted"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-protocol",
+ "serde_json",
+]
+
+[[package]]
+name = "holdpoint-probe"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-protocol",
+ "windows",
+]
+
+[[package]]
+name = "holdpoint-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "holdpoint-tool-scripted"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "holdpoint-tool-workspace"
+version = "0.1.0"
+dependencies = [
+ "holdpoint-protocol",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -759,120 +883,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "prospero-agent"
-version = "0.1.0"
-dependencies = [
- "prospero-probe",
- "prospero-protocol",
- "serde_json",
-]
-
-[[package]]
-name = "prospero-handler-scripted"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
-]
-
-[[package]]
-name = "prospero-kernel"
-version = "0.1.0"
-dependencies = [
- "jsonschema",
- "prospero-protocol",
- "rsa",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "uuid",
- "windows",
-]
-
-[[package]]
-name = "prospero-mcp"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "windows",
-]
-
-[[package]]
-name = "prospero-model-anthropic"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "ureq",
- "windows",
-]
-
-[[package]]
-name = "prospero-model-chat"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "ureq",
- "windows",
-]
-
-[[package]]
-name = "prospero-model-claude-code"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "windows",
-]
-
-[[package]]
-name = "prospero-model-scripted"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
-]
-
-[[package]]
-name = "prospero-probe"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "windows",
-]
-
-[[package]]
-name = "prospero-protocol"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "prospero-tool-scripted"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "windows",
-]
-
-[[package]]
-name = "prospero-tool-workspace"
-version = "0.1.0"
-dependencies = [
- "prospero-protocol",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]

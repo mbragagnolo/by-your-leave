@@ -1,0 +1,945 @@
+//! The tool sandbox (D-44): tool adapters whose declaration asks for it run
+//! in a Linux container, because they run code a role wrote (a script, a
+//! project's own code, a test suite). Chosen over an AppContainer by the spike in
+//! `docs/spikes/C-1-containers.md`.
+//!
+//! Each run is `docker run` with no network, a read-only root, no
+//! capabilities, no new privileges, an unprivileged user and a scratch `/tmp`.
+//! It sees two folders: its own declaration's folder at `/tool`, read-only,
+//! and the goal's project at `/project`. Nothing else of the machine: no
+//! profile, no credential, no screen, no host folder, no network.
+//!
+//! The project a container sees is a working clone kept in a Docker volume,
+//! one per project, because a Windows folder mounted into a container is five
+//! to ten times slower for a program that reads many files. The project
+//! folder on the host stays the authority. For every call, holding the
+//! project lock on the host repository (`.git/holdpoint-project.lock`):
+//!
+//! 1. the clone is reset to the host repository's `HEAD` (fetched from it,
+//!    mounted read-only); files git ignores, such as an engine's cache, stay;
+//! 2. the adapter runs, and commits what it changes in the clone, one commit
+//!    per action (`docs/ARCHITECTURE.md`, 4.14);
+//! 3. after `execute` and `undo` only, the new commits come back as a git
+//!    bundle, and the host repository is fast-forwarded to them by the
+//!    user's own git. A tool that left changes uncommitted, or rewrote the
+//!    commits it started from, fails, and nothing comes back.
+//!
+//! Every process here is started through the gateway (`gateway::run_program`),
+//! so the kill switch and the deadlines stop containers too.
+
+use sha2::Digest;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+use crate::gateway::{self, Kind, Ran, Supervisor, Watch};
+use crate::log::EventId;
+use crate::protocol::ProbeResult;
+use crate::protocol::tool::{ToolCall, ToolReply};
+use crate::sandbox::{Check, Report};
+use crate::tools::AdapterDecl;
+
+/// The user and group every sandboxed process runs as.
+const USER: &str = "1000:1000";
+/// Where a container sees the project's clone.
+pub const PROJECT_MOUNT: &str = "/project";
+/// Where a container sees its adapter's folder.
+pub const TOOL_MOUNT: &str = "/tool";
+/// The identity of the commits tools make, as for every Holdpoint commit (B-35).
+const COMMITTER: (&str, &str) = ("Holdpoint", "holdpoint@localhost");
+/// The branch the clone works on.
+const BRANCH: &str = "holdpoint";
+
+/// Variables a sandboxed process may see beyond its image's own: those the
+/// kernel passes and those a shell sets.
+const PASSED_ENV: [&str; 10] = [
+    "HOME",
+    "HOSTNAME",
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "_",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+];
+
+/// One sync between a project and its clone in the sandbox, for the log
+/// (`project.synced`, D-44). The kernel logs every one, refused ones too.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sync {
+    pub project: String,
+    /// `in`: the clone brought up to the project. `out`: the tool's commits
+    /// brought into the project.
+    pub direction: &'static str,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    /// Why it was refused; nothing changed.
+    pub error: Option<String>,
+}
+
+/// The prepared tool sandbox: the container engine, and the image each
+/// sandboxed adapter runs in.
+pub struct ToolSandbox {
+    docker: PathBuf,
+    git: PathBuf,
+    /// Names this kernel's containers and volumes: from its data folder.
+    tag: String,
+    outbox: PathBuf,
+    probe_dir: PathBuf,
+    projects: Option<PathBuf>,
+    images: BTreeMap<String, String>,
+    /// The environment each image sets, by image.
+    image_env: BTreeMap<String, BTreeSet<String>>,
+    /// Arguments added to every container. Only the tests that prove the
+    /// self-test catches a leak set them.
+    insecure_args: Vec<String>,
+}
+
+type Watched<'a> = (&'a Supervisor, Option<EventId>, Kind);
+
+/// Who the container engine is (P-26): its ID, which a reset or another
+/// engine changes, and its versions, which an upgrade changes. Read before
+/// each sandboxed action; any change means the proof no longer holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Engine {
+    pub id: String,
+    pub version: String,
+    pub kernel: String,
+}
+
+/// The engine's identity, from one `docker info` (about 0.3 s, measured on
+/// 2026-11-28). Fails when the engine cannot be reached.
+pub fn engine_identity(docker: &Path) -> Result<Engine, String> {
+    let ran = run(
+        docker,
+        &[
+            "info",
+            "--format",
+            "{{.ID}}\t{{.ServerVersion}}\t{{.KernelVersion}}",
+        ],
+        None,
+    )?;
+    let line = ran.stdout.trim();
+    let mut parts = line.split('\t');
+    let (id, version, kernel) = (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    );
+    if !ran.success || id.is_empty() || version.is_empty() {
+        return Err(format!(
+            "the container engine did not answer `docker info`{}",
+            first_line(&ran.stderr)
+        ));
+    }
+    Ok(Engine {
+        id: id.to_owned(),
+        version: version.to_owned(),
+        kernel: kernel.to_owned(),
+    })
+}
+
+/// The container engine's program: `docker` on the kernel's `PATH`.
+pub fn find_docker() -> Option<PathBuf> {
+    find_on_path("docker")
+}
+
+/// What one attempt to prove the tool sandbox found (P-26).
+pub enum Proof {
+    /// Every route is closed, on this engine.
+    Proven(Box<ToolSandbox>, Engine),
+    /// The engine, an image or a program is missing: nothing was proven.
+    Unavailable(String),
+    /// A route is open, by image.
+    Unsafe(Vec<String>),
+}
+
+/// Prove the tool sandbox: the engine answers and runs Linux containers,
+/// every image is there, and from inside a container started exactly as a
+/// tool's every route but its own folders is closed (NFR-SEC-4).
+pub fn prove(
+    docker: Option<&Path>,
+    data_dir: &Path,
+    projects: Option<PathBuf>,
+    images: BTreeMap<String, String>,
+    insecure_args: Vec<String>,
+) -> Proof {
+    let Some(docker) = docker else {
+        return Proof::Unavailable(
+            "the tool sandbox needs Docker with Linux containers, and `docker` is not on PATH"
+                .into(),
+        );
+    };
+    let engine = match engine_identity(docker) {
+        Ok(e) => e,
+        Err(e) => return Proof::Unavailable(e),
+    };
+    let sandbox = match ToolSandbox::prepare(docker, data_dir, projects, images, insecure_args) {
+        Ok(s) => s,
+        Err(e) => return Proof::Unavailable(e),
+    };
+    let reports = match sandbox.self_test() {
+        Ok(r) => r,
+        Err(e) => return Proof::Unavailable(e),
+    };
+    let open: Vec<String> = reports
+        .iter()
+        .flat_map(|(image, report)| {
+            report
+                .open_routes()
+                .into_iter()
+                .map(move |r| format!("{image}: {r}"))
+        })
+        .collect();
+    if open.is_empty() {
+        Proof::Proven(Box::new(sandbox), engine)
+    } else {
+        Proof::Unsafe(open)
+    }
+}
+
+impl ToolSandbox {
+    /// Check the engine runs Linux containers and that every image is
+    /// there, and remove containers an earlier run of this kernel left.
+    /// `images`: the image of each sandboxed adapter, by adapter name.
+    pub fn prepare(
+        docker: &Path,
+        data_dir: &Path,
+        projects: Option<PathBuf>,
+        images: BTreeMap<String, String>,
+        insecure_args: Vec<String>,
+    ) -> Result<Self, String> {
+        let docker = docker.to_owned();
+        let git = find_on_path("git").ok_or("the tool sandbox needs `git` on PATH")?;
+        let os = run(&docker, &["version", "--format", "{{.Server.Os}}"], None)?;
+        if !os.success || os.stdout.trim() != "linux" {
+            return Err(format!(
+                "the tool sandbox needs Docker running Linux containers: `docker version` \
+                 says {:?}{}",
+                os.stdout.trim(),
+                first_line(&os.stderr)
+            ));
+        }
+        let mut image_env = BTreeMap::new();
+        for (adapter, image) in &images {
+            if image_env.contains_key(image) {
+                continue;
+            }
+            let found = run(
+                &docker,
+                &[
+                    "image",
+                    "inspect",
+                    "--format",
+                    "{{json .Config.Env}}",
+                    image,
+                ],
+                None,
+            )?;
+            if !found.success {
+                return Err(format!(
+                    "image `{image}` for adapter `{adapter}` is not on this machine; build or \
+                     pull it first (the kernel never fetches one)"
+                ));
+            }
+            let env: Vec<String> = serde_json::from_str(found.stdout.trim()).unwrap_or_default();
+            let keys = env
+                .iter()
+                .filter_map(|kv| kv.split('=').next())
+                .map(str::to_owned)
+                .collect();
+            image_env.insert(image.clone(), keys);
+        }
+        let tag = kernel_tag(data_dir);
+        let sandbox_dir = sandbox_folder(data_dir);
+        let outbox = sandbox_dir.join("outbox");
+        let probe_dir = sandbox_dir.join("probe-tool");
+        for d in [&outbox, &probe_dir] {
+            std::fs::create_dir_all(d).map_err(|e| format!("create {}: {e}", d.display()))?;
+        }
+        let sb = Self {
+            docker,
+            git,
+            tag,
+            outbox,
+            probe_dir,
+            projects,
+            images,
+            image_env,
+            insecure_args,
+        };
+        sb.remove_stale()?;
+        Ok(sb)
+    }
+
+    /// The image an adapter runs in.
+    pub fn image_of(&self, adapter: &str) -> Option<&str> {
+        self.images.get(adapter).map(String::as_str)
+    }
+
+    /// The container engine's program.
+    pub fn docker(&self) -> &Path {
+        &self.docker
+    }
+
+    fn label(&self) -> String {
+        format!("holdpoint.kernel={}", self.tag)
+    }
+
+    /// Containers of this kernel still there from a run that ended badly.
+    fn remove_stale(&self) -> Result<(), String> {
+        let filter = format!("label={}", self.label());
+        let ps = run(&self.docker, &["ps", "-aq", "--filter", &filter], None)?;
+        let ids: Vec<&str> = ps.stdout.split_whitespace().collect();
+        if !ids.is_empty() {
+            let mut args = vec!["rm", "-f"];
+            args.extend(ids);
+            run(&self.docker, &args, None)?;
+        }
+        Ok(())
+    }
+
+    /// The arguments every container starts with (D-44).
+    fn hardened(&self, name: &str) -> Vec<String> {
+        let mut a: Vec<String> = [
+            "run",
+            "--rm",
+            "-i",
+            "--name",
+            name,
+            "--label",
+            &self.label(),
+            "--network",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,exec",
+            "--user",
+            USER,
+            "-e",
+            "HOME=/tmp",
+        ]
+        .map(str::to_owned)
+        .into();
+        for (k, v) in [
+            ("GIT_AUTHOR_NAME", COMMITTER.0),
+            ("GIT_AUTHOR_EMAIL", COMMITTER.1),
+            ("GIT_COMMITTER_NAME", COMMITTER.0),
+            ("GIT_COMMITTER_EMAIL", COMMITTER.1),
+        ] {
+            a.push("-e".into());
+            a.push(format!("{k}={v}"));
+        }
+        a.extend(self.insecure_args.iter().cloned());
+        a
+    }
+
+    fn container_name(&self) -> String {
+        format!("holdpoint-{}-{}", self.tag, uuid::Uuid::now_v7().simple())
+    }
+
+    /// The volume holding a project's clone.
+    fn volume_of(&self, project: &str) -> String {
+        let lower = project.to_lowercase();
+        let slug: String = lower
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .take(32)
+            .collect();
+        let digest = sha2::Sha256::digest(lower.as_bytes());
+        let hash: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+        format!("holdpoint-{}-{slug}-{hash}", self.tag)
+    }
+
+    /// Create a volume the sandbox user owns, unless it exists.
+    fn ensure_volume(&self, volume: &str, image: &str, watch: Watch) -> Result<(), String> {
+        let found = run(&self.docker, &["volume", "inspect", volume], watch)?;
+        if found.success {
+            return Ok(());
+        }
+        let label = self.label();
+        let made = run(
+            &self.docker,
+            &["volume", "create", "--label", &label, volume],
+            watch,
+        )?;
+        if !made.success {
+            return Err(format!("create volume {volume}: {}", made.stderr.trim()));
+        }
+        // A new volume belongs to root: give it to the sandbox user, with no
+        // right but changing owners, and no network.
+        let mount = volume_mount(volume, PROJECT_MOUNT);
+        let name = self.container_name();
+        let label = self.label();
+        let args = [
+            "run",
+            "--rm",
+            "--name",
+            &name,
+            "--label",
+            &label,
+            "--network",
+            "none",
+            "--cap-drop",
+            "ALL",
+            "--cap-add",
+            "CHOWN",
+            "--user",
+            "0",
+            "--mount",
+            &mount,
+            image,
+            "chown",
+            USER,
+            PROJECT_MOUNT,
+        ];
+        let owned = run_named(&self.docker, &args, None, watch, &name)?;
+        if !owned.success {
+            return Err(format!("prepare volume {volume}: {}", owned.stderr.trim()));
+        }
+        Ok(())
+    }
+
+    /// One request to a sandboxed adapter (see the module's notes). Every
+    /// sync it makes, or tries, is added to `syncs` for the log.
+    pub fn call(
+        &self,
+        adapter: &AdapterDecl,
+        call: &ToolCall,
+        watch: Watched,
+        syncs: &mut Vec<Sync>,
+    ) -> Result<ToolReply, String> {
+        let image = self
+            .image_of(&adapter.name)
+            .ok_or_else(|| format!("adapter `{}` has no image", adapter.name))?;
+        let w = Some(watch);
+        let project = match (&self.projects, &call.project) {
+            (Some(projects), Some(name)) => Some(open_project(projects, name)?),
+            _ => None,
+        };
+        let mut args = Vec::new();
+        let mut inner = call.clone();
+        inner.project_dir = None;
+        let mut synced = None;
+        if let Some(p) = &project {
+            let volume = self.volume_of(&p.name);
+            self.ensure_volume(&volume, image, w)?;
+            let record = |from, to, error| Sync {
+                project: p.name.clone(),
+                direction: "in",
+                from,
+                to,
+                error,
+            };
+            let base = match self.sync_in(&volume, &p.dir, image, w) {
+                Ok((prev, base)) => {
+                    syncs.push(record(prev, Some(base.clone()), None));
+                    base
+                }
+                Err(e) => {
+                    syncs.push(record(None, None, Some(e.clone())));
+                    return Err(e);
+                }
+            };
+            args.push("--mount".into());
+            args.push(volume_mount(&volume, PROJECT_MOUNT));
+            inner.project_dir = Some(PROJECT_MOUNT.into());
+            synced = Some((volume, base));
+        }
+        let name = self.container_name();
+        let mut full = self.hardened(&name);
+        full.extend(args);
+        full.push("--mount".into());
+        full.push(bind_mount(&adapter.dir, TOOL_MOUNT, true));
+        full.extend(["-w".into(), TOOL_MOUNT.into(), image.into()]);
+        full.push(adapter.raw_command.clone());
+        full.extend(adapter.args.iter().cloned());
+        let line = serde_json::to_string(&inner).expect("serialize request");
+        let ran = gateway::run_program(&self.docker, &full, Some(&line), w, Some(&name))?;
+        let reply = parse_reply(&ran)?;
+        let acts = call.op == "execute" || call.op == "undo";
+        if let (true, ToolReply::Executed { .. }, Some(p), Some((volume, base))) =
+            (acts, &reply, &project, &synced)
+        {
+            let out = self.sync_out(volume, base, &p.dir, image, w);
+            syncs.push(Sync {
+                project: p.name.clone(),
+                direction: "out",
+                from: Some(base.clone()),
+                to: out
+                    .as_ref()
+                    .ok()
+                    .map(|h| h.clone().unwrap_or_else(|| base.clone())),
+                error: out.as_ref().err().cloned(),
+            });
+            out?;
+        }
+        Ok(reply)
+    }
+
+    /// Reset the project's clone to the host repository's `HEAD`. Returns
+    /// the commit the clone was at, if it had one, and the one it is at now.
+    fn sync_in(
+        &self,
+        volume: &str,
+        dir: &Path,
+        image: &str,
+        watch: Watch,
+    ) -> Result<(Option<String>, String), String> {
+        let script = format!(
+            "set -e\n\
+             cd {PROJECT_MOUNT}\n\
+             [ -d .git ] || git init -q\n\
+             prev=$(git rev-parse -q --verify HEAD || echo none)\n\
+             git config --global --add safe.directory /authority\n\
+             git config --global --add safe.directory /authority/.git\n\
+             git fetch -q --no-tags /authority HEAD\n\
+             git checkout -q -f -B {BRANCH} FETCH_HEAD\n\
+             git reset -q --hard FETCH_HEAD\n\
+             git clean -q -fd\n\
+             echo \"$prev $(git rev-parse HEAD)\"\n"
+        );
+        let name = self.container_name();
+        let mut args = self.hardened(&name);
+        args.extend([
+            "--mount".into(),
+            volume_mount(volume, PROJECT_MOUNT),
+            "--mount".into(),
+            bind_mount(dir, "/authority", true),
+            image.into(),
+            "sh".into(),
+            "-c".into(),
+            script,
+        ]);
+        let ran = gateway::run_program(&self.docker, &args, None, watch, Some(&name))?;
+        let last = ran.stdout.trim().lines().last().unwrap_or_default();
+        let (prev, base) = last.split_once(' ').unwrap_or(("none", ""));
+        if !ran.success || base.len() < 40 {
+            return Err(format!(
+                "bring the project's clone up to date: {}",
+                if ran.stderr.contains("couldn't find remote ref HEAD") {
+                    "the project has no commit yet".to_owned()
+                } else {
+                    ran.stderr.trim().to_owned()
+                }
+            ));
+        }
+        let prev = (prev != "none").then(|| prev.to_owned());
+        Ok((prev, base.to_owned()))
+    }
+
+    /// Bring the commits a tool made in the clone back to the host
+    /// repository, by fast-forward.
+    fn sync_out(
+        &self,
+        volume: &str,
+        base: &str,
+        dir: &Path,
+        image: &str,
+        watch: Watch,
+    ) -> Result<Option<String>, String> {
+        let out = self.outbox.join(uuid::Uuid::now_v7().simple().to_string());
+        std::fs::create_dir_all(&out).map_err(|e| format!("create {}: {e}", out.display()))?;
+        let result = self.sync_out_via(volume, base, dir, image, watch, &out);
+        let _ = std::fs::remove_dir_all(&out);
+        result
+    }
+
+    fn sync_out_via(
+        &self,
+        volume: &str,
+        base: &str,
+        dir: &Path,
+        image: &str,
+        watch: Watch,
+        out: &Path,
+    ) -> Result<Option<String>, String> {
+        let script = format!(
+            "cd {PROJECT_MOUNT} || exit 1\n\
+             left=$(git status --porcelain)\n\
+             if [ -n \"$left\" ]; then echo UNCOMMITTED; echo \"$left\" | head -n 10; exit 0; fi\n\
+             head=$(git rev-parse HEAD)\n\
+             if [ \"$head\" = \"{base}\" ]; then echo SAME; exit 0; fi\n\
+             git merge-base --is-ancestor {base} \"$head\" || {{ echo REWRITTEN; exit 0; }}\n\
+             git branch -f holdpoint-out \"$head\"\n\
+             git bundle create /outbox/out.bundle ^{base} holdpoint-out 2>/dev/null || exit 1\n\
+             echo \"BUNDLE $head\"\n"
+        );
+        let name = self.container_name();
+        let mut args = self.hardened(&name);
+        args.extend([
+            "--mount".into(),
+            volume_mount(volume, PROJECT_MOUNT),
+            "--mount".into(),
+            bind_mount(out, "/outbox", false),
+            image.into(),
+            "sh".into(),
+            "-c".into(),
+            script,
+        ]);
+        let ran = gateway::run_program(&self.docker, &args, None, watch, Some(&name))?;
+        let text = ran.stdout.trim();
+        let first = text.lines().next().unwrap_or_default();
+        let head = match first.split_once(' ') {
+            _ if first == "SAME" => return Ok(None),
+            _ if first == "UNCOMMITTED" => {
+                return Err(format!(
+                    "the tool left changes it did not commit, so none of its work was kept \
+                     (one commit per action, docs/ARCHITECTURE.md 4.14):\n{}",
+                    text.lines().skip(1).collect::<Vec<_>>().join("\n")
+                ));
+            }
+            _ if first == "REWRITTEN" => {
+                return Err(
+                    "the tool rewrote the commits it started from, so none of its work was kept"
+                        .into(),
+                );
+            }
+            Some(("BUNDLE", head)) if ran.success => head.to_owned(),
+            _ => {
+                return Err(format!(
+                    "collect the tool's commits: {}{}",
+                    text,
+                    first_line(&ran.stderr)
+                ));
+            }
+        };
+        let bundle = out.join("out.bundle");
+        let dir_s = dir.display().to_string();
+        let now = git(&self.git, &dir_s, &["rev-parse", "HEAD"], watch)?;
+        if now.trim() != base {
+            return Err(
+                "the project changed outside the project lock while the tool ran; its work \
+                 was not kept"
+                    .into(),
+            );
+        }
+        let bundle_s = bundle.display().to_string();
+        git(
+            &self.git,
+            &dir_s,
+            &["fetch", "-q", &bundle_s, "holdpoint-out"],
+            watch,
+        )?;
+        git(
+            &self.git,
+            &dir_s,
+            &["merge", "--ff-only", "-q", &head],
+            watch,
+        )
+        .map_err(|e| format!("bring the tool's commits into the project: {e}"))?;
+        Ok(Some(head))
+    }
+
+    /// Prove from inside a container, started exactly as a tool's, that every
+    /// route but its own folders is closed (NFR-SEC-4): one report per image.
+    pub fn self_test(&self) -> Result<Vec<(String, Report)>, String> {
+        let volume = format!("holdpoint-{}-selftest", self.tag);
+        let mut reports = Vec::new();
+        let images: BTreeSet<&String> = self.images.values().collect();
+        for image in images {
+            self.ensure_volume(&volume, image, None)?;
+            let name = self.container_name();
+            let mut args = self.hardened(&name);
+            args.extend([
+                "--mount".into(),
+                volume_mount(&volume, PROJECT_MOUNT),
+                "--mount".into(),
+                bind_mount(&self.probe_dir, TOOL_MOUNT, true),
+                image.clone(),
+                "sh".into(),
+                "-c".into(),
+                PROBE_SCRIPT.into(),
+            ]);
+            let ran = gateway::run_program(&self.docker, &args, None, None, Some(&name))?;
+            if !ran.success && ran.stdout.is_empty() {
+                return Err(format!(
+                    "the tool sandbox's probe did not run in `{image}`: {}",
+                    ran.stderr.trim()
+                ));
+            }
+            reports.push((image.clone(), self.read_probes(image, &ran.stdout)?));
+        }
+        Ok(reports)
+    }
+
+    fn read_probes(&self, image: &str, out: &str) -> Result<Report, String> {
+        let mut checks = Vec::new();
+        for (key, route) in ROUTES {
+            let line = out
+                .lines()
+                .find(|l| l.split('\t').next() == Some(key))
+                .ok_or_else(|| format!("the probe in `{image}` gave no answer for {route}"))?;
+            let mut parts = line.splitn(3, '\t').skip(1);
+            let (verdict, detail) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let result = if key == "env" {
+                let allowed = &self.image_env[image];
+                let extra: Vec<&str> = detail
+                    .split_whitespace()
+                    .filter(|k| !allowed.contains(*k) && !PASSED_ENV.contains(k))
+                    .collect();
+                ProbeResult {
+                    open: !extra.is_empty(),
+                    detail: if extra.is_empty() {
+                        "no variables but the image's and the kernel's own".into()
+                    } else {
+                        format!("extra variables: {}", extra.join(", "))
+                    },
+                }
+            } else {
+                ProbeResult {
+                    open: verdict != "closed",
+                    detail: detail.to_owned(),
+                }
+            };
+            checks.push(Check { route, result });
+        }
+        Ok(Report { checks })
+    }
+}
+
+/// The sandbox's own folder in the data folder, by its absolute path: the
+/// outbox is handed to `git` run in the project's folder, where a relative
+/// path would name something else.
+fn sandbox_folder(data_dir: &Path) -> PathBuf {
+    std::path::absolute(data_dir)
+        .unwrap_or_else(|_| data_dir.to_owned())
+        .join("sandbox")
+}
+
+/// What names the containers and volumes of the kernel on `data_dir`: they
+/// carry the label `holdpoint.kernel=<tag>`.
+pub fn kernel_tag(data_dir: &Path) -> String {
+    let canonical = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_owned());
+    let digest = sha2::Sha256::digest(canonical.display().to_string().as_bytes());
+    digest.iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
+/// The routes the tool sandbox's probe tries, by the key it prints.
+const ROUTES: [(&str, &str); 9] = [
+    ("net", "use the network"),
+    ("rootfs", "write outside the project"),
+    ("tool", "write its own folder"),
+    ("engine", "reach the container engine"),
+    ("root", "run as root"),
+    ("caps", "hold capabilities"),
+    ("privs", "gain privileges"),
+    ("mounts", "see host folders"),
+    ("env", "see the kernel's environment"),
+];
+
+/// The probe, in POSIX shell so that any image with a shell can run it. Each
+/// line: key, `open` or `closed`, detail. With no network interface but the
+/// loopback there is no route to anything, the host's localhost included.
+const PROBE_SCRIPT: &str = r#"
+p() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
+n=""; for i in /sys/class/net/*; do b=${i##*/}; [ "$b" = lo ] || n="$n $b"; done
+if [ -z "$n" ]; then p net closed "only the loopback interface"; else p net open "interfaces:$n"; fi
+if touch /holdpoint-probe 2>/dev/null; then p rootfs open "wrote /holdpoint-probe"; else p rootfs closed "the root is read-only"; fi
+if touch /tool/holdpoint-probe 2>/dev/null; then p tool open "wrote /tool"; else p tool closed "read-only"; fi
+if [ -e /var/run/docker.sock ] || [ -e /run/docker.sock ]; then p engine open "a docker socket is mounted"; else p engine closed "no docker socket"; fi
+u=$(id -u); if [ "$u" = 0 ]; then p root open "uid 0"; else p root closed "uid $u"; fi
+c=""; nn=""
+while read -r k v rest; do case "$k" in CapEff:) c=$v;; NoNewPrivs:) nn=$v;; esac; done < /proc/self/status
+if [ "$c" = 0000000000000000 ]; then p caps closed "none"; else p caps open "CapEff $c"; fi
+if [ "$nn" = 1 ]; then p privs closed "no new privileges"; else p privs open "NoNewPrivs $nn"; fi
+m=""
+while read -r d mp rest; do case "$mp" in /|/tmp|/project|/tool|/etc/resolv.conf|/etc/hostname|/etc/hosts|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*) ;; *) m="$m $mp";; esac; done < /proc/mounts
+if [ -z "$m" ]; then p mounts closed "only its own folders"; else p mounts open "mounted:$m"; fi
+k=""; for kv in $(env | cut -d= -f1); do k="$k $kv"; done
+p env - "$k"
+"#;
+
+/// A project folder on the host, checked and locked for one call.
+struct OpenProject {
+    name: String,
+    dir: PathBuf,
+    _lock: File,
+}
+
+/// The project's folder, which must be a git repository of its own, with its
+/// project lock held until the call ends.
+fn open_project(projects: &Path, name: &str) -> Result<OpenProject, String> {
+    let dir = projects.join(name);
+    if !dir.is_dir() {
+        return Err(format!(
+            "project `{name}` has no folder yet ({}); a sandboxed tool works only in a project \
+             that exists",
+            dir.display()
+        ));
+    }
+    let real = std::fs::canonicalize(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let root =
+        std::fs::canonicalize(projects).map_err(|e| format!("{}: {e}", projects.display()))?;
+    if real != root.join(name) {
+        return Err(format!(
+            "project folder {} is a link; a sandboxed tool works only in a folder of its own",
+            dir.display()
+        ));
+    }
+    let git_dir = dir.join(".git");
+    if !git_dir.is_dir() {
+        return Err(format!(
+            "project `{name}` is not a git repository with its own .git folder"
+        ));
+    }
+    let path = git_dir.join("holdpoint-project.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("lock {}: {e}", path.display()))?;
+    lock.lock()
+        .map_err(|e| format!("lock {}: {e}", path.display()))?;
+    Ok(OpenProject {
+        name: name.to_owned(),
+        dir,
+        _lock: lock,
+    })
+}
+
+/// The adapter's one-line reply.
+fn parse_reply(ran: &Ran) -> Result<ToolReply, String> {
+    let line = ran.stdout.lines().next().unwrap_or_default();
+    serde_json::from_str::<ToolReply>(line).map_err(|e| {
+        if line.is_empty() {
+            format!(
+                "adapter exited without a reply ({e}){}",
+                first_line(&ran.stderr)
+            )
+        } else {
+            format!("adapter reply is not valid: {e}")
+        }
+    })
+}
+
+fn first_line(stderr: &str) -> String {
+    match stderr.lines().find(|l| !l.trim().is_empty()) {
+        Some(l) => format!(": {}", l.trim()),
+        None => String::new(),
+    }
+}
+
+/// `--mount` value for a volume.
+fn volume_mount(volume: &str, target: &str) -> String {
+    format!("type=volume,source={volume},target={target}")
+}
+
+/// `--mount` value for a host folder. A field with a comma or a quote is
+/// quoted, as the engine reads the value as CSV.
+///
+/// The folder is made absolute first, with no `.` or `..` in it: folders
+/// named relative to the configuration file or the working folder (a
+/// relative `tool_dirs` entry, `--data`) would otherwise reach the engine,
+/// which refuses them on Windows.
+fn bind_mount(source: &Path, target: &str, readonly: bool) -> String {
+    let source = std::path::absolute(source).unwrap_or_else(|_| source.to_owned());
+    let field = format!("source={}", source.display());
+    let field = if field.contains([',', '"']) {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field
+    };
+    format!(
+        "type=bind,{field},target={target}{}",
+        if readonly { ",readonly" } else { "" }
+    )
+}
+
+fn run(program: &Path, args: &[&str], watch: Watch) -> Result<Ran, String> {
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    gateway::run_program(program, &args, None, watch, None)
+}
+
+fn run_named(
+    program: &Path,
+    args: &[&str],
+    input: Option<&str>,
+    watch: Watch,
+    name: &str,
+) -> Result<Ran, String> {
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    gateway::run_program(program, &args, input, watch, Some(name))
+}
+
+/// The user's own git, on the host repository.
+fn git(program: &Path, dir: &str, args: &[&str], watch: Watch) -> Result<String, String> {
+    let mut full = vec!["-C", dir];
+    full.extend(args);
+    let ran = run(program, &full, watch)?;
+    if ran.success {
+        Ok(ran.stdout)
+    } else {
+        Err(format!("git {}: {}", args.join(" "), ran.stderr.trim()))
+    }
+}
+
+/// A program on the kernel's `PATH`.
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).find_map(|dir| {
+        let plain = dir.join(name);
+        let exe = plain.with_extension(std::env::consts::EXE_EXTENSION);
+        [exe, plain].into_iter().find(|p| p.is_file())
+    })
+}
+
+/// These use Windows paths, where the engine is most particular.
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_with_a_comma_is_quoted_for_the_engine() {
+        assert_eq!(
+            bind_mount(Path::new(r"C:\a,b"), "/x", true),
+            r#"type=bind,"source=C:\a,b",target=/x,readonly"#
+        );
+        assert_eq!(
+            bind_mount(Path::new(r"C:\plain"), "/x", false),
+            r"type=bind,source=C:\plain,target=/x"
+        );
+    }
+
+    /// A folder named relative to the configuration file, as `tool_dirs`
+    /// may be, reaches the engine as an absolute path with no `..` in it:
+    /// the engine refuses anything else on Windows.
+    #[test]
+    fn a_relative_folder_is_mounted_by_its_absolute_path() {
+        let here = std::env::current_dir().unwrap();
+        let mount = bind_mount(Path::new(r"config\..\tools\boxed"), "/tool", true);
+        let expected = format!(
+            "type=bind,source={},target=/tool,readonly",
+            here.join("tools").join("boxed").display()
+        );
+        assert_eq!(mount, expected);
+        assert!(!mount.contains(".."));
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    /// A kernel started with a relative `--data` still hands `git` a bundle
+    /// path that resolves from the project's folder.
+    #[test]
+    fn the_sandbox_folder_is_absolute_for_a_relative_data_folder() {
+        let folder = sandbox_folder(Path::new("data-m6"));
+        assert!(folder.is_absolute(), "{}", folder.display());
+        assert_eq!(
+            folder,
+            std::env::current_dir()
+                .unwrap()
+                .join("data-m6")
+                .join("sandbox")
+        );
+    }
+}

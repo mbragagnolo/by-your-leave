@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/role.output_rejected/1",
+  "title": "role.output_rejected",
+  "description": "A role's proposal failed validation.",
+  "type": "object",
+  "properties": {
+    "role": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "reasons": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "attempt",
+    "reasons",
+    "role"
+  ],
+  "additionalProperties": false
+}

@@ -1,18 +1,19 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/prospero-kernel",
-    "crates/prospero-protocol",
-    "crates/prospero-agent",
-    "crates/prospero-probe",
-    "crates/prospero-model-scripted",
-    "crates/prospero-model-anthropic",
-    "crates/prospero-model-chat",
-    "crates/prospero-model-claude-code",
-    "crates/prospero-tool-workspace",
-    "crates/prospero-tool-scripted",
-    "crates/prospero-handler-scripted",
-    "crates/prospero-mcp",
+    "crates/holdpoint-kernel",
+    "crates/holdpoint-protocol",
+    "crates/holdpoint-agent",
+    "crates/holdpoint-probe",
+    "crates/holdpoint-model-scripted",
+    "crates/holdpoint-model-anthropic",
+    "crates/holdpoint-model-chat",
+    "crates/holdpoint-model-claude-code",
+    "crates/holdpoint-tool-workspace",
+    "crates/holdpoint-tool-scripted",
+    "crates/holdpoint-handler-scripted",
+    "crates/holdpoint-mcp",
+    "crates/holdpoint-migrate",
 ]
 
 [workspace.package]

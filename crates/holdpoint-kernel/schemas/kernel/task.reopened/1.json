@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/task.reopened/1",
+  "title": "task.reopened",
+  "description": "A completed task is sent back to be done again (K-4): a later task failed, and the fault is in this task's work. Its role is invoked again with the reasons, and every item after it in `reopens` is no longer done and runs again once it passes. `by`: the human answering a failed task, or the pack's route on a failed check.",
+  "type": "object",
+  "properties": {
+    "item": {
+      "type": "string",
+      "minLength": 1
+    },
+    "role": {
+      "type": "string",
+      "minLength": 1
+    },
+    "from": {
+      "type": "string",
+      "minLength": 1
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1
+    },
+    "by": {
+      "enum": ["human", "pack"]
+    },
+    "reopens": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "by",
+    "from",
+    "item",
+    "reasons",
+    "reopens",
+    "role"
+  ],
+  "additionalProperties": false
+}

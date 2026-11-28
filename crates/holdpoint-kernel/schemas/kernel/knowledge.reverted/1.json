@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/knowledge.reverted/1",
+  "title": "knowledge.reverted",
+  "description": "The human reverted the accepted knowledge update that caused this: the skill goes back to the version before it (FR-LRN-2).",
+  "type": "object",
+  "properties": {
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "additionalProperties": false
+}

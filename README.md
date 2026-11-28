@@ -1,8 +1,63 @@
-# Prospero
+# Holdpoint
 
-A domain-independent runtime in which groups of LLM agents complete tasks under an auditable, human-governed control loop.
+A runtime in which groups of LLM agents carry out work under a human-governed control loop. A pack, the domain-specific part, declares the roles, their tools and their limits. Holdpoint runs the agents, decides what each proposed action may do, asks a person when it must, and records everything.
 
-The design is in `docs/`: `REQUIREMENTS.md` (what it must do), `ARCHITECTURE.md` (how it is put together), `ROADMAP.md` (the milestones) and `DECISIONS.md` (what is settled, proposed and open).
+Holdpoint was called Prospero until `v0.12.1`. To move an installation, see [`docs/MIGRATING.md`](docs/MIGRATING.md).
+
+## How it differs from an agent framework
+
+Many tools coordinate agents: they route messages between models, keep a plan and call tools on the agents' behalf. Holdpoint assumes an agent may be wrong, misled or hostile, and builds the control loop around that:
+
+- **Agents run sandboxed.** Each role runs in its own process, in a Windows AppContainer with no network, no access to the log and no credentials. A role returns proposals; nothing it outputs has any effect until the kernel has checked and logged it. A tool that runs code a role wrote runs in a Linux container with no network. The kernel proves from inside each sandbox that every route out is closed before it runs anything there: an open route stops the kernel at start, and a tool sandbox it cannot prove runs nothing.
+- **Every action is gated by how irreversible it is.** Each tool declares a class, from 0 (reading) to 3 (cannot be undone); an undeclared tool is class 3. The class comes from the declaration and the arguments, never from the agent. Actions at or above a threshold wait for a person. A class 3 action is rejected until a person has enrolled a device to sign with; after that it needs a signed approval, then waits out a delay during which the approval can be withdrawn. Budgets, rate limits and a kill switch apply to all of them.
+- **The log is tamper-evident.** Every event is appended to one log: each model call in full, each proposal, decision, action and observation. It is never updated or deleted. Each event is chained to the one before by its hash, and each decision a person signs with Windows Hello names the head of the log, so a rewrite shows. `holdpoint verify` checks the chain and every signature.
+
+The kernel knows no domain: it names no pack, tool or business concept. The domain lives in packs, and one kernel runs several packs of different domains at once, each under its own grants and policy.
+
+## Quick start
+
+Holdpoint runs on Windows 11 for now (D-26). You need Rust, stable, and, only for tools that run in the tool sandbox, Docker Desktop with Linux containers.
+
+1. Build it:
+
+   ```
+   cargo build --release
+   ```
+
+2. Install the agent sandbox's network block, once, from a terminal run as administrator:
+
+   ```
+   target\release\holdpoint.exe sandbox install
+   ```
+
+3. Check the sandbox from the inside. Every route should be `closed`, apart from the known limits listed in `ARCHITECTURE.md` section 13:
+
+   ```
+   target\release\holdpoint.exe sandbox check --data .\data
+   ```
+
+4. Run a goal through a scripted model. No model is called and no API key is needed:
+
+   ```
+   target\release\holdpoint.exe run --data .\data --config examples\scripted.json --goal "Say hello" --until-idle
+   ```
+
+5. See what happened:
+
+   ```
+   target\release\holdpoint.exe verify --data .\data
+   ```
+
+`examples\` holds configurations for a real model (`anthropic.json`, which reads its key from the Windows credential store), a local model (`local.json`), the workspace tool (`workspace.json`), two packs on one kernel (`two-packs.json`) and the orchestrator (`orchestrated.json`). While a kernel runs, `holdpoint status`, `escalations`, `answer`, `kill` and the other commands talk to it; `holdpoint` with no arguments lists them. To chat with it from Claude Code, and to sign approvals with Windows Hello, see [`docs/CHAT_SETUP.md`](docs/CHAT_SETUP.md).
+
+## Documents
+
+The design is in `docs/`:
+- [`REQUIREMENTS.md`](docs/REQUIREMENTS.md): what it must do, with an ID for each requirement;
+- [`ARCHITECTURE.md`](docs/ARCHITECTURE.md): how it is put together;
+- [`ROADMAP.md`](docs/ROADMAP.md): the milestones and their exit criteria;
+- [`DECISIONS.md`](docs/DECISIONS.md): what is settled, what is proposed and what is open;
+- [`AGENTS.md`](docs/AGENTS.md): the rules for the coding agent that builds it.
 
 ## License
 

@@ -2,7 +2,7 @@
   "pack": "local",
   "adapters": {
     "chat": {
-      "command": "prospero-model-chat",
+      "command": "holdpoint-model-chat",
       "needs": [
         "ollama"
       ]

@@ -171,7 +171,7 @@ The stages of `CHAT_REQUIREMENTS.md` section 7. The product owner put stage A be
 - cancelling a client's own goals;
 - class 3 actions rejected;
 - the untrusted mark on what a client is given;
-- `prospero-mcp`, a stdio MCP server that is a client of the client channel;
+- `holdpoint-mcp`, a stdio MCP server that is a client of the client channel;
 - the documented Claude Code setup under a separate account.
 
 D-56 to D-59 cover this stage.
@@ -192,8 +192,8 @@ D-56 to D-59 cover this stage.
 - A class 3 action is rejected at every threshold and from every front end, and no escalation is raised.
 - Whatever a client is given that came from the environment carries the untrusted mark.
 - The sandbox self-test proves that an agent cannot open the client channel.
-- `prospero-mcp` drives the kernel in a test that speaks MCP over stdio as a chat app would. Its tool list holds exactly the client operations.
-- A manual check, recorded: from a separate account named as a client, the command line cannot reach the kernel, and Claude Code can, through `prospero-mcp`.
+- `holdpoint-mcp` drives the kernel in a test that speaks MCP over stdio as a chat app would. Its tool list holds exactly the client operations.
+- A manual check, recorded: from a separate account named as a client, the command line cannot reach the kernel, and Claude Code can, through `holdpoint-mcp`.
 
 **Requirements:** FR-MCP-1 to FR-MCP-6, FR-MCP-8 to FR-MCP-10, FR-AUTH-1, FR-AUTH-9 to FR-AUTH-11
 
@@ -210,7 +210,7 @@ D-64 to D-69 cover this stage.
 - signatures required on every authority operation once a device is enrolled, and `authority.refused`;
 - `signed` in each decision event, and `verify` checking every signature;
 - class 3 escalating again, with the per-pack delay and its withdrawal;
-- Windows Hello signing in `prospero`, which shows the kernel's view before the prompt;
+- Windows Hello signing in `holdpoint`, which shows the kernel's view before the prompt;
 - the documented setup, and a manual check.
 
 **Exit criteria**
@@ -223,7 +223,7 @@ D-64 to D-69 cover this stage.
 - The first device is enrolled only from an elevated caller, with User Account Control prompting. The new key must sign its own enrolment. A recovery revokes every device. The last device cannot be revoked.
 - Enrolment and revocation are logged with the signing device.
 - No private key is in the data folder or the log, and an agent cannot reach either channel.
-- A manual check, recorded: a device is enrolled with Windows Hello from an elevated `prospero`, an approval is signed with the prompt, and a process with no person present cannot get a signature.
+- A manual check, recorded: a device is enrolled with Windows Hello from an elevated `holdpoint`, an approval is signed with the prompt, and a process with no person present cannot get a signature.
 
 **Requirements:** FR-AUTH-2 to FR-AUTH-8, FR-DEV-1, FR-DEV-2, FR-DEV-5 to FR-DEV-7
 
@@ -260,7 +260,7 @@ Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in or
 **Exit criteria**
 - A sandboxed action runs only when the state is proven, whatever happened before it.
 - With no loaded pack granting a sandboxed tool, the kernel starts without calling the container engine, even when a sandboxed adapter is registered.
-- At start with a loaded pack granting one, and at the load of such a pack, the proof is attempted. With no engine reachable, the kernel starts or the pack loads, the state is unavailable, `prospero status` shows why, and the log records it.
+- At start with a loaded pack granting one, and at the load of such a pack, the proof is attempted. With no engine reachable, the kernel starts or the pack loads, the state is unavailable, `holdpoint status` shows why, and the log records it.
 - Pack load always succeeds, and its result reports the sandbox's state.
 - A proof at start that finds an open route still refuses the start (NFR-SEC-4).
 - Before a sandboxed action, the proof is attempted when the state is unproven or unavailable. If it fails for want of the engine, the action is held for the human with two answers, retry or stop. The hold is answered like any other: on the human channel, signed once a device is enrolled.
@@ -274,15 +274,20 @@ Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in or
 - Actions that need no sandbox run throughout, whatever the state.
 - `k1_sandboxed_tools` passes with `--include-ignored`, and every invariant test stays.
 
-### Step 3. Rename to Holdpoint (P-27, supersedes D-23)
+### Step 3. Rename to Holdpoint (D-72, supersedes D-23)
 
-**Build:** set by the product owner's brief, to come.
+**Built** (D-72, B-92), but for the migration of the product owner's own installation, which waits for the product owner.
 
-**Exit criteria** (the brief may add to them)
-- The new name is checked for conflicts with existing crates, repositories and trademarks before anything is published under it, as D-23 asks.
-- No `prospero` is left in the crates, binaries, pipe names, data paths, Docker volume names, Windows Hello key names or documents, but in the history: the decision log, the milestone records and the release tags.
-- An installation made under the old name either moves to the new one by a documented step, or is said not to.
-- `shoggoth` is told the new binary and repository names before the first release under the new name, so it can move its pin and its documents.
+**Build:** the crates as `holdpoint-*` and the command as `holdpoint`, with every pipe, profile, container, volume, credential and lock name following; `holdpoint-migrate`; a top-level README; a list of where the public documents name the product owner's own machines and repositories; a release.
+
+**Exit criteria**
+- `cargo search holdpoint` finds no crate of that name, before anything changes. Repositories and trademarks are checked before anything is published under the name (D-23).
+- No `prospero` is left in the crates, binaries, pipe names, data paths, Docker names or documents, but in the history (the decision log, the milestone records, the spike reports, the release tags) in what is already written (the log's events, the signed statements' purpose, the Windows Hello keys of devices enrolled before the rename), and in what moves an installation from the old name (`holdpoint-migrate`, `MIGRATING.md`, `holdpoint sandbox remove-old`).
+- No event in an existing log is rewritten, and no protocol version changes. A log written before the rename opens and verifies, its signatures included.
+- A device enrolled before the rename signs without enrolling again.
+- `holdpoint-migrate` shows what it would do and changes nothing without `--apply`; with it, it moves the stored credentials (never printing a secret), the Claude Code adapter's home and the old sandbox profile, and refuses while a kernel of either name runs. It lists what it leaves to the owner: the network block for the renamed AppContainer, the client accounts' Claude Code registration, the configuration's old names.
+- A README at the top says what Holdpoint is, how it differs from tools that only coordinate agents, how to start, and the license.
+- A release is tagged under the new name, and `shoggoth` is given the new binary and repository names and the new pin.
 
 ### Step 4. Second P-25 spike
 
@@ -305,7 +310,7 @@ Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in or
 - The probe's mount is read-only to the container's side; the bundle comes back through a writable folder outside the data folder, or with no mount at all.
 - Every git command the kernel runs on a project passes `-c safe.directory=<project>`, for projects under the configured `projects` folder only.
 - The agent sandbox's self-test passes inside the service, every route closed. The screen-capture route is reported closed, not as a known limit.
-- From the owner's account, `prospero` works as a client of the human channel: status, approvals signed with Windows Hello, and a device's enrolment.
+- From the owner's account, `holdpoint` works as a client of the human channel: status, approvals signed with Windows Hello, and a device's enrolment.
 - The model adapters' credentials are kept in the kernel account's store.
 - With no one signed in and no container engine, the kernel keeps running under step 2's rule.
 - The set-up is documented, and a manual check is recorded.

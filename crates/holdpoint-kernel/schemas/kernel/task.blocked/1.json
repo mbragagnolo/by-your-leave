@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/task.blocked/1",
+  "title": "task.blocked",
+  "description": "A task waits on a need. The need names no provider.",
+  "type": "object",
+  "properties": {
+    "need": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "need"
+  ],
+  "additionalProperties": false
+}

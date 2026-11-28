@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "holdpoint:kernel/sample.reviewed/1",
+  "title": "sample.reviewed",
+  "description": "The human reviewed the sampled action that caused this.",
+  "type": "object",
+  "properties": {
+    "verdict": {
+      "enum": [
+        "ok",
+        "concern"
+      ]
+    },
+    "note": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "verdict"
+  ],
+  "additionalProperties": false
+}

@@ -1,7 +1,7 @@
 {
   "pack": "hello",
   "adapters": {
-    "anthropic": { "command": "prospero-model-anthropic" }
+    "anthropic": { "command": "holdpoint-model-anthropic" }
   },
   "models": {
     "opus": {
