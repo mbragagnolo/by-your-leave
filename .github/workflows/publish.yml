@@ -4,9 +4,10 @@ name: Publish
 # approves the run in the `crates-io` environment (D-75). There is no stored
 # token: crates.io Trusted Publishing gives the job one that expires.
 #
-# Every crate has the workspace's version, so a release publishes them all. If
-# a run fails part way, publish what is left by hand, `cargo publish -p NAME`:
-# a version already published cannot be published again.
+# Every crate has the workspace's version, so a release publishes them all. A
+# version already published cannot be published again, so a run publishes only
+# what crates.io does not have yet: after a run fails part way, fix the cause
+# and re-run the failed job.
 on:
   push:
     tags: ["v*"]
@@ -38,10 +39,40 @@ jobs:
             echo "::error::the tag is $GITHUB_REF_NAME, but the workspace is at $version"
             exit 1
           fi
+      - name: List what is not on crates.io yet
+        id: missing
+        run: |
+          set -euo pipefail
+          crates=$(cargo metadata --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.publish != []) | "\(.name) \(.version)"')
+          args=""
+          while read -r name version; do
+            index="$RUNNER_TEMP/index.json"
+            status=$(curl -sS -o "$index" -w '%{http_code}' "https://index.crates.io/${name:0:2}/${name:2:2}/$name")
+            case "$status" in
+              200)
+                if jq -r .vers "$index" | grep -Fxq "$version"; then
+                  echo "$name $version: published already"
+                  continue
+                fi
+                ;;
+              404) ;;
+              *)
+                echo "::error::index.crates.io answered $status for $name"
+                exit 1
+                ;;
+            esac
+            echo "$name $version: to publish"
+            args="$args -p $name"
+          done <<< "$crates"
+          echo "args=$args" >> "$GITHUB_OUTPUT"
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
+        if: steps.missing.outputs.args != ''
       - name: Publish
+        if: steps.missing.outputs.args != ''
         timeout-minutes: 20
-        run: cargo publish --workspace --locked
+        # Cargo publishes the named crates in dependency order.
+        run: cargo publish --locked ${{ steps.missing.outputs.args }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
