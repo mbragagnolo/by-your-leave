@@ -12,7 +12,7 @@ exclude = ["tests/"]
 
 [dependencies]
 jsonschema = { version = "0.63.1", default-features = false }
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = "0.43.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 rsa = { version = "0.10.0", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
@@ -20,6 +20,12 @@ sha2 = "0.11.1"
 thiserror = "2.0.21"
 by-your-leave-protocol.workspace = true
 uuid = { version = "1.29.3", features = ["v4", "v7", "serde"] }
+
+[features]
+default = ["bundled-sqlite"]
+# SQLite is compiled into the kernel. Without this feature, the system's
+# SQLite is linked instead.
+bundled-sqlite = ["rusqlite/bundled"]
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -52,5 +58,8 @@ windows = { version = "0.62.2", features = [
 ] }
 
 # It runs on Windows (D-26), so its documentation is built for Windows.
+# docs.rs has no C toolchain for that target, so it builds without the
+# bundled SQLite: documentation is never linked.
 [package.metadata.docs.rs]
 default-target = "x86_64-pc-windows-msvc"
+no-default-features = true
