@@ -1,8 +1,9 @@
 [package]
 name = "by-your-leave-handler-scripted"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [[bin]]
@@ -10,5 +11,5 @@ name = "byleave-handler-scripted"
 path = "src/main.rs"
 
 [dependencies]
-by-your-leave-protocol = { path = "../by-your-leave-protocol" }
+by-your-leave-protocol.workspace = true
 serde_json = "1.0.154"

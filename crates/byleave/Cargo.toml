@@ -1,9 +1,11 @@
 [package]
 name = "byleave"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+publish = true
 description = "The command line of By Your Leave: runs the kernel and talks to it."
 
 [[bin]]
@@ -11,6 +13,6 @@ name = "byleave"
 path = "src/main.rs"
 
 [dependencies]
-by-your-leave = { path = "../by-your-leave" }
+by-your-leave.workspace = true
 serde = "1.0.229"
 serde_json = "1.0.154"

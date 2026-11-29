@@ -1,14 +1,16 @@
 [package]
 name = "by-your-leave-model-scripted"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+description = "A model adapter for By Your Leave that answers from rules instead of calling a model, for tests and dry runs."
+publish = true
 
 [[bin]]
 name = "byleave-model-scripted"
 path = "src/main.rs"
 
 [dependencies]
-by-your-leave-protocol = { path = "../by-your-leave-protocol" }
+by-your-leave-protocol.workspace = true
 serde_json = "1.0.154"

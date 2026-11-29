@@ -1,16 +1,18 @@
 [package]
 name = "by-your-leave-model-anthropic"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+description = "By Your Leave's model adapter for the Anthropic API."
+publish = true
 
 [[bin]]
 name = "byleave-model-anthropic"
 path = "src/main.rs"
 
 [dependencies]
-by-your-leave-protocol = { path = "../by-your-leave-protocol" }
+by-your-leave-protocol.workspace = true
 serde_json = "1.0.154"
 ureq = "3.5.2"
 

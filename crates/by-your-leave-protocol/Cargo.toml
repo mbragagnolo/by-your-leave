@@ -1,9 +1,11 @@
 [package]
 name = "by-your-leave-protocol"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+description = "The messages By Your Leave's kernel, agents, model adapters, tools and front ends exchange, one line of JSON each."
+publish = true
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
