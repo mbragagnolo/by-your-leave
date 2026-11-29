@@ -3,6 +3,10 @@
 //! tool's, through the git variables the kernel gives every tool process;
 //! a sandboxed tool's, through the container's (`k1_sandboxed_tools`). The
 //! identity in force is logged when it changes.
+//!
+//! A kernel opens on Windows only (D-26); the configuration's check runs
+//! everywhere.
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
 use by_your_leave::config::Config;
 use by_your_leave::kernel::{Kernel, KernelOptions};
@@ -133,6 +137,7 @@ fn shoggoth() -> Value {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg(windows)]
 fn a_write_and_its_undo_are_by_the_installation() {
     let dir = tempfile::tempdir().unwrap();
     let ws = workspace(dir.path());
@@ -164,6 +169,7 @@ fn a_write_and_its_undo_are_by_the_installation() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg(windows)]
 fn without_the_key_commits_are_by_by_your_leave() {
     let dir = tempfile::tempdir().unwrap();
     let ws = workspace(dir.path());
@@ -183,6 +189,7 @@ fn without_the_key_commits_are_by_by_your_leave() {
 // ---------------------------------------------------------------------------
 
 #[test]
+#[cfg(windows)]
 fn the_identity_is_logged_when_it_changes_and_only_then() {
     let dir = tempfile::tempdir().unwrap();
     let ws = workspace(dir.path());
