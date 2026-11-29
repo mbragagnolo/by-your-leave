@@ -210,7 +210,7 @@ Every check passed.
 - The sync and the workspace tool's commands passed as the kernel's account, and the owner's `git status` and `git fsck` were clean afterwards.
 - The kernel's account could not read a canary file at the profile's root, and could not list the profile's root, `Documents`, `Desktop` or `AppData`.
 
-**What it means for step 5.**
+**What it means for step 5** (hardened mode, since postponed: `ROADMAP.md`, "Possible improvements").
 - The fix proposed above holds: every git command on a project names it with `-c safe.directory=<project>`, adapters keep their cleared environment, and neither account needs git settings.
 - A project can be anywhere, the owner's profile included, provided its folder has an explicit inherited rule for both accounts.
 - Who owns a file the kernel writes does not matter while both accounts' access comes from that rule.

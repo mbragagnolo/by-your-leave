@@ -60,6 +60,19 @@ cargo install byleave by-your-leave-agent by-your-leave-model-scripted
 
 Add the adapters you use: `by-your-leave-model-anthropic`, `by-your-leave-model-chat`, `by-your-leave-model-claude-code`, `by-your-leave-tool-workspace` and `by-your-leave-mcp`. The kernel looks for the agent and the adapters in the folder `byleave` runs from, so install them all to the same place, Cargo's `bin` folder by default. The example configurations and packs come with the repository, not with the crates.
 
+## Known limitations
+
+The agents are sandboxed; you are not. These are the limits that matter most in use. The full list is in [`ARCHITECTURE.md`](docs/ARCHITECTURE.md), section 13.
+
+- **The kernel runs as your own account** (D-69). The agents cannot reach the log or the credentials, but any other program running as you can. Such a program can:
+  - write the data folder, and so rewrite the log. The hash chain shows a rewrite of anything before the last decision you signed. It does not show a rewrite of what came after it, or a log cut short.
+  - read the credentials stored for your account, the model keys among them;
+  - ask Windows Hello to sign. The prompt asks only whether you are there, not what is being signed, so answer a prompt only for a command you started yourself.
+- **An agent can see your screen** (D-44). Windows lets any AppContainer open your desktop and copy what is on it. The agents' own windows stay off your screen and the clipboard is closed to them, but this route stays open, and the sandbox's self-test reports it as a known limit. Tools that run code a role wrote run in the tool sandbox, which has no such route.
+- **git still runs a repository's filter, merge and diff drivers** (D-76). Every git command on a project turns off the repository's hooks and the settings that start a program, but not the drivers that `.gitattributes` names and the repository's own configuration defines. An agent cannot define one, since no tool writes into `.git` for it. Anyone else who can write the project's `.git` can, and today that is only you.
+- **Sandboxed tools need Docker Desktop, signed in.** Docker Desktop's engine runs only while you are signed in. Without it, a sandboxed action is held for you to retry or stop, and everything else keeps running (D-71).
+- **Hardened mode is designed, not built** (P-25). It would run the kernel as a Windows service under an account of its own, so that programs running as you can no longer reach the log or the credentials, and it would close the screen route. Two spikes showed that it works. It is postponed, and the default installation stays as above. It would not make running while no one is signed in possible, as Docker Desktop's engine would still be gone. See [`ROADMAP.md`](docs/ROADMAP.md), "Possible improvements".
+
 ## Documents
 
 The design is in `docs/`:

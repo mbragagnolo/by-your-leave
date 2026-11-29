@@ -302,7 +302,31 @@ Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in or
 - A project in the owner's profile, with an explicit inherited rule for both accounts on its folder, syncs. The rest of the profile stays closed to the kernel's account.
 - The spike's account, service, folders and Docker volumes are gone afterwards.
 
-### Step 5. Hardened mode (P-25, amends D-69)
+Hardened mode, planned as step 5, was postponed by the product owner on 2026-11-29 and moved to the possible improvements below. The `.git` patch and P-34 (D-76, B-97) shipped in its place, as v0.13.3.
+
+### Step 5. Backlog, proposals only
+
+Recorded, not scheduled. Each needs the product owner's confirmation before it is planned.
+
+- (a) Adapters are fully trusted code, and each declares its network destinations in `tool.json` (P-28).
+- (b) A client library crate that renders the canonical approval view, with signed statements a person can read (P-29).
+- (c) A pack author's guide (P-30).
+- (d) Chat stage C, as in the chat track above. It still waits on Q-18, Q-20, P-17 and P-18.
+
+**Exit criteria:** each is a row of `DECISIONS.md`.
+
+## Possible improvements
+
+Designed, not scheduled, and not to be built until the product owner takes one up.
+
+### Hardened mode (P-25, would amend D-69)
+
+**Status:** postponed by the product owner on 2026-11-29. P-25 stays Proposed.
+
+**Background:**
+- Both spikes are in `docs/spikes/P-25-kernel-service.md`: the first (2026-11-28) from "Results" to "Recommendation", the second (2026-11-29) under "Second spike: the four checks left open". Their scripts are on the branches `spike/kernel-service` and `spike/p25-second`.
+- Open: Q-30, whether hardened mode refuses a project whose own configuration defines a filter, merge or diff driver. Today such drivers are a known limit (D-76; `ARCHITECTURE.md`, section 13), and in hardened mode they would let a process running as the owner get code run as the kernel's account.
+- Not tested: a virtual service account (`NT SERVICE\...`) in place of an account with a password.
 
 **Build:** running the kernel as a Windows service under an account of its own, as an option of the installation. The owner's account becomes a client of the human channel. Both tool-sandbox mounts move out of the data folder. The default installation stays as D-69 has it.
 
@@ -315,18 +339,8 @@ Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in or
 - From the owner's account, `byleave` works as a client of the human channel: status, approvals signed with Windows Hello, and a device's enrolment.
 - The model adapters' credentials are kept in the kernel account's store.
 - With no one signed in and no container engine, the kernel keeps running under step 2's rule.
+- Q-30 is answered, and what it settles has a test.
 - The set-up is documented, and a manual check is recorded.
-
-### Step 6. Backlog, proposals only
-
-Recorded, not scheduled. Each needs the product owner's confirmation before it is planned.
-
-- (a) Adapters are fully trusted code, and each declares its network destinations in `tool.json` (P-28).
-- (b) A client library crate that renders the canonical approval view, with signed statements a person can read (P-29).
-- (c) A pack author's guide (P-30).
-- (d) Chat stage C, as in the chat track above. It still waits on Q-18, Q-20, P-17 and P-18.
-
-**Exit criteria:** each is a row of `DECISIONS.md`.
 
 ## Deliberately deferred
 
