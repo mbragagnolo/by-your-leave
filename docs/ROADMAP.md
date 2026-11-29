@@ -276,7 +276,7 @@ Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in or
 
 ### Step 3. Rename to By Your Leave (D-72, supersedes D-23)
 
-**Built** (D-72, B-92), but for the migration of the product owner's own installation, which waits for the product owner.
+**Done** (D-72, B-92). The product owner's own installation was moved on 2026-11-29: `byleave-migrate` applied, the new network block installed and Prospero's removed, the projects' old locks deleted, and the old programs and Docker volumes cleared.
 
 **Build:** the crates as `by-your-leave` (the kernel), `byleave` (the command) and `by-your-leave-*`, and the programs as `byleave` and `byleave-*`, with every pipe, profile, container, volume, credential and lock name following; `byleave-migrate`; a top-level README; a list of where the public documents name the product owner's own machines and repositories; a release.
 
