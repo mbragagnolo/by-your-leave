@@ -1,15 +1,17 @@
 [package]
 name = "by-your-leave-agent"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+description = "The agent process of By Your Leave: each role's runtime, run inside the agent sandbox."
+publish = true
 
 [[bin]]
 name = "byleave-agent"
 path = "src/main.rs"
 
 [dependencies]
-by-your-leave-protocol = { path = "../by-your-leave-protocol" }
-by-your-leave-probe = { path = "../by-your-leave-probe" }
+by-your-leave-protocol.workspace = true
+by-your-leave-probe.workspace = true
 serde_json = "1.0.154"

@@ -1,8 +1,9 @@
 [package]
 name = "by-your-leave-migrate"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 # Moves an installation made under the first name, Prospero (D-72). A
@@ -14,7 +15,7 @@ name = "byleave-migrate"
 path = "src/main.rs"
 
 [dependencies]
-by-your-leave = { path = "../by-your-leave" }
+by-your-leave.workspace = true
 
 [dev-dependencies]
 tempfile = "3.27.0"

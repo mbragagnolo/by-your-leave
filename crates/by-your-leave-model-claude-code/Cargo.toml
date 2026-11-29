@@ -1,16 +1,18 @@
 [package]
 name = "by-your-leave-model-claude-code"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+description = "By Your Leave's model adapter that runs headless Claude Code on the user's subscription."
+publish = true
 
 [[bin]]
 name = "byleave-model-claude-code"
 path = "src/main.rs"
 
 [dependencies]
-by-your-leave-protocol = { path = "../by-your-leave-protocol" }
+by-your-leave-protocol.workspace = true
 serde_json = "1.0.154"
 
 [target.'cfg(windows)'.dependencies]

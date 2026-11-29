@@ -1,12 +1,14 @@
 [package]
 name = "by-your-leave-probe"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+description = "The probes By Your Leave's agent runs inside its sandbox, to show that every route out is closed."
+publish = true
 
 [dependencies]
-by-your-leave-protocol = { path = "../by-your-leave-protocol" }
+by-your-leave-protocol.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
@@ -17,3 +19,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_StationsAndDesktops",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# It runs on Windows (D-26), so its documentation is built for Windows.
+[package.metadata.docs.rs]
+default-target = "x86_64-pc-windows-msvc"
