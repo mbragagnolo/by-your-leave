@@ -64,6 +64,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("action.undone", 2),
     ("project.synced", 1),
     ("tool_sandbox.changed", 1),
+    ("commit_identity.changed", 1),
     ("observation.recorded", 1),
     // Sampled review (FR-POL-8)
     ("review.sampled", 1),

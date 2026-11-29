@@ -36,12 +36,12 @@ The project was renamed By Your Leave in D-72. `v0.12.1` was the last release un
    ```
 
    It refuses while a kernel of either name is running. It shows:
-   - each enrolled device, and whether its key is found;
+   - each enrolled device, and whether its key is found. A log no kernel has opened since an older store format (before v0.10) cannot be read yet: the step says so and the others go on. It only reports, and the key is found under its old name either way, so carry on; run the dry run again after the kernel's first start if you want the list;
    - the stored credentials it would move;
    - the Claude Code adapter's home it would move;
    - the old sandbox profile it would delete;
    - this kernel's old Docker volumes;
-   - each line of the configuration that still names Prospero.
+   - each line of the configuration that still names Prospero: a credential, a program, or the Claude Code adapter's old home. A folder of yours whose name only contains the word, such as a clone named after the project, did not change and is not listed.
 
 4. **Apply it**, in an ordinary terminal, as the owner:
 

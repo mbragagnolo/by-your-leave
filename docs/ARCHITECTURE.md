@@ -170,7 +170,7 @@ Answer escalations, change policy, engage the kill switch, read and search the l
 **The project-write convention.** A tool that changes a project follows these rules, so that every change can be undone and no two tools trip over each other:
 
 1. Hold the project lock, `.git/byleave-project.lock`, for the whole call.
-2. Make one commit per action, as `By Your Leave <byleave@localhost>`, and report it in the result.
+2. Make one commit per action, and report it in the result. A tool need not set who the commit is by: the kernel gives every tool the installation's identity, `commit_identity` in the configuration, as git's `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables, which git takes first, and the tool sandbox sets the same in every container (D-74). Without it, commits are by `By Your Leave <byleave@localhost>`. The identity in force is logged as `commit_identity.changed` whenever it changes.
 3. Undo is `git revert` of that commit.
 4. Never rewrite history, and never leave changes uncommitted.
 5. Keep the line-ending rule in the repository's own `.gitattributes`, not in a user's git settings, which a tool in the sandbox never reads.
@@ -245,7 +245,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 | Learning | `knowledge.proposed`, `knowledge.accepted`, `knowledge.rejected`, `knowledge.reverted` |
 | Audit | `replay.finished` (FR-AUD-2), `retention.applied` (D-60) |
 | Time | `timer.set`, `timer.fired` |
-| Setup | `pack.loaded`, `pack.removed`, `tool.registered`, `skill.registered` |
+| Setup | `pack.loaded`, `pack.removed`, `tool.registered`, `skill.registered`, `commit_identity.changed` (D-74) |
 
 Packs add subtypes, for example a content pack's `draft.produced` as a subtype of `work.produced`. The kernel acts on the kernel type and ignores the rest.
 

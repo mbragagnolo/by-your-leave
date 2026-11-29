@@ -286,6 +286,10 @@ impl Workspace {
         Ok(file)
     }
 
+    /// The identity here is By Your Leave's own (B-35). The kernel gives
+    /// every tool the installation's as `GIT_AUTHOR_*` and `GIT_COMMITTER_*`
+    /// (D-74), which git takes first, so this one holds only when the tool
+    /// runs without them.
     fn git(&self, args: &[&str]) -> Result<String, String> {
         let out = Command::new("git")
             .arg("-C")

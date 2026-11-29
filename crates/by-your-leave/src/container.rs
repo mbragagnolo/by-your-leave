@@ -45,8 +45,6 @@ const USER: &str = "1000:1000";
 pub const PROJECT_MOUNT: &str = "/project";
 /// Where a container sees its adapter's folder.
 pub const TOOL_MOUNT: &str = "/tool";
-/// The identity of the commits tools make, as for every By Your Leave commit (B-35).
-const COMMITTER: (&str, &str) = ("By Your Leave", "byleave@localhost");
 /// The branch the clone works on.
 const BRANCH: &str = "byleave";
 
@@ -64,6 +62,55 @@ const PASSED_ENV: [&str; 10] = [
     "GIT_COMMITTER_NAME",
     "GIT_COMMITTER_EMAIL",
 ];
+
+/// The author and committer of every commit the kernel makes or causes
+/// (D-74): an installation's, set once in its configuration. Without it,
+/// By Your Leave's own (B-35). It lives here, beside the only other code
+/// that names the projects' versioning backend (invariant 12, D-44).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitIdentity {
+    pub name: String,
+    pub email: String,
+}
+
+impl Default for CommitIdentity {
+    fn default() -> Self {
+        Self {
+            name: "By Your Leave".into(),
+            email: "byleave@localhost".into(),
+        }
+    }
+}
+
+impl CommitIdentity {
+    /// Git takes these before any `user.name` or `user.email`, a tool's own
+    /// `-c` included, so every process given them commits as this identity.
+    pub fn env(&self) -> [(&'static str, &str); 4] {
+        [
+            ("GIT_AUTHOR_NAME", &self.name),
+            ("GIT_AUTHOR_EMAIL", &self.email),
+            ("GIT_COMMITTER_NAME", &self.name),
+            ("GIT_COMMITTER_EMAIL", &self.email),
+        ]
+    }
+
+    /// Git refuses an empty name, and a line break, `<` or `>` would break
+    /// the `Name <email>` line it writes. The configuration's check.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        for (field, v) in [("name", &self.name), ("email", &self.email)] {
+            if v.trim().is_empty() {
+                return Err(format!("config: `commit_identity.{field}` is empty"));
+            }
+            if v.contains(['\n', '\r', '<', '>']) {
+                return Err(format!(
+                    "config: `commit_identity.{field}` may not hold a line break, `<` or `>`"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// One sync between a project and its clone in the sandbox, for the log
 /// (`project.synced`, D-44). The kernel logs every one, refused ones too.
@@ -95,6 +142,8 @@ pub struct ToolSandbox {
     /// Arguments added to every container. Only the tests that prove the
     /// self-test catches a leak set them.
     insecure_args: Vec<String>,
+    /// Who the commits tools make are by: the installation's (D-74).
+    committer: CommitIdentity,
 }
 
 type Watched<'a> = (&'a Supervisor, Option<EventId>, Kind);
@@ -165,6 +214,7 @@ pub fn prove(
     projects: Option<PathBuf>,
     images: BTreeMap<String, String>,
     insecure_args: Vec<String>,
+    committer: CommitIdentity,
 ) -> Proof {
     let Some(docker) = docker else {
         return Proof::Unavailable(
@@ -176,10 +226,11 @@ pub fn prove(
         Ok(e) => e,
         Err(e) => return Proof::Unavailable(e),
     };
-    let sandbox = match ToolSandbox::prepare(docker, data_dir, projects, images, insecure_args) {
-        Ok(s) => s,
-        Err(e) => return Proof::Unavailable(e),
-    };
+    let sandbox =
+        match ToolSandbox::prepare(docker, data_dir, projects, images, insecure_args, committer) {
+            Ok(s) => s,
+            Err(e) => return Proof::Unavailable(e),
+        };
     let reports = match sandbox.self_test() {
         Ok(r) => r,
         Err(e) => return Proof::Unavailable(e),
@@ -210,6 +261,7 @@ impl ToolSandbox {
         projects: Option<PathBuf>,
         images: BTreeMap<String, String>,
         insecure_args: Vec<String>,
+        committer: CommitIdentity,
     ) -> Result<Self, String> {
         let docker = docker.to_owned();
         let git = find_on_path("git").ok_or("the tool sandbox needs `git` on PATH")?;
@@ -269,6 +321,7 @@ impl ToolSandbox {
             images,
             image_env,
             insecure_args,
+            committer,
         };
         sb.remove_stale()?;
         Ok(sb)
@@ -327,12 +380,7 @@ impl ToolSandbox {
         ]
         .map(str::to_owned)
         .into();
-        for (k, v) in [
-            ("GIT_AUTHOR_NAME", COMMITTER.0),
-            ("GIT_AUTHOR_EMAIL", COMMITTER.1),
-            ("GIT_COMMITTER_NAME", COMMITTER.0),
-            ("GIT_COMMITTER_EMAIL", COMMITTER.1),
-        ] {
+        for (k, v) in self.committer.env() {
             a.push("-e".into());
             a.push(format!("{k}={v}"));
         }

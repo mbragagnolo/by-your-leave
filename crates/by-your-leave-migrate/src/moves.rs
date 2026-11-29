@@ -51,15 +51,35 @@ pub fn move_folder(old: &Path, new: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+/// The names the rename changed that a configuration can hold: a stored
+/// credential, a program, and the Claude Code adapter's default home, which
+/// step 3 moves. A folder of the owner's that only contains the word, such as
+/// a clone named after the project, did not change and is not listed.
+const OLD_NAMES: &[&str] = &[
+    "prospero/",
+    "prospero.exe",
+    "prospero-agent",
+    "prospero-mcp",
+    "prospero-model-",
+    "prospero-tool-",
+    "prospero-handler-",
+    r"\prospero\claude-code",
+];
+
 /// The lines of a configuration file that still name the old project: a
-/// credential, an adapter's program, a folder. They are shown, not changed.
+/// credential, an adapter's program, the adapter's moved home. They are
+/// shown, not changed.
 pub fn old_names_in(config: &Path) -> Result<Vec<(usize, String)>, String> {
     let text =
         std::fs::read_to_string(config).map_err(|e| format!("read {}: {e}", config.display()))?;
     Ok(text
         .lines()
         .enumerate()
-        .filter(|(_, l)| l.to_lowercase().contains("prospero"))
+        .filter(|(_, l)| {
+            // JSON escapes a backslash, so `\\` in the file is one in the path.
+            let l = l.to_lowercase().replace(r"\\", r"\");
+            OLD_NAMES.iter().any(|n| l.contains(n))
+        })
         .map(|(i, l)| (i + 1, l.trim().to_owned()))
         .collect())
 }
@@ -303,6 +323,37 @@ mod tests {
         assert_eq!(
             found,
             [(2, "\"api_key_credential\": \"prospero/x\",".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_folder_that_only_contains_the_old_name_is_not_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("c.json");
+        std::fs::write(
+            &cfg,
+            concat!(
+                "{\n",
+                r#"  "tools": "F:\\Projects\\prospero-pinned\\tools","#,
+                "\n",
+                r#"  "data": "D:\\prospero\\data","#,
+                "\n",
+                r#"  "command": "Prospero-Model-Anthropic","#,
+                "\n",
+                r#"  "home": "C:\\Users\\o\\AppData\\Local\\prospero\\claude-code""#,
+                "\n}\n"
+            ),
+        )
+        .unwrap();
+        let lines: Vec<usize> = old_names_in(&cfg)
+            .unwrap()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(
+            lines,
+            [4, 5],
+            "the program and the moved home, not the folders"
         );
     }
 }
