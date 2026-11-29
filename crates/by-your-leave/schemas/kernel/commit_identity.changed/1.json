@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/commit_identity.changed/1",
+  "title": "commit_identity.changed",
+  "description": "The author and committer of every commit the kernel makes or causes, from now on (D-74): the configuration's `commit_identity`. Logged at start when it is not the one the log last recorded; a log that records none had By Your Leave's own, `By Your Leave <byleave@localhost>`.",
+  "type": "object",
+  "properties": {
+    "name": { "type": "string", "minLength": 1 },
+    "email": { "type": "string", "minLength": 1 }
+  },
+  "required": ["name", "email"],
+  "additionalProperties": false
+}

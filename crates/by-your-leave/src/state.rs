@@ -57,6 +57,8 @@ pub struct State {
     pub timers: BTreeMap<EventId, TimerState>,
     /// Configuration warnings already logged.
     pub warnings: BTreeSet<String>,
+    /// The commit identity the log last recorded (D-74); `None`: the default.
+    pub commit_identity: Option<crate::config::CommitIdentity>,
     /// Policy values a human set: (scope, key) -> value.
     pub policy: BTreeMap<(String, String), Value>,
     /// The reason the kill switch was engaged, while it is.
@@ -740,6 +742,12 @@ impl State {
             }
             "config.warning" => {
                 self.warnings.insert(text("message"));
+            }
+            "commit_identity.changed" => {
+                self.commit_identity = Some(crate::config::CommitIdentity {
+                    name: text("name"),
+                    email: text("email"),
+                });
             }
             "role.output_rejected" => {
                 if let Some(c) = e.caused_by

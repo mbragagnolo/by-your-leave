@@ -14,6 +14,8 @@ use sha2::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+/// The configuration's `commit_identity` (D-74).
+pub use crate::container::CommitIdentity;
 use crate::log::{Catalogue, Scope};
 
 /// The configuration file as written.
@@ -77,6 +79,9 @@ struct ConfigFile {
     /// The learner (FR-LRN-1), if the installation has one.
     #[serde(default)]
     learner: Option<LearnerFile>,
+    /// The name and email of every commit the kernel makes or causes (D-74).
+    #[serde(default)]
+    commit_identity: CommitIdentity,
 }
 
 /// The learner as the configuration file gives it (FR-LRN-1): a model or a
@@ -222,6 +227,8 @@ pub struct Config {
     /// Failures of one check on one role's work that wake the learner
     /// (FR-LRN-1); 0 when there is no learner.
     pub learn_after_failures: u32,
+    /// Who every commit the kernel makes or causes is by (D-74).
+    pub commit_identity: CommitIdentity,
 }
 
 /// One pack as the kernel runs it (FR-PACK-1): its roles, criteria and
@@ -801,6 +808,7 @@ impl Config {
             max_goal_depth: file.max_goal_depth,
             clients: file.clients,
             learn_after_failures: 0,
+            commit_identity: file.commit_identity,
         };
         config.check()?;
         if names.iter().any(|n| n == ORCHESTRATOR) {
@@ -1089,6 +1097,7 @@ impl Config {
                         max_goal_depth must be at least 1"
                 .into());
         }
+        self.commit_identity.check()?;
         let mut names = std::collections::BTreeSet::new();
         let mut accounts = std::collections::BTreeSet::new();
         for c in &self.clients {

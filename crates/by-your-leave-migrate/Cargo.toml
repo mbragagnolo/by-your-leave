@@ -18,6 +18,8 @@ path = "src/main.rs"
 by-your-leave.workspace = true
 
 [dev-dependencies]
+# To write a log store in an older format.
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 tempfile = "3.27.0"
 uuid = { version = "1.29.3", features = ["v7"] }
 

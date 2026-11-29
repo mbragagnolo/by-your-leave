@@ -54,7 +54,7 @@ fn data_dir(args: &[String]) -> Result<PathBuf, String> {
 /// The migration (D-72): see `moves.rs`.
 #[cfg(windows)]
 fn migrate(args: &[String]) -> Result<(), String> {
-    use by_your_leave::{container, hello, log::LogReader, state::State};
+    use by_your_leave::{container, log::LogReader, state::State};
     use moves as m;
     let data = data_dir(args)?;
     let apply = has(args, "--apply");
@@ -87,35 +87,15 @@ fn migrate(args: &[String]) -> Result<(), String> {
     if !log.exists() {
         println!("   no log at {}; nothing enrolled", log.display());
     } else {
-        let events = LogReader::open(&log)
-            .and_then(|r| r.read_after(0, usize::MAX))
-            .map_err(|e| format!("read the log: {e}"))?;
-        let state = State::replay(&events);
-        let active: Vec<&String> = state
-            .devices
-            .iter()
-            .filter(|(_, d)| d.revoked.is_none())
-            .map(|(n, _)| n)
-            .collect();
-        if active.is_empty() {
-            println!("   none enrolled");
-        }
-        for name in active {
-            let new = hello::key_name(&data, name)?;
-            let legacy = hello::legacy_key_name(&data, name)?;
-            if hello::exists(&new) {
-                println!("   `{name}`: its key is `{new}`; nothing to do");
-            } else if hello::exists(&legacy) {
-                println!(
-                    "   `{name}`: kept, no new enrolment. Its key stays `{legacy}`: Windows Hello \
-                     cannot rename a key, and By Your Leave looks for it under that name"
-                );
-            } else {
-                println!(
-                    "   `{name}`: its key is not on this machine (it may be another device's); \
-                     nothing to do here"
-                );
-            }
+        match LogReader::open(&log).and_then(|r| r.read_after(0, usize::MAX)) {
+            Ok(events) => devices(&data, &State::replay(&events))?,
+            // A log in an older format is read once the kernel has brought
+            // it up to date. This step only reports, so the others go on.
+            Err(e) => println!(
+                "   the log could not be read ({e}). This step changes nothing: a key enrolled \
+                 under Prospero is found under its old name either way. Run this again after \
+                 the kernel's next start to see the list."
+            ),
         }
     }
 
@@ -242,6 +222,39 @@ fn migrate(args: &[String]) -> Result<(), String> {
         "   - Once no Prospero kernel runs here, as administrator: `byleave sandbox remove-old`, \
          to remove the network block Prospero installed."
     );
+    Ok(())
+}
+
+/// Step 1: each enrolled device, and where its Windows Hello key is.
+#[cfg(windows)]
+fn devices(data: &Path, state: &by_your_leave::state::State) -> Result<(), String> {
+    use by_your_leave::hello;
+    let active: Vec<&String> = state
+        .devices
+        .iter()
+        .filter(|(_, d)| d.revoked.is_none())
+        .map(|(n, _)| n)
+        .collect();
+    if active.is_empty() {
+        println!("   none enrolled");
+    }
+    for name in active {
+        let new = hello::key_name(data, name)?;
+        let legacy = hello::legacy_key_name(data, name)?;
+        if hello::exists(&new) {
+            println!("   `{name}`: its key is `{new}`; nothing to do");
+        } else if hello::exists(&legacy) {
+            println!(
+                "   `{name}`: kept, no new enrolment. Its key stays `{legacy}`: Windows Hello \
+                 cannot rename a key, and By Your Leave looks for it under that name"
+            );
+        } else {
+            println!(
+                "   `{name}`: its key is not on this machine (it may be another device's); \
+                 nothing to do here"
+            );
+        }
+    }
     Ok(())
 }
 

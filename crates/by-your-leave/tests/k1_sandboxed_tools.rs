@@ -299,6 +299,34 @@ fn writing_outside_the_project_fails_and_a_commit_inside_it_lands_in_the_project
 /// configuration file (`"tool_dirs": ["../tools"]`) reached the engine as a
 /// path it refuses, so every call failed. The unit test in `container.rs`
 /// covers a relative path; this one a configuration file on disk.
+/// D-74: with the installation's `commit_identity` set, a sandboxed tool's
+/// commit is by it, author and committer, not by By Your Leave.
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_sandboxed_commit_is_by_the_installations_identity() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    let steps = json!([
+        { "write": "/project/baked.txt", "text": "baked\n" },
+        { "commit": "bake" }
+    ]);
+    let identity = json!({ "commit_identity": { "name": "Shoggoth", "email": "s@localhost" } });
+    let mut k = open(&dir.path().join("data"), config(&projects, steps, identity));
+    let (_, ev) = run_goal(&mut k, false);
+    assert!(
+        result_of(&k, &ev)["commit"].is_string(),
+        "the tool committed"
+    );
+    assert_eq!(
+        git(
+            &projects.join("alpha"),
+            &["log", "-1", "--format=%an <%ae>|%cn <%ce>"]
+        ),
+        "Shoggoth <s@localhost>|Shoggoth <s@localhost>"
+    );
+}
+
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn a_tool_folder_relative_to_the_configuration_file_works() {

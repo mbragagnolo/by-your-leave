@@ -582,6 +582,7 @@ impl Kernel {
         kernel.register_tools()?;
         kernel.register_skills_and_pack()?;
         kernel.warn_about_config()?;
+        kernel.record_commit_identity()?;
         // P-26: proven at start if a loaded pack grants a sandboxed tool.
         kernel.prove_at_start()?;
         // Timers survive restarts: arm every one that has not fired.
@@ -637,6 +638,21 @@ impl Kernel {
                     json!({ "code": "checker_same_model", "message": message }),
                 ))?;
             }
+        }
+        Ok(())
+    }
+
+    /// D-74: log the identity commits are by when it is not the one the log
+    /// last recorded, so an audit can tell who each commit was made as.
+    fn record_commit_identity(&mut self) -> Result<(), KernelError> {
+        let in_force = self.config.commit_identity.clone();
+        if self.state.commit_identity.clone().unwrap_or_default() != in_force {
+            self.append(NewEvent::new(
+                "commit_identity.changed",
+                Scope::Kernel,
+                Actor::Kernel,
+                json!({ "name": in_force.name, "email": in_force.email }),
+            ))?;
         }
         Ok(())
     }
@@ -3675,6 +3691,7 @@ impl Kernel {
                             &self.supervisor,
                             proposed.id,
                             ready.as_deref(),
+                            &self.config.commit_identity,
                         );
                         if adapter.sandbox && matches!(reply, ToolReply::Error { .. }) {
                             self.after_sandboxed_error(proposed)?;
@@ -3911,11 +3928,18 @@ impl Kernel {
         self.running_tools.insert(approved.id);
         let tx = self.commands_tx.clone();
         let supervisor = self.supervisor.clone();
+        let committer = self.config.commit_identity.clone();
         let tag = approved.id;
         std::thread::spawn(move || {
             let started = Instant::now();
-            let (reply, syncs) =
-                gateway::call_tool(&adapter, &call, &supervisor, tag, sandboxed.as_deref());
+            let (reply, syncs) = gateway::call_tool(
+                &adapter,
+                &call,
+                &supervisor,
+                tag,
+                sandboxed.as_deref(),
+                &committer,
+            );
             let _ = tx.send(Command::ToolDone {
                 approved: tag,
                 reply,
@@ -4805,6 +4829,7 @@ impl Kernel {
             &self.supervisor,
             id,
             sandboxed.as_deref(),
+            &self.config.commit_identity,
         );
         self.log_syncs(&executed, id, syncs)?;
         if adapter.sandbox && matches!(reply, ToolReply::Error { .. }) {

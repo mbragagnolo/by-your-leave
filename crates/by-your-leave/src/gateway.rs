@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::container::{Sync, ToolSandbox};
+use crate::container::{CommitIdentity, Sync, ToolSandbox};
 use crate::log::EventId;
 use crate::protocol::tool::{ToolCall, ToolReply};
 use crate::protocol::{AdapterCall, AdapterError, AdapterReply, MAX_LINE_BYTES};
@@ -239,12 +239,14 @@ impl Drop for AgentGuard {
 }
 
 /// Run `program`, send `request` as one line, read one reply line. While it
-/// runs, the process can be stopped through `watch`.
+/// runs, the process can be stopped through `watch`. `env` is added to the
+/// kernel's minimal adapter environment.
 fn exchange<Req: Serialize, Resp: DeserializeOwned>(
     program: &Path,
     start: (&[String], Option<&Path>),
     request: &Req,
     watch: (&Supervisor, Option<EventId>, Kind),
+    env: &[(&str, &str)],
 ) -> Result<Resp, String> {
     let (supervisor, tag, kind) = watch;
     let (args, dir) = start;
@@ -262,6 +264,7 @@ fn exchange<Req: Serialize, Resp: DeserializeOwned>(
             cmd.env(k, v);
         }
     }
+    cmd.envs(env.iter().copied());
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("cannot start adapter {}: {e}", program.display()))?;
@@ -305,6 +308,7 @@ pub fn call(
         (&[], None),
         call,
         (supervisor, Some(tag), Kind::Model),
+        &[],
     )
     .unwrap_or_else(|message| AdapterReply::Error {
         error: AdapterError {
@@ -323,12 +327,16 @@ pub fn call(
 /// the kill switch stops it. An adapter whose declaration asks for the
 /// sandbox runs in a Linux container instead (D-44, `container.rs`); the
 /// project syncs that made come back with the reply, for the kernel to log.
+/// An adapter on the host gets `committer`'s variables in its environment,
+/// so whatever it commits is by the installation (D-74); the sandbox sets
+/// the same in its containers.
 pub fn call_tool(
     adapter: &AdapterDecl,
     call: &ToolCall,
     supervisor: &Supervisor,
     tag: EventId,
     sandbox: Option<&ToolSandbox>,
+    committer: &CommitIdentity,
 ) -> (ToolReply, Vec<Sync>) {
     let kind = if call.op == "classify" {
         Kind::Classify
@@ -346,7 +354,8 @@ pub fn call_tool(
         )),
         _ => {
             let start = (adapter.args.as_slice(), Some(adapter.dir.as_path()));
-            exchange(&adapter.command, start, call, (supervisor, Some(tag), kind))
+            let watch = (supervisor, Some(tag), kind);
+            exchange(&adapter.command, start, call, watch, &committer.env())
         }
     };
     (
