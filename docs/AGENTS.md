@@ -84,6 +84,7 @@ Asking is cheaper than rebuilding. The event envelope and the process boundaries
   - before every push, run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on Windows, and the tool sandbox's tests when you touched what they cover;
   - before a release is tagged, add the `windows-ci` label to its pull request (`gh pr edit <n> --add-label windows-ci`) and merge only when that job passes too;
   - to run it on any branch by hand: `gh workflow run CI --ref <branch>`.
+- **A `v*` tag publishes to crates.io** (D-75), once the product owner approves the run. Before pushing one, check that the `crates-io` environment still asks for that approval: `gh api repos/{owner}/{repo}/environments/crates-io` lists a `required_reviewers` rule. An environment GitHub creates by itself has none, and the job would publish unasked.
 
 ## Known issues
 
