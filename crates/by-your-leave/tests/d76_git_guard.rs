@@ -337,9 +337,12 @@ fn the_workspace_tool_and_the_sync_run_nothing_a_repository_plants() {
     std::fs::create_dir_all(&elsewhere).unwrap();
     let moved = elsewhere.display().to_string().replace('\\', "/");
     git(&project, &["config", "core.worktree", &moved]);
+    // Compared by real path: a temporary folder may be named by its short
+    // name (`RUNNER~1`), and git prints the long one.
+    let toplevel = git(&project, &["rev-parse", "--show-toplevel"]);
     assert_eq!(
-        git(&project, &["rev-parse", "--show-toplevel"]),
-        moved,
+        std::fs::canonicalize(toplevel).unwrap(),
+        std::fs::canonicalize(&elsewhere).unwrap(),
         "the plant moves plain git's work tree"
     );
 
