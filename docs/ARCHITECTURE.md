@@ -174,8 +174,10 @@ Answer escalations, change policy, engage the kill switch, read and search the l
 3. Undo is `git revert` of that commit.
 4. Never rewrite history, and never leave changes uncommitted.
 5. Keep the line-ending rule in the repository's own `.gitattributes`, not in a user's git settings, which a tool in the sandbox never reads.
+6. Never write into `.git` on a role's behalf, and judge a path by where it really leads, not by how it is spelled. On Windows a trailing dot, a stream suffix (`:`) and a short `8.3` name all reach the same folder (B-97).
+7. Keep the git variables the kernel gives. Besides the identity, every tool on the host gets the guard (D-76): an empty hooks folder, and settings that stop git starting a program the repository names (`core.fsmonitor`, `core.sshCommand`, `core.pager`, `core.editor`, `commit.gpgSign`, `diff.external`, `credential.helper`). A `git diff` that prints a patch then fails; pass `--no-ext-diff`.
 
-The workspace tool (D-31) is the reference implementation, and a tool that writes what the workspace tool cannot (images, audio) follows the same rules.
+The workspace tool (D-31) is the reference implementation, and a tool that writes what the workspace tool cannot (images, audio) follows the same rules. The kernel's own git on a project, the host's half of a sandboxed tool's sync, runs with the same guard and names the project's work tree and git folder.
 
 **The tool sandbox.** A tool whose declaration says `"sandbox": true` runs code a role wrote, so it runs in a Linux container (`docker run`), not as the user. Where its own tool runs is not a guarantee a prompt can give: the container is.
 
@@ -379,6 +381,7 @@ How it is built (M8):
 - **The learner is shown untrusted text.** The failures it learns from hold work and reasons that may come from the environment. Its proposal changes nothing until the human accepts it, and a proposal built on such content is marked (FR-SKL-4).
 - **A need carries a role's words to the orchestrator.** A role that read untrusted content can phrase a need from it, and the orchestrator turns needs into goals, which are authoritative. What bounds it: the goal runs under its pack's grants and policy, the depth limit, and the root goal's and the daily budgets.
 - **An agent process can see the user's screen.** Windows lets any AppContainer open the user's desktop, and from there see its windows and copy the screen. The private desktop keeps an agent's own windows off the screen and the job denies the clipboard, but this route stays open; the self-test reports it as a known limit (D-44). Tools that run code a role wrote run in the tool sandbox instead, which has no such route.
+- **A repository's filter, merge and diff drivers still run.** The guard on every git (D-76) turns off the hooks and the settings that start a program, but not the drivers that `.gitattributes` names and the repository's configuration defines: their names are the repository's own, so there is no fixed list to override. A role cannot define one, since no tool writes into `.git` on its behalf, so this matters only to whoever else can write the project's `.git`. While the kernel runs as the owner, that is the owner. Once it runs under an account of its own (P-25), a process running as the owner could get code run as the kernel's account this way. A test (`known_limit_a_filter_driver_still_runs`) shows the drivers still run, so the day they stop, this limit is taken out.
 
 ## 14. Glossary
 

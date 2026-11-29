@@ -135,6 +135,16 @@ fn handle(call: &ToolCall) -> ToolReply {
 
 struct Workspace {
     root: PathBuf,
+    /// The root's own `.git` folder, by its real path: what a requested
+    /// path must never reach, however it is spelled.
+    git_dir: PathBuf,
+}
+
+/// The only place this tool starts git. The kernel gives every tool its
+/// guard as git's `GIT_CONFIG_*` variables (D-76), which this process
+/// passes on: no hook and no program a repository configures runs.
+fn git_command() -> Command {
+    Command::new("git")
 }
 
 /// The real path, without the `\\?\` prefix Windows adds to a canonical drive
@@ -212,7 +222,7 @@ impl Workspace {
                     }
                     std::fs::create_dir_all(&folder)
                         .map_err(|e| format!("project {project}: {e}"))?;
-                    let out = Command::new("git")
+                    let out = git_command()
                         .arg("-C")
                         .arg(&folder)
                         .args(["init", "-q"])
@@ -237,7 +247,16 @@ impl Workspace {
         };
         let shown = root.display().to_string();
         let root = canonical(&root).map_err(|e| format!("workspace {shown}: {e}"))?;
-        let ws = Workspace { root };
+        // Its own folder, not a `.git` file pointing elsewhere: every git
+        // command names it, and every path is checked against it.
+        let git_dir = root.join(".git");
+        if !git_dir.is_dir() {
+            return Err(format!(
+                "workspace {shown} has no .git folder of its own; it must be the top of a git                  working tree"
+            ));
+        }
+        let git_dir = canonical(&git_dir).map_err(|e| format!("workspace {shown}: {e}"))?;
+        let ws = Workspace { root, git_dir };
         let inside = ws.git(&["rev-parse", "--is-inside-work-tree"])?;
         if inside.trim() != "true" {
             return Err("the workspace is not a git working tree".into());
@@ -273,8 +292,7 @@ impl Workspace {
     /// Wait for, then hold, this workspace's lock until the returned file
     /// is dropped. It lives in git's own folder, so it is never committed.
     fn lock(&self) -> Result<std::fs::File, String> {
-        let git_dir = self.git(&["rev-parse", "--absolute-git-dir"])?;
-        let path = Path::new(git_dir.trim()).join("byleave-project.lock");
+        let path = self.git_dir.join("byleave-project.lock");
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -289,10 +307,15 @@ impl Workspace {
     /// The identity here is By Your Leave's own (B-35). The kernel gives
     /// every tool the installation's as `GIT_AUTHOR_*` and `GIT_COMMITTER_*`
     /// (D-74), which git takes first, so this one holds only when the tool
-    /// runs without them.
+    /// runs without them. The work tree and the git folder are named, so a
+    /// `core.worktree` in the repository's settings cannot move them (D-76).
     fn git(&self, args: &[&str]) -> Result<String, String> {
-        let out = Command::new("git")
+        let out = git_command()
             .arg("-C")
+            .arg(&self.root)
+            .arg("--git-dir")
+            .arg(&self.git_dir)
+            .arg("--work-tree")
             .arg(&self.root)
             .args([
                 "-c",
@@ -316,12 +339,31 @@ impl Workspace {
         }
     }
 
+    /// Where `path` lands, judged before anything is read or written. Git's
+    /// own folder is recognised by where a path really leads, not by how it
+    /// is spelled: Windows reaches it by other names too (a short `8.3`
+    /// name, a trailing dot, a stream suffix), and a link can lead to it.
     fn target(&self, path: &str) -> Target {
         let p = Path::new(path);
         let mut rel = Vec::new();
         for c in p.components() {
             match c {
-                Component::Normal(s) => rel.push(s.to_string_lossy().into_owned()),
+                Component::Normal(s) => {
+                    let s = s.to_string_lossy().into_owned();
+                    // `name:stream` names a stream of a file, and `C:` a drive.
+                    if s.contains(':') {
+                        return Target::Outside(format!(
+                            "`{path}` has a `:` in it, which is not part of a file's name"
+                        ));
+                    }
+                    // Windows drops a trailing dot or space, so `a.` is `a`.
+                    if cfg!(windows) && (s.ends_with('.') || s.ends_with(' ')) {
+                        return Target::Outside(format!(
+                            "`{path}` has a name ending in a dot or a space, which Windows drops"
+                        ));
+                    }
+                    rel.push(s);
+                }
                 Component::CurDir => {}
                 _ => {
                     return Target::Outside(format!("`{path}` is not a path inside the workspace"));
@@ -335,7 +377,8 @@ impl Workspace {
             return Target::Outside(format!("`{path}` is inside git's own folder"));
         }
         let abs = self.root.join(rel.iter().collect::<PathBuf>());
-        // A link inside the workspace must not lead out of it.
+        // Where the deepest part that exists really is: a link, or another
+        // name for a folder, must not lead out of the workspace or into git's.
         let mut probe = abs.as_path();
         while !probe.exists() {
             match probe.parent() {
@@ -343,9 +386,14 @@ impl Workspace {
                 None => break,
             }
         }
-        if let Ok(real) = canonical(probe)
-            && !real.starts_with(&self.root)
-        {
+        let real = match canonical(probe) {
+            Ok(real) => real,
+            Err(e) => return Target::Outside(format!("cannot tell where `{path}` leads: {e}")),
+        };
+        if real.starts_with(&self.git_dir) {
+            return Target::Outside(format!("`{path}` is inside git's own folder"));
+        }
+        if !real.starts_with(&self.root) {
             return Target::Outside(format!("`{path}` leads outside the workspace"));
         }
         Target::Inside {
@@ -719,5 +767,174 @@ mod tests {
             std::fs::read_to_string(dir.path().join("loose.txt")).unwrap(),
             "untracked"
         );
+    }
+
+    /// Everything in git's folder, byte for byte, but the index, which git
+    /// rewrites whenever it refreshes file times, and the project lock. The
+    /// index's entries are compared instead.
+    fn snapshot(ws: &Workspace) -> (std::collections::BTreeMap<PathBuf, Vec<u8>>, String) {
+        fn walk(dir: &Path, base: &Path, out: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, base, out);
+                } else {
+                    let rel = p.strip_prefix(base).unwrap().to_owned();
+                    if rel != Path::new("index") && rel != Path::new("byleave-project.lock") {
+                        out.insert(rel, std::fs::read(&p).unwrap());
+                    }
+                }
+            }
+        }
+        let mut files = std::collections::BTreeMap::new();
+        walk(&ws.git_dir, &ws.git_dir, &mut files);
+        (files, ws.git(&["ls-files", "--stage"]).unwrap())
+    }
+
+    /// Classify, then try to execute, a write and a delete of `path` at the
+    /// worst class a person could approve; read and list it too.
+    fn try_everything(ws: &Workspace, path: &str) -> Vec<ToolReply> {
+        let settings = json!({ "root": ws.root });
+        let args = json!({ "path": path, "content": "#!/bin/sh\necho planted\n" });
+        let mut replies = Vec::new();
+        for tool in ["workspace.write", "workspace.delete"] {
+            let c = call("classify", tool, args.clone(), settings.clone());
+            replies.push(handle(&c));
+            let mut e = call("execute", tool, args.clone(), settings.clone());
+            e.approved_class = Some(3);
+            replies.push(handle(&e));
+        }
+        for tool in ["workspace.read", "workspace.list"] {
+            replies.push(handle(&call(
+                "execute",
+                tool,
+                args.clone(),
+                settings.clone(),
+            )));
+        }
+        replies
+    }
+
+    /// Every way the requests in this test name git's folder: refused as
+    /// class 3 when classified, refused when executed or read, and git's
+    /// folder unchanged. Found 2026-11-29 (B-97): a trailing dot, the stream
+    /// suffix and the short name all reached `.git` and were rated class 1.
+    #[test]
+    fn every_name_for_git_s_folder_is_refused_and_leaves_it_unchanged() {
+        let (dir, ws) = repo();
+        let mut spellings: Vec<String> = [
+            ".git/hooks/pre-commit",
+            ".GIT/hooks/pre-commit",
+            ".git::$INDEX_ALLOCATION/hooks/pre-commit",
+            ".git:x",
+            "a/../.git/hooks/pre-commit",
+            "./.git/config",
+        ]
+        .map(String::from)
+        .to_vec();
+        if cfg!(windows) {
+            spellings.extend(
+                [
+                    ".git./hooks/pre-commit",
+                    ".git /hooks/pre-commit",
+                    ".git../hooks/pre-commit",
+                    ".git. /hooks/pre-commit",
+                ]
+                .map(String::from),
+            );
+            match short_name(&ws.git_dir) {
+                Some(short) => spellings.push(format!("{short}/hooks/pre-commit")),
+                None => eprintln!("this volume makes no 8.3 names: the short name is not tried"),
+            }
+        }
+        // A link inside the workspace that leads into git's folder.
+        let link = dir.path().join("link");
+        #[cfg(windows)]
+        {
+            let made = Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(&link)
+                .arg(&ws.git_dir)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "could not make the junction");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&ws.git_dir, &link).unwrap();
+        spellings.push("link/hooks/pre-commit".into());
+
+        let before = snapshot(&ws);
+        for path in &spellings {
+            let replies = try_everything(&ws, path);
+            for (i, reply) in replies.iter().enumerate() {
+                let refused = match reply {
+                    ToolReply::Classified { class, .. } => *class == 3,
+                    ToolReply::Error { .. } => true,
+                    _ => false,
+                };
+                assert!(refused, "`{path}`, request {i}: not refused: {reply:?}");
+            }
+            assert_eq!(snapshot(&ws), before, "`{path}` changed git's folder");
+        }
+        assert!(
+            !ws.git_dir.join("hooks").join("pre-commit").exists(),
+            "a hook was planted"
+        );
+    }
+
+    /// A write that fails after its checks, in git or on the disk, leaves
+    /// git's folder unchanged too.
+    #[test]
+    fn a_failed_write_leaves_git_s_folder_unchanged() {
+        let (_dir, ws) = repo();
+        let settings = json!({ "root": ws.root });
+        for (path, content) in [(".gitignore", "ignored.txt\n"), ("a.txt", "a")] {
+            ws.execute(
+                "workspace.write",
+                &json!({ "path": path, "content": content }),
+                None,
+            )
+            .unwrap();
+        }
+        let before = snapshot(&ws);
+        // git refuses to add an ignored file; a file cannot hold a folder.
+        for path in ["ignored.txt", "a.txt/b.txt"] {
+            let reply = handle(&call(
+                "execute",
+                "workspace.write",
+                json!({ "path": path, "content": "x" }),
+                settings.clone(),
+            ));
+            assert!(
+                matches!(reply, ToolReply::Error { .. }),
+                "`{path}`: {reply:?}"
+            );
+            assert_eq!(snapshot(&ws), before, "`{path}` changed git's folder");
+        }
+    }
+
+    /// The folder's `8.3` short name, when the volume made one.
+    #[cfg(windows)]
+    fn short_name(path: &Path) -> Option<String> {
+        use std::os::windows::process::CommandExt;
+        // `cmd` reads its own line: the quotes must reach it as they are.
+        let out = Command::new("cmd")
+            .raw_arg(format!(
+                "/c for %I in (\"{}\") do @echo %~sI",
+                path.display()
+            ))
+            .output()
+            .ok()?;
+        let short = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        let name = Path::new(&short)
+            .file_name()?
+            .to_string_lossy()
+            .into_owned();
+        (!name.eq_ignore_ascii_case(".git")).then_some(name)
+    }
+
+    #[cfg(not(windows))]
+    fn short_name(_: &Path) -> Option<String> {
+        None
     }
 }

@@ -106,7 +106,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "by-your-leave"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave-protocol",
  "jsonschema",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-agent"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave-probe",
  "by-your-leave-protocol",
@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-handler-scripted"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave-protocol",
  "serde_json",
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-mcp"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave-protocol",
  "serde_json",
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-migrate"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave",
  "rusqlite",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-model-anthropic"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave-protocol",
  "serde_json",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-model-chat"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave-protocol",
  "serde_json",
@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-model-claude-code"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave-protocol",
  "serde_json",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-model-scripted"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave-protocol",
  "serde_json",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-probe"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave-protocol",
  "windows",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-protocol"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-tool-scripted"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave-protocol",
  "serde_json",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "by-your-leave-tool-workspace"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave-protocol",
  "serde_json",
@@ -231,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "byleave"
-version = "0.13.2"
+version = "0.13.3"
 dependencies = [
  "by-your-leave",
  "serde",

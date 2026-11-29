@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::container::{CommitIdentity, Sync, ToolSandbox};
+use crate::container::{HostVersioning, Sync, ToolSandbox};
 use crate::log::EventId;
 use crate::protocol::tool::{ToolCall, ToolReply};
 use crate::protocol::{AdapterCall, AdapterError, AdapterReply, MAX_LINE_BYTES};
@@ -327,16 +327,17 @@ pub fn call(
 /// the kill switch stops it. An adapter whose declaration asks for the
 /// sandbox runs in a Linux container instead (D-44, `container.rs`); the
 /// project syncs that made come back with the reply, for the kernel to log.
-/// An adapter on the host gets `committer`'s variables in its environment,
-/// so whatever it commits is by the installation (D-74); the sandbox sets
-/// the same in its containers.
+/// An adapter on the host gets `versioning`'s variables in its environment,
+/// so whatever it commits is by the installation (D-74), and what it runs on
+/// a project starts nothing the project configures (D-76); the sandbox sets
+/// the identity in its containers.
 pub fn call_tool(
     adapter: &AdapterDecl,
     call: &ToolCall,
     supervisor: &Supervisor,
     tag: EventId,
     sandbox: Option<&ToolSandbox>,
-    committer: &CommitIdentity,
+    versioning: &HostVersioning,
 ) -> (ToolReply, Vec<Sync>) {
     let kind = if call.op == "classify" {
         Kind::Classify
@@ -355,7 +356,10 @@ pub fn call_tool(
         _ => {
             let start = (adapter.args.as_slice(), Some(adapter.dir.as_path()));
             let watch = (supervisor, Some(tag), kind);
-            exchange(&adapter.command, start, call, watch, &committer.env())
+            let env = versioning.env();
+            let env: Vec<(&str, &str)> =
+                env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            exchange(&adapter.command, start, call, watch, &env)
         }
     };
     (
@@ -387,6 +391,7 @@ pub fn run_program(
     input: Option<&str>,
     watch: Watch,
     container: Option<&str>,
+    env: &[(String, String)],
 ) -> Result<Ran, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -403,6 +408,7 @@ pub fn run_program(
             cmd.env(k, v);
         }
     }
+    cmd.envs(env.iter().map(|(k, v)| (k, v)));
     let child = cmd
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", program.display()))?;

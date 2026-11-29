@@ -291,6 +291,8 @@ Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in or
 
 ### Step 4. Second P-25 spike
 
+**Done** (2026-11-29): every check passed, without a service (`docs/spikes/P-25-kernel-service.md`, "Second spike").
+
 **Build:** a smaller set-up and clean-up script for the kernel's account and service, and the four checks the first spike left open. No kernel change is kept; the results go into `docs/spikes/P-25-kernel-service.md`.
 
 **Exit criteria**, each with a recorded result:

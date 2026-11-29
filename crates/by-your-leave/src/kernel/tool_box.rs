@@ -195,7 +195,7 @@ impl Kernel {
             self.config.projects.clone(),
             images,
             self.options.insecure_tool_args.clone(),
-            self.config.commit_identity.clone(),
+            self.host_versioning(),
         );
         let covered = Some(covered.into_iter().collect());
         match proof {

@@ -35,7 +35,7 @@ use std::time::Instant;
 
 use crate::clock::Clock;
 use crate::config::{Config, ORCHESTRATOR, Pack, RoleConfig};
-use crate::container::ToolSandbox;
+use crate::container::{HostVersioning, ToolSandbox, VersioningGuard};
 use crate::gateway::{self, AgentGuard, Supervisor};
 use crate::human;
 use crate::log::{Actor, Event, EventId, EventLog, GoalId, LogError, LogReader, NewEvent, Scope};
@@ -389,6 +389,8 @@ pub struct Kernel {
     appended: std::collections::HashMap<String, u32>,
     /// The kernel's data folder: the log, and the replays beside it.
     data_dir: PathBuf,
+    /// What every versioning command on a project is given (D-76).
+    versioning_guard: VersioningGuard,
     /// Operations prepared for signing, by challenge (D-66). In memory: a
     /// restart spends them all.
     challenges: BTreeMap<String, authority::Pending>,
@@ -414,6 +416,7 @@ impl Kernel {
         #[cfg(windows)]
         human::secure_dir(data_dir).map_err(KernelError::Config)?;
         let lock = lock_dir(data_dir)?;
+        let versioning_guard = VersioningGuard::prepare(data_dir).map_err(KernelError::Config)?;
         let log_path = data_dir.join("log.db");
         let log = EventLog::open(&log_path)?;
         log.verify().map_err(KernelError::Tampered)?;
@@ -575,6 +578,7 @@ impl Kernel {
             subscribers,
             appended: Default::default(),
             data_dir: data_dir.to_owned(),
+            versioning_guard,
             challenges: BTreeMap::new(),
             signed: None,
             _lock: lock,
@@ -644,6 +648,14 @@ impl Kernel {
 
     /// D-74: log the identity commits are by when it is not the one the log
     /// last recorded, so an audit can tell who each commit was made as.
+    /// What a tool on the host is given for versioning (D-74, D-76).
+    fn host_versioning(&self) -> HostVersioning {
+        HostVersioning {
+            committer: self.config.commit_identity.clone(),
+            guard: self.versioning_guard.clone(),
+        }
+    }
+
     fn record_commit_identity(&mut self) -> Result<(), KernelError> {
         let in_force = self.config.commit_identity.clone();
         if self.state.commit_identity.clone().unwrap_or_default() != in_force {
@@ -3691,7 +3703,7 @@ impl Kernel {
                             &self.supervisor,
                             proposed.id,
                             ready.as_deref(),
-                            &self.config.commit_identity,
+                            &self.host_versioning(),
                         );
                         if adapter.sandbox && matches!(reply, ToolReply::Error { .. }) {
                             self.after_sandboxed_error(proposed)?;
@@ -3928,7 +3940,7 @@ impl Kernel {
         self.running_tools.insert(approved.id);
         let tx = self.commands_tx.clone();
         let supervisor = self.supervisor.clone();
-        let committer = self.config.commit_identity.clone();
+        let versioning = self.host_versioning();
         let tag = approved.id;
         std::thread::spawn(move || {
             let started = Instant::now();
@@ -3938,7 +3950,7 @@ impl Kernel {
                 &supervisor,
                 tag,
                 sandboxed.as_deref(),
-                &committer,
+                &versioning,
             );
             let _ = tx.send(Command::ToolDone {
                 approved: tag,
@@ -4829,7 +4841,7 @@ impl Kernel {
             &self.supervisor,
             id,
             sandboxed.as_deref(),
-            &self.config.commit_identity,
+            &self.host_versioning(),
         );
         self.log_syncs(&executed, id, syncs)?;
         if adapter.sandbox && matches!(reply, ToolReply::Error { .. }) {

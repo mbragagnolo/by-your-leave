@@ -92,7 +92,7 @@ An agent of a kernel running as a service cannot see the owner's screen, and nei
   The fix proposed (product owner, after the spike): every git command on a project names the trusted repository itself, as `git -c safe.directory=<project> ...`, for a project under the `projects` folder the human configured. That covers the workspace tool, the version tool and the tool sandbox's sync alike. Adapters keep their cleared environment, and nothing relies on the account's settings. git honours `safe.directory` given on the command line: it is "protected configuration" (the command scope), per the git 2.38 documentation. Not tried in the spike. A machine-wide `safe.directory`, or projects owned by the kernel's account, were the alternatives.
 - **Who owns what the kernel writes.** After the kernel's fast-forward, `boxed.txt`, the newest object and `refs/heads/main` belonged to the kernel's account. Both accounts could still write them, because their access came from the drive's inherited rule (every signed-in account may modify), not from their owner.
   - **Checked:** the owner's `git status` and `git fsck` were clean.
-  - **Not checked, and the installation is gone:**
+  - **Not checked, and the installation is gone** (all three checked in the second spike, below):
     - the owner editing and saving a file the kernel wrote;
     - the owner's git rewriting the kernel's objects (`gc`, a checkout over `boxed.txt`);
     - the kernel's git after the owner had repacked.
@@ -161,3 +161,66 @@ Worth it for isolation, not yet for unattended running.
 
 - **The antivirus flagged the spike's probe script,** which copies the screen and writes a credential from a background process. It deleted the script and its new folder, and went on refusing the file's path after a folder exclusion was added. The script ran under another name in the excluded folder. Prospero's own binaries were never flagged.
 - **`quser` lies to the service.** Run as the kernel's account it reports no one signed in even when the owner is, because the account may not list sessions. The signed-out times above come from the owner and from Docker's own failures.
+
+## Second spike: the four checks left open
+
+**Date:** 2026-11-29. Hardening step 4 in `ROADMAP.md`. Same machine, git 2.38.1 installed in Program Files for every account. The scripts are `spikes/p25-second` on the branch `spike/p25-second`: `setup.ps1` and `cleanup.ps1` run as administrator, `checks.ps1` as the owner without administrator rights, and `worker.ps1` as the spike's account. No kernel change was made.
+
+**Set-up, and how it differs from the first spike.**
+- **An account, no service.** A local account, `byleave-spike`, in Users only, stood for the kernel's. It had no git settings of its own (checked: no `.gitconfig`, no `.config\git\config`). Each kernel-side step ran as that account through the Secondary Logon service, with its profile loaded, not as a service in session 0. The roadmap's "Build" line asked for a service. It was left out because these checks depend only on which account runs git and what the folders' rules let it do, and those are the same for a service. What session 0 changes (the window station, Docker) was the first spike's, and was not tried again.
+- **No Docker.** The tool sandbox's sync was played without a container:
+  1. the owner cloned the project, committed in the clone, and made `git bundle create <bundle> ^<base> byleave-out`, as the container would hand it back;
+  2. the kernel's account ran the three commands `container.rs` runs: `rev-parse HEAD`, `fetch -q <bundle> byleave-out` and `merge --ff-only -q <head>`.
+- **git run by the script, with the tools' arguments.** The script ran git itself, with the workspace tool's own arguments (`-C <project>`, its identity, `core.quotepath=off`) plus `-c safe.directory=<project>`, the path written with forward slashes.
+  - The workspace tool's commands ran with `ADAPTER_ENV` only, and the sync's with `HELPER_ENV`.
+  - Both ran with `GIT_CONFIG_GLOBAL=NUL`, so neither account's global settings could trust anything.
+  - The roadmap's "version tool" is the workspace tool's commits and their undo (`revert`); there is no separate tool.
+- **Folders.**
+  - `C:\byleave-spike`, with inheritance removed (see "Noted on the way", below): full control for the Administrators, SYSTEM and the owner, and read and execute for the spike's account.
+  - Its `shared` folder, holding the projects, had an explicit inherited rule giving both accounts modify.
+  - The profile project was `%USERPROFILE%\byleave-spike-project`, with an inherited modify rule for the spike's account on that folder alone. The rest of the profile was left as Windows has it.
+
+### Results
+
+Every check passed.
+
+| Exit criterion | Result |
+|---|---|
+| `-c safe.directory`, from each account, on a repository the other owns | **Works.** Controls: without it, git refuses both ways ("detected dubious ownership"), so nothing else trusted the repository |
+| The workspace tool's and the sync's git, cleared environment | **Works** as the kernel's account on the owner's repository |
+| A file the kernel's account wrote, saved from the owner's editor | **Works** (Notepad); both accounts read and write it afterwards |
+| The owner's `git gc`, then the kernel's git | **Works**; the next sync fast-forwards |
+| A project in the owner's profile, with an explicit inherited rule | **Works**; the rest of the profile stays closed |
+| Account, service, folders and Docker volumes gone afterwards | **Gone**: the account, its profile folder, the spike's folders and the saved credential. No service or Docker volume was made |
+
+**Check 1: `safe.directory` on the command line.**
+- The kernel's account, on a repository the owner created, ran the workspace tool's commands: `rev-parse --is-inside-work-tree`, `rev-parse --absolute-git-dir`, `add`, `commit`, `ls-files --error-unmatch`, `status --porcelain`, `revert --no-edit` and the revert of that revert. It also ran the sync's three commands. All passed.
+- The other way round, the kernel's account ran `git init` and committed, and the owner's git then ran `status` and `commit` on that repository.
+- Not run: two of the workspace tool's commands, `diff --cached --name-only` and `commit -- <path>`. They pass the same ownership check, so no difference is expected.
+
+**Check 2: the owner's editor.**
+- Notepad saved the file in place. The file kept its owner (the kernel's account) and its rules, unchanged. Both accounts could read and write it afterwards, and the kernel's git saw the change and committed it.
+- Not tried: an editor that saves by writing a new file and renaming it over the old one. That file would belong to the owner, but it would take the folder's inherited rule, which gives both accounts modify, so it is expected to work too.
+
+**Check 3: repacking.**
+- The owner ran `git gc` and `git fsck`, checked out an older version of a file the kernel had written, and restored it. All clean.
+- The kernel's account then ran `status`, `log` and a full sync, which fast-forwarded.
+
+**Check 4: a project in the owner's profile.**
+- The sync and the workspace tool's commands passed as the kernel's account, and the owner's `git status` and `git fsck` were clean afterwards.
+- The kernel's account could not read a canary file at the profile's root, and could not list the profile's root, `Documents`, `Desktop` or `AppData`.
+
+**What it means for step 5.**
+- The fix proposed above holds: every git command on a project names it with `-c safe.directory=<project>`, adapters keep their cleared environment, and neither account needs git settings.
+- A project can be anywhere, the owner's profile included, provided its folder has an explicit inherited rule for both accounts.
+- Who owns a file the kernel writes does not matter while both accounts' access comes from that rule.
+
+### Noted on the way
+
+- **A new folder on the system drive inherits "Authenticated Users: modify"**: any account that can sign in may write there. The first spike's project folder relied on it without saying so. The second spike's first version would have done the same, and its checks would have passed whatever its own rules said. Hardened mode should set the rules on its folders with inheritance removed, rather than add to what they inherit.
+- **Name Windows' built-in groups by SID** (`S-1-5-32-544` for the Administrators, `S-1-5-18` for SYSTEM, `S-1-5-32-545` for Users). Their names depend on Windows' language, and on this machine they were not the English ones.
+- **Two script faults, fixed before the recorded run:**
+  - In Windows PowerShell, `Start-Process -Credential -Wait` fails with "Access is denied": the process starts, but the wait on another account's process is refused. `System.Diagnostics.Process` with the credential in its start information works.
+  - Asking git for an account's global settings writes to standard error when there are none, which the script treated as a failure.
+- **The antivirus flagged nothing.**
+- **Left out of this report:** the results file names the owner's account and both accounts' SIDs (in git's ownership messages), so it was summarised here rather than copied.

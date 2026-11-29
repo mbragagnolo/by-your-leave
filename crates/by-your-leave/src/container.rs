@@ -112,6 +112,152 @@ impl CommitIdentity {
     }
 }
 
+/// What every git on the host is given against what a repository's own
+/// configuration could make it run (D-76): an empty hooks folder the kernel
+/// owns, and settings that turn off what would start a program. The kernel's
+/// own git and every tool it starts get them as git's `GIT_CONFIG_*`
+/// variables, which take precedence over every configuration file, the
+/// repository's included, as `-c` does. Filter, merge and diff drivers,
+/// named by `.gitattributes`, are not covered (`docs/ARCHITECTURE.md`,
+/// section 13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersioningGuard {
+    hooks: PathBuf,
+}
+
+impl VersioningGuard {
+    /// The guard of the kernel on `data_dir`, with its hooks folder made if
+    /// missing. Git would run what is in that folder as hooks, so one that
+    /// is not empty is refused.
+    pub fn prepare(data_dir: &Path) -> Result<Self, String> {
+        let hooks = std::path::absolute(data_dir)
+            .unwrap_or_else(|_| data_dir.to_owned())
+            .join("git-no-hooks");
+        std::fs::create_dir_all(&hooks).map_err(|e| format!("create {}: {e}", hooks.display()))?;
+        let mut entries =
+            std::fs::read_dir(&hooks).map_err(|e| format!("read {}: {e}", hooks.display()))?;
+        if entries.next().is_some() {
+            return Err(format!(
+                "{} must be empty: git would run what is in it as hooks",
+                hooks.display()
+            ));
+        }
+        Ok(Self { hooks })
+    }
+
+    /// The settings, in the order git is given them. An empty
+    /// `credential.helper` clears every helper configured before it; an
+    /// empty `diff.external` makes a diff that would run one fail instead.
+    pub fn settings(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("core.hooksPath", self.hooks.display().to_string()),
+            ("core.fsmonitor", "false".into()),
+            ("core.sshCommand", String::new()),
+            ("core.pager", "cat".into()),
+            ("core.editor", ":".into()),
+            ("commit.gpgSign", "false".into()),
+            ("diff.external", String::new()),
+            ("credential.helper", String::new()),
+        ]
+    }
+
+    /// The settings as git's variables.
+    pub fn env(&self) -> Vec<(String, String)> {
+        let settings = self.settings();
+        let mut env = vec![("GIT_CONFIG_COUNT".to_owned(), settings.len().to_string())];
+        for (i, (key, value)) in settings.into_iter().enumerate() {
+            env.push((format!("GIT_CONFIG_KEY_{i}"), key.to_owned()));
+            env.push((format!("GIT_CONFIG_VALUE_{i}"), value));
+        }
+        env
+    }
+}
+
+/// What a tool on the host is given for git: the installation's identity
+/// (D-74) and the guard (D-76).
+#[derive(Debug, Clone)]
+pub struct HostVersioning {
+    pub committer: CommitIdentity,
+    pub guard: VersioningGuard,
+}
+
+impl HostVersioning {
+    pub fn env(&self) -> Vec<(String, String)> {
+        let mut env: Vec<(String, String)> = self
+            .committer
+            .env()
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        env.extend(self.guard.env());
+        env
+    }
+}
+
+/// The kernel's own git on a project: the only way it runs git. Every
+/// command names the project's work tree and git folder, so a `core.worktree`
+/// or a `.git` file cannot point it elsewhere, and runs with the guard.
+#[derive(Debug, Clone)]
+pub struct ProjectGit {
+    program: PathBuf,
+    guard: VersioningGuard,
+}
+
+impl ProjectGit {
+    /// The git on the kernel's `PATH`.
+    pub fn find(guard: VersioningGuard) -> Result<Self, String> {
+        let program = find_on_path("git").ok_or("the tool sandbox needs `git` on PATH")?;
+        Ok(Self { program, guard })
+    }
+
+    fn run(&self, dir: &Path, args: &[&str], watch: Watch) -> Result<String, String> {
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_owned());
+        let mut full: Vec<String> = vec![
+            "-C".into(),
+            dir.display().to_string(),
+            "--git-dir".into(),
+            dir.join(".git").display().to_string(),
+            "--work-tree".into(),
+            dir.display().to_string(),
+        ];
+        full.extend(args.iter().map(|s| s.to_string()));
+        let env = self.guard.env();
+        let ran = gateway::run_program(&self.program, &full, None, watch, None, &env)?;
+        if ran.success {
+            Ok(ran.stdout)
+        } else {
+            Err(format!("git {}: {}", args.join(" "), ran.stderr.trim()))
+        }
+    }
+
+    /// The host's half of bringing a sandboxed tool's commits back: check
+    /// the project is still at `base`, fetch the bundle's `byleave-out`, and
+    /// fast-forward to `head`, the commit the container printed, not to what
+    /// the bundle holds.
+    pub fn take_bundle(
+        &self,
+        dir: &Path,
+        base: &str,
+        bundle: &Path,
+        head: &str,
+        watch: Watch,
+    ) -> Result<(), String> {
+        let now = self.run(dir, &["rev-parse", "HEAD"], watch)?;
+        if now.trim() != base {
+            return Err(
+                "the project changed outside the project lock while the tool ran; its work \
+                 was not kept"
+                    .into(),
+            );
+        }
+        let bundle_s = bundle.display().to_string();
+        self.run(dir, &["fetch", "-q", &bundle_s, "byleave-out"], watch)?;
+        self.run(dir, &["merge", "--ff-only", "-q", head], watch)
+            .map_err(|e| format!("bring the tool's commits into the project: {e}"))?;
+        Ok(())
+    }
+}
+
 /// One sync between a project and its clone in the sandbox, for the log
 /// (`project.synced`, D-44). The kernel logs every one, refused ones too.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,7 +276,7 @@ pub struct Sync {
 /// sandboxed adapter runs in.
 pub struct ToolSandbox {
     docker: PathBuf,
-    git: PathBuf,
+    git: ProjectGit,
     /// Names this kernel's containers and volumes: from its data folder.
     tag: String,
     outbox: PathBuf,
@@ -214,7 +360,7 @@ pub fn prove(
     projects: Option<PathBuf>,
     images: BTreeMap<String, String>,
     insecure_args: Vec<String>,
-    committer: CommitIdentity,
+    host: HostVersioning,
 ) -> Proof {
     let Some(docker) = docker else {
         return Proof::Unavailable(
@@ -227,7 +373,7 @@ pub fn prove(
         Err(e) => return Proof::Unavailable(e),
     };
     let sandbox =
-        match ToolSandbox::prepare(docker, data_dir, projects, images, insecure_args, committer) {
+        match ToolSandbox::prepare(docker, data_dir, projects, images, insecure_args, host) {
             Ok(s) => s,
             Err(e) => return Proof::Unavailable(e),
         };
@@ -261,10 +407,11 @@ impl ToolSandbox {
         projects: Option<PathBuf>,
         images: BTreeMap<String, String>,
         insecure_args: Vec<String>,
-        committer: CommitIdentity,
+        host: HostVersioning,
     ) -> Result<Self, String> {
         let docker = docker.to_owned();
-        let git = find_on_path("git").ok_or("the tool sandbox needs `git` on PATH")?;
+        let git = ProjectGit::find(host.guard)?;
+        let committer = host.committer;
         let os = run(&docker, &["version", "--format", "{{.Server.Os}}"], None)?;
         if !os.success || os.stdout.trim() != "linux" {
             return Err(format!(
@@ -509,7 +656,7 @@ impl ToolSandbox {
         full.push(adapter.raw_command.clone());
         full.extend(adapter.args.iter().cloned());
         let line = serde_json::to_string(&inner).expect("serialize request");
-        let ran = gateway::run_program(&self.docker, &full, Some(&line), w, Some(&name))?;
+        let ran = gateway::run_program(&self.docker, &full, Some(&line), w, Some(&name), &[])?;
         let reply = parse_reply(&ran)?;
         let acts = call.op == "execute" || call.op == "undo";
         if let (true, ToolReply::Executed { .. }, Some(p), Some((volume, base))) =
@@ -565,7 +712,7 @@ impl ToolSandbox {
             "-c".into(),
             script,
         ]);
-        let ran = gateway::run_program(&self.docker, &args, None, watch, Some(&name))?;
+        let ran = gateway::run_program(&self.docker, &args, None, watch, Some(&name), &[])?;
         let last = ran.stdout.trim().lines().last().unwrap_or_default();
         let (prev, base) = last.split_once(' ').unwrap_or(("none", ""));
         if !ran.success || base.len() < 40 {
@@ -631,7 +778,7 @@ impl ToolSandbox {
             "-c".into(),
             script,
         ]);
-        let ran = gateway::run_program(&self.docker, &args, None, watch, Some(&name))?;
+        let ran = gateway::run_program(&self.docker, &args, None, watch, Some(&name), &[])?;
         let text = ran.stdout.trim();
         let first = text.lines().next().unwrap_or_default();
         let head = match first.split_once(' ') {
@@ -658,30 +805,8 @@ impl ToolSandbox {
                 ));
             }
         };
-        let bundle = out.join("out.bundle");
-        let dir_s = dir.display().to_string();
-        let now = git(&self.git, &dir_s, &["rev-parse", "HEAD"], watch)?;
-        if now.trim() != base {
-            return Err(
-                "the project changed outside the project lock while the tool ran; its work \
-                 was not kept"
-                    .into(),
-            );
-        }
-        let bundle_s = bundle.display().to_string();
-        git(
-            &self.git,
-            &dir_s,
-            &["fetch", "-q", &bundle_s, "byleave-out"],
-            watch,
-        )?;
-        git(
-            &self.git,
-            &dir_s,
-            &["merge", "--ff-only", "-q", &head],
-            watch,
-        )
-        .map_err(|e| format!("bring the tool's commits into the project: {e}"))?;
+        self.git
+            .take_bundle(dir, base, &out.join("out.bundle"), &head, watch)?;
         Ok(Some(head))
     }
 
@@ -705,7 +830,7 @@ impl ToolSandbox {
                 "-c".into(),
                 PROBE_SCRIPT.into(),
             ]);
-            let ran = gateway::run_program(&self.docker, &args, None, None, Some(&name))?;
+            let ran = gateway::run_program(&self.docker, &args, None, None, Some(&name), &[])?;
             if !ran.success && ran.stdout.is_empty() {
                 return Err(format!(
                     "the tool sandbox's probe did not run in `{image}`: {}",
@@ -903,7 +1028,7 @@ fn bind_mount(source: &Path, target: &str, readonly: bool) -> String {
 
 fn run(program: &Path, args: &[&str], watch: Watch) -> Result<Ran, String> {
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    gateway::run_program(program, &args, None, watch, None)
+    gateway::run_program(program, &args, None, watch, None, &[])
 }
 
 fn run_named(
@@ -914,19 +1039,7 @@ fn run_named(
     name: &str,
 ) -> Result<Ran, String> {
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    gateway::run_program(program, &args, input, watch, Some(name))
-}
-
-/// The user's own git, on the host repository.
-fn git(program: &Path, dir: &str, args: &[&str], watch: Watch) -> Result<String, String> {
-    let mut full = vec!["-C", dir];
-    full.extend(args);
-    let ran = run(program, &full, watch)?;
-    if ran.success {
-        Ok(ran.stdout)
-    } else {
-        Err(format!("git {}: {}", args.join(" "), ran.stderr.trim()))
-    }
+    gateway::run_program(program, &args, input, watch, Some(name), &[])
 }
 
 /// A program on the kernel's `PATH`.

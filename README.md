@@ -69,6 +69,8 @@ The design is in `docs/`:
 - [`DECISIONS.md`](docs/DECISIONS.md): what is settled, what is proposed and what is open;
 - [`AGENTS.md`](docs/AGENTS.md): the rules for the coding agent that builds it.
 
+To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
+
 ## License
 
 Licensed under either of
