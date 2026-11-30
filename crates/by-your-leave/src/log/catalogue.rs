@@ -108,6 +108,8 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("pack.removed", 1),
     ("pack.removed", 2),
     ("tool.registered", 1),
+    ("tool.registered", 2),
+    ("model_adapter.registered", 1),
     ("skill.registered", 1),
     ("config.warning", 1),
 ];

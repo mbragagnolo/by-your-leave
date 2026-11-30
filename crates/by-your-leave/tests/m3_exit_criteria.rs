@@ -1105,8 +1105,9 @@ fn an_escalation_is_answered_from_the_command_line() {
 /// action loses nothing and doubles nothing.
 #[test]
 fn killing_the_kernel_during_an_action_loses_nothing_and_doubles_nothing() {
-    const FULL_RUN: [&str; 12] = [
+    const FULL_RUN: [&str; 13] = [
         "tool.registered",
+        "model_adapter.registered",
         "goal.submitted",
         "role.invoked",
         "model.called",

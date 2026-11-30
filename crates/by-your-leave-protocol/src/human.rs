@@ -246,6 +246,22 @@ pub struct StatusView {
     /// it.
     #[serde(default)]
     pub tool_sandbox: Option<ToolSandboxView>,
+    /// Every tool and model adapter, with the network it declares (D-77).
+    #[serde(default)]
+    pub adapters: Vec<AdapterView>,
+}
+
+/// An adapter and the network destinations it declares (D-77). Adapters
+/// are trusted code: the declaration is recorded and shown, not enforced.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdapterView {
+    pub name: String,
+    /// `tool` or `model`.
+    pub kind: String,
+    /// Runs in the tool sandbox (D-44), with no network.
+    pub sandbox: bool,
+    /// Each `host:port`; `[]`: no network; `None`: not declared.
+    pub network: Option<Vec<String>>,
 }
 
 /// The tool sandbox's state (P-26). A sandboxed action runs only while it

@@ -111,7 +111,7 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 ### 4.9 Tool registry  [FR-TOOL]
 
 - **Does:** holds tool adapters, installed once and shared by all packs. Declarations are files: a `tool.json` per adapter, in the tool folders and in skill folders (FR-TOOL-4).
-- **Each adapter declares:** name, input schema, base irreversibility class or the rule for deriving it from arguments, undo operation, undo window, cost estimate, simulator availability.
+- **Each adapter declares:** name, input schema, base irreversibility class or the rule for deriving it from arguments, undo operation, undo window, cost estimate, simulator availability, and the network destinations it reaches (D-77), which are recorded and not enforced.
 - **Holds:** the credentials for its tool. Nothing else can read them.
 
 ### 4.10 Skill library  [FR-SKL]
@@ -247,7 +247,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 | Learning | `knowledge.proposed`, `knowledge.accepted`, `knowledge.rejected`, `knowledge.reverted` |
 | Audit | `replay.finished` (FR-AUD-2), `retention.applied` (D-60) |
 | Time | `timer.set`, `timer.fired` |
-| Setup | `pack.loaded`, `pack.removed`, `tool.registered`, `skill.registered`, `commit_identity.changed` (D-74) |
+| Setup | `pack.loaded`, `pack.removed`, `tool.registered`, `model_adapter.registered` (D-77), `skill.registered`, `commit_identity.changed` (D-74) |
 
 Packs add subtypes, for example a content pack's `draft.produced` as a subtype of `work.produced`. The kernel acts on the kernel type and ignores the rest.
 
@@ -316,9 +316,9 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 | Zone | Contains | Can write the log | Holds credentials | Reaches the world |
 |---|---|---|---|---|
 | Kernel | Dispatcher, log, policy, gateways, clock, projections | Yes | No | Only via tool adapters |
-| Tool adapters | One per tool | No | Yes, its own only | Yes, its own tool only |
+| Tool adapters | One per tool | No | Yes, its own only | Yes: what it declares, which is not enforced (D-77) |
 | Tool sandbox | Tool adapters that run code a role wrote (D-44) | No | No | No: its folder and the project's clone only |
-| Model adapters | One per model provider | No | Yes, its own only | Yes, its provider only |
+| Model adapters | One per model provider | No | Yes, its own only | Yes: what it declares, which is not enforced (D-77) |
 | Agent sandbox | Role runtime | No | No | No |
 | Orchestrator | Orchestrator LLM | No | No | No |
 | Learner | Learner LLM, a role the kernel hosts (FR-LRN-1) | No | No | No |
@@ -326,6 +326,8 @@ In domains where nothing can be undone, the limiter stops bounding actions and b
 | Model client | A chat or other program a model drives, a client of the client channel (D-56), under its own operating-system account | Only as the client's events through the kernel, with orchestrator authority | No | Not through By Your Leave |
 
 An agent with a route to the log's storage breaks auditability whatever its instructions say. This boundary must exist from the first day a role runs.
+
+**Adapters are trusted code (D-77).** A tool or model adapter that runs outside the tool sandbox runs as the user, with the user's files and network, and nothing contains it. The boundary is drawn there on purpose: the sandboxes contain what a role wrote or chose, and an adapter is a program the installation chose to run. Each adapter declares the network destinations it reaches, as `host:port`: a tool adapter in its `tool.json`, a model adapter in the configuration's `adapters` entry. `[]` declares none, and an adapter that leaves it out is shown as not declared. The kernel logs each declaration (`tool.registered`, `model_adapter.registered`) and `byleave status` shows it; nothing checks it. A sandboxed adapter has no network, so it may declare only `[]`.
 
 **How authority is signed (chat stage B, D-64 to D-67).** Once an owner device is enrolled, an authority operation on the human channel runs only with its signature.
 - The front end asks the kernel to prepare the operation. The kernel writes a statement:
@@ -381,6 +383,7 @@ How it is built (M8):
 - **The learner is shown untrusted text.** The failures it learns from hold work and reasons that may come from the environment. Its proposal changes nothing until the human accepts it, and a proposal built on such content is marked (FR-SKL-4).
 - **A need carries a role's words to the orchestrator.** A role that read untrusted content can phrase a need from it, and the orchestrator turns needs into goals, which are authoritative. What bounds it: the goal runs under its pack's grants and policy, the depth limit, and the root goal's and the daily budgets.
 - **An agent process can see the user's screen.** Windows lets any AppContainer open the user's desktop, and from there see its windows and copy the screen. The private desktop keeps an agent's own windows off the screen and the job denies the clipboard, but this route stays open; the self-test reports it as a known limit (D-44). Tools that run code a role wrote run in the tool sandbox instead, which has no such route.
+- **An adapter is trusted, not contained.** A tool or model adapter outside the tool sandbox runs as the user, with the user's files and network (D-77). Its declared network destinations are recorded and shown, not enforced, and a declaration may be wrong or left out. What bounds a hostile adapter is the choice to install it.
 - **A repository's filter, merge and diff drivers still run.** The guard on every git (D-76) turns off the hooks and the settings that start a program, but not the drivers that `.gitattributes` names and the repository's configuration defines: their names are the repository's own, so there is no fixed list to override. A role cannot define one, since no tool writes into `.git` on its behalf, so this matters only to whoever else can write the project's `.git`. While the kernel runs as the owner, that is the owner. If it ever runs under an account of its own (P-25, postponed), a process running as the owner could get code run as the kernel's account this way (Q-30). A test (`known_limit_a_filter_driver_still_runs`) shows the drivers still run, so the day they stop, this limit is taken out.
 
 ## 14. Glossary

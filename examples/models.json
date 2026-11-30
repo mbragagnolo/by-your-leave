@@ -1,10 +1,12 @@
 {
   "adapters": {
     "anthropic": {
-      "command": "byleave-model-anthropic"
+      "command": "byleave-model-anthropic",
+      "network": ["api.anthropic.com:443"]
     },
     "chat": {
       "command": "byleave-model-chat",
+      "network": ["localhost:11434"],
       "needs": [
         "ollama"
       ]

@@ -69,6 +69,11 @@ pub struct State {
     pub devices: BTreeMap<String, DeviceState>,
     /// Registered tools and their adapter's version.
     pub tools: BTreeMap<String, String>,
+    /// Registered tools and their adapter's declared network (D-77);
+    /// `None`: not declared.
+    pub tool_networks: BTreeMap<String, Option<Vec<String>>>,
+    /// Model adapters the log recorded, and their declared network (D-77).
+    pub model_adapters: BTreeMap<String, Option<Vec<String>>>,
     /// Registered skills and their version.
     pub skills: BTreeMap<String, String>,
     /// The pack loaded in each scope: its version and default limits.
@@ -1091,7 +1096,14 @@ impl State {
                 }
             }
             "tool.registered" => {
+                // Version 1 named no network: the same as not declared.
+                self.tool_networks
+                    .insert(text("name"), network_of(&p["network"]));
                 self.tools.insert(text("name"), text("version"));
+            }
+            "model_adapter.registered" => {
+                self.model_adapters
+                    .insert(text("name"), network_of(&p["network"]));
             }
             "skill.registered" => {
                 self.skills.insert(text("name"), text("version"));
@@ -1505,4 +1517,14 @@ impl State {
         out.reverse();
         out
     }
+}
+
+/// A `network` declaration as an event carries it (D-77): null is not
+/// declared, a list is the declared destinations.
+pub fn network_of(v: &Value) -> Option<Vec<String>> {
+    v.as_array().map(|a| {
+        a.iter()
+            .filter_map(|d| d.as_str().map(str::to_owned))
+            .collect()
+    })
 }

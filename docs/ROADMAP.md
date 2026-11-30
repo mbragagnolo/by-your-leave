@@ -308,9 +308,9 @@ Hardened mode, planned as step 5, was postponed by the product owner on 2026-11-
 
 Recorded, not scheduled. Each needs the product owner's confirmation before it is planned.
 
-- (a) Adapters are fully trusted code, and each declares its network destinations in `tool.json` (P-28).
+- (a) **Done** (D-77): adapters are fully trusted code, and each declares its network destinations, recorded and not enforced (P-28). Enforcing them is P-35.
 - (b) A client library crate that renders the canonical approval view, with signed statements a person can read (P-29).
-- (c) A pack author's guide (P-30).
+- (c) **Done** (D-78): a pack author's guide, `docs/PACKS.md` (P-30).
 - (d) Chat stage C, as in the chat track above. It still waits on Q-18, Q-20, P-17 and P-18.
 
 **Exit criteria:** each is a row of `DECISIONS.md`.

@@ -70,6 +70,7 @@ The agents are sandboxed; you are not. These are the limits that matter most in 
   - ask Windows Hello to sign. The prompt asks only whether you are there, not what is being signed, so answer a prompt only for a command you started yourself.
 - **An agent can see your screen** (D-44). Windows lets any AppContainer open your desktop and copy what is on it. The agents' own windows stay off your screen and the clipboard is closed to them, but this route stays open, and the sandbox's self-test reports it as a known limit. Tools that run code a role wrote run in the tool sandbox, which has no such route.
 - **git still runs a repository's filter, merge and diff drivers** (D-76). Every git command on a project turns off the repository's hooks and the settings that start a program, but not the drivers that `.gitattributes` names and the repository's own configuration defines. An agent cannot define one, since no tool writes into `.git` for it. Anyone else who can write the project's `.git` can, and today that is only you.
+- **Adapters are trusted, not contained** (D-77). Tool and model adapters run as you, outside every sandbox, with your files and network. Each declares the network destinations it reaches, and `byleave status` shows them, but nothing enforces the declaration. Install only adapters you would run yourself.
 - **Sandboxed tools need Docker Desktop, signed in.** Docker Desktop's engine runs only while you are signed in. Without it, a sandboxed action is held for you to retry or stop, and everything else keeps running (D-71).
 - **Hardened mode is designed, not built** (P-25). It would run the kernel as a Windows service under an account of its own, so that programs running as you can no longer reach the log or the credentials, and it would close the screen route. Two spikes showed that it works. It is postponed, and the default installation stays as above. It would not make running while no one is signed in possible, as Docker Desktop's engine would still be gone. See [`ROADMAP.md`](docs/ROADMAP.md), "Possible improvements".
 
@@ -80,6 +81,7 @@ The design is in `docs/`:
 - [`ARCHITECTURE.md`](docs/ARCHITECTURE.md): how it is put together;
 - [`ROADMAP.md`](docs/ROADMAP.md): the milestones and their exit criteria;
 - [`DECISIONS.md`](docs/DECISIONS.md): what is settled, what is proposed and what is open;
+- [`PACKS.md`](docs/PACKS.md): how to write a pack;
 - [`AGENTS.md`](docs/AGENTS.md): the rules for the coding agent that builds it.
 
 To report a vulnerability, see [`SECURITY.md`](SECURITY.md).

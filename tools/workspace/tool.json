@@ -3,6 +3,7 @@
   "adapter": "workspace",
   "version": "0.2.0",
   "command": "byleave-tool-workspace",
+  "network": [],
   "tools": [
     {
       "name": "workspace.read",

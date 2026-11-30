@@ -3,6 +3,7 @@
   "adapters": {
     "chat": {
       "command": "byleave-model-chat",
+      "network": ["localhost:11434"],
       "needs": [
         "ollama"
       ]

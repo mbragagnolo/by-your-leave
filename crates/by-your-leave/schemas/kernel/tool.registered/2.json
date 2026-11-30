@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/tool.registered/2",
+  "title": "tool.registered",
+  "description": "A tool adapter was registered, with the network destinations its declaration names (D-77). Logged when a tool is new, or when its adapter's version or its declaration changes. `network` is null when the declaration names none, and `[]` when it declares no network. The kernel records it and does not enforce it: an adapter is trusted code.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "network": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "name",
+    "version",
+    "network"
+  ],
+  "additionalProperties": false
+}
