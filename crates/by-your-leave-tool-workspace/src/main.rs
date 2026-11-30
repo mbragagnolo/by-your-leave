@@ -666,6 +666,7 @@ mod tests {
             action: None,
             project: None,
             project_dir: None,
+            supply_dir: None,
             result: None,
         }
     }
@@ -760,6 +761,7 @@ mod tests {
             action: None,
             project: None,
             project_dir: None,
+            supply_dir: None,
             result: None,
         });
         assert!(matches!(reply, ToolReply::Error { message } if message.contains("class 3")));

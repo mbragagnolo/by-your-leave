@@ -67,6 +67,8 @@ struct ConfigFile {
     #[serde(default)]
     project_folders: BTreeMap<String, PathBuf>,
     #[serde(default)]
+    supplies: Option<PathBuf>,
+    #[serde(default)]
     tool_sandbox: BTreeMap<String, ToolSandboxConfig>,
     #[serde(default)]
     roles: Vec<RoleConfig>,
@@ -217,6 +219,11 @@ pub struct Config {
     /// its folder, absolute (D-82). A goal still names a project by one
     /// plain name; a name here is found here first.
     pub project_folders: BTreeMap<String, PathBuf>,
+    /// The folder each project's supply folder lives in, `<supplies>/<project>`
+    /// (D-83): what a host tool fetched for the project, which a sandboxed tool
+    /// reads at `/supply`. Absolute. The kernel makes a project's folder when
+    /// first needed and never reads it.
+    pub supplies: Option<PathBuf>,
     /// For each adapter that runs in the tool sandbox, by adapter name, the
     /// container image it runs in (D-44). Images belong to the installation,
     /// not to a pack, and are built or pulled by it: the kernel never fetches.
@@ -815,6 +822,7 @@ impl Config {
             tool_settings: file.tool_settings,
             projects: file.projects,
             project_folders: file.project_folders,
+            supplies: file.supplies,
             tool_sandbox: file.tool_sandbox,
             packs: BTreeMap::new(),
             max_goal_depth: file.max_goal_depth,

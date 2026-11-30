@@ -11,6 +11,7 @@
 //!   "fail":     { "t.broken": "simulated failure" },
 //!   "sleep_ms": { "t.slow": 30000 },
 //!   "crash":    { "t.crash": true },                 // exit with no reply
+//!   "supply_files": { "t.fetch": { "name": "text" } }, // written to `supply_dir`
 //!   "credential": "byleave-test/tool" }
 //! ```
 //! With `credential`, execute reads that entry from the OS credential store, as
@@ -75,6 +76,21 @@ fn handle(call: &ToolCall) -> ToolReply {
                 (Value::Null, None) => json!({ "ok": true }),
                 (v, None) => v.clone(),
             };
+            // D-83: a fetching tool writes what it fetched into the
+            // project's supply folder, and reports the folder it was given.
+            if let (Some(dir), Some(map)) = (&call.supply_dir, result.as_object_mut()) {
+                map.insert("supply_dir".into(), json!(dir));
+            }
+            if let (Some(files), Some(dir)) = (s["supply_files"][t].as_object(), &call.supply_dir) {
+                for (name, text) in files {
+                    let path = std::path::Path::new(dir).join(name);
+                    if let Err(e) = std::fs::write(&path, text.as_str().unwrap_or_default()) {
+                        return ToolReply::Error {
+                            message: format!("write {}: {e}", path.display()),
+                        };
+                    }
+                }
+            }
             if let Some(target) = s["credential"].as_str() {
                 match read_credential(target) {
                     Ok(secret) => {

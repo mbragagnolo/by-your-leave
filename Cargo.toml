@@ -18,7 +18,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.15.1"
+version = "0.16.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mbragagnolo/by-your-leave"
@@ -27,6 +27,6 @@ publish = false
 
 # The crates of this workspace, at the one version they are released at.
 [workspace.dependencies]
-by-your-leave = { path = "crates/by-your-leave", version = "0.15.1" }
-by-your-leave-protocol = { path = "crates/by-your-leave-protocol", version = "0.15.1" }
-by-your-leave-probe = { path = "crates/by-your-leave-probe", version = "0.15.1" }
+by-your-leave = { path = "crates/by-your-leave", version = "0.16.0" }
+by-your-leave-protocol = { path = "crates/by-your-leave-protocol", version = "0.16.0" }
+by-your-leave-probe = { path = "crates/by-your-leave-probe", version = "0.16.0" }

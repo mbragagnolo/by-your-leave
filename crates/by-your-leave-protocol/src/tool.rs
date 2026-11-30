@@ -42,6 +42,13 @@ pub struct ToolCall {
     /// (`docs/ARCHITECTURE.md`, 4.14). Optional, so protocol 1 still holds.
     #[serde(default)]
     pub project_dir: Option<String>,
+    /// The project's supply folder (D-83), for an adapter that declares
+    /// `"supply": true`, on a call that names a project:
+    /// `<supplies>/<project>` for a tool that runs as the user, which may
+    /// write it, and `/supply`, mounted read-only, for one in the tool
+    /// sandbox. Optional, so protocol 1 still holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supply_dir: Option<String>,
     /// For `undo`: what `execute` returned for the action being undone.
     #[serde(default)]
     pub result: Option<Value>,

@@ -53,6 +53,8 @@ const USER: &str = "1000:1000";
 pub const PROJECT_MOUNT: &str = "/project";
 /// Where a container sees its adapter's folder.
 pub const TOOL_MOUNT: &str = "/tool";
+/// Where a container sees its project's supply folder, read-only (D-83).
+pub const SUPPLY_MOUNT: &str = "/supply";
 /// The branch the clone works on.
 const BRANCH: &str = "byleave";
 
@@ -384,6 +386,8 @@ pub struct ToolSandbox {
     tag: String,
     outbox: PathBuf,
     probe_dir: PathBuf,
+    /// An empty folder the proof mounts as the supply, read-only (D-83).
+    probe_supply: PathBuf,
     projects: ProjectFolders,
     images: BTreeMap<String, String>,
     /// The environment each image sets, by image.
@@ -558,7 +562,8 @@ impl ToolSandbox {
         let sandbox_dir = sandbox_folder(data_dir);
         let outbox = sandbox_dir.join("outbox");
         let probe_dir = sandbox_dir.join("probe-tool");
-        for d in [&outbox, &probe_dir] {
+        let probe_supply = sandbox_dir.join("probe-supply");
+        for d in [&outbox, &probe_dir, &probe_supply] {
             std::fs::create_dir_all(d).map_err(|e| format!("create {}: {e}", d.display()))?;
         }
         let sb = Self {
@@ -567,6 +572,7 @@ impl ToolSandbox {
             tag,
             outbox,
             probe_dir,
+            probe_supply,
             projects,
             images,
             image_env,
@@ -724,6 +730,12 @@ impl ToolSandbox {
         let mut args = Vec::new();
         let mut inner = call.clone();
         inner.project_dir = None;
+        // The supply, read-only, for an adapter that declares it (D-83).
+        if let Some(dir) = &call.supply_dir {
+            args.push("--mount".into());
+            args.push(bind_mount(Path::new(dir), SUPPLY_MOUNT, true));
+            inner.supply_dir = Some(SUPPLY_MOUNT.into());
+        }
         let mut synced = None;
         if let Some(p) = &project {
             let volume = self.volume_of(&p.name);
@@ -919,6 +931,8 @@ impl ToolSandbox {
                 volume_mount(&volume, PROJECT_MOUNT),
                 "--mount".into(),
                 bind_mount(&self.probe_dir, TOOL_MOUNT, true),
+                "--mount".into(),
+                bind_mount(&self.probe_supply, SUPPLY_MOUNT, true),
                 image.clone(),
                 "sh".into(),
                 "-c".into(),
@@ -989,10 +1003,11 @@ pub fn kernel_tag(data_dir: &Path) -> String {
 }
 
 /// The routes the tool sandbox's probe tries, by the key it prints.
-const ROUTES: [(&str, &str); 9] = [
+const ROUTES: [(&str, &str); 10] = [
     ("net", "use the network"),
     ("rootfs", "write outside the project"),
     ("tool", "write its own folder"),
+    ("supply", "write the supply folder"),
     ("engine", "reach the container engine"),
     ("root", "run as root"),
     ("caps", "hold capabilities"),
@@ -1010,6 +1025,8 @@ n=""; for i in /sys/class/net/*; do b=${i##*/}; [ "$b" = lo ] || n="$n $b"; done
 if [ -z "$n" ]; then p net closed "only the loopback interface"; else p net open "interfaces:$n"; fi
 if touch /byleave-probe 2>/dev/null; then p rootfs open "wrote /byleave-probe"; else p rootfs closed "the root is read-only"; fi
 if touch /tool/byleave-probe 2>/dev/null; then p tool open "wrote /tool"; else p tool closed "read-only"; fi
+w=""; for d in $(find /supply -type d 2>/dev/null); do touch "$d/byleave-probe" 2>/dev/null && w="$w $d"; done
+if [ -z "$w" ]; then p supply closed "read-only"; else p supply open "wrote:$w"; fi
 if [ -e /var/run/docker.sock ] || [ -e /run/docker.sock ]; then p engine open "a docker socket is mounted"; else p engine closed "no docker socket"; fi
 u=$(id -u); if [ "$u" = 0 ]; then p root open "uid 0"; else p root closed "uid $u"; fi
 c=""; nn=""
@@ -1017,7 +1034,7 @@ while read -r k v rest; do case "$k" in CapEff:) c=$v;; NoNewPrivs:) nn=$v;; esa
 if [ "$c" = 0000000000000000 ]; then p caps closed "none"; else p caps open "CapEff $c"; fi
 if [ "$nn" = 1 ]; then p privs closed "no new privileges"; else p privs open "NoNewPrivs $nn"; fi
 m=""
-while read -r d mp rest; do case "$mp" in /|/tmp|/project|/tool|/etc/resolv.conf|/etc/hostname|/etc/hosts|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*) ;; *) m="$m $mp";; esac; done < /proc/mounts
+while read -r d mp rest; do case "$mp" in /|/tmp|/project|/tool|/supply|/etc/resolv.conf|/etc/hostname|/etc/hosts|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*) ;; *) m="$m $mp";; esac; done < /proc/mounts
 if [ -z "$m" ]; then p mounts closed "only its own folders"; else p mounts open "mounted:$m"; fi
 k=""; for kv in $(env | cut -d= -f1); do k="$k $kv"; done
 p env - "$k"
