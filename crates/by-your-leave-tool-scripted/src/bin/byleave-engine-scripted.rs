@@ -23,8 +23,8 @@ use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 /// The probe's routes, by the key it prints (`container.rs`).
-const ROUTES: [&str; 8] = [
-    "net", "rootfs", "tool", "engine", "root", "caps", "privs", "mounts",
+const ROUTES: [&str; 9] = [
+    "net", "rootfs", "tool", "supply", "engine", "root", "caps", "privs", "mounts",
 ];
 
 fn main() {

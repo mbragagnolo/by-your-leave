@@ -3747,6 +3747,7 @@ impl Kernel {
                                 approved_class: None,
                                 action: None,
                                 project_dir: self.project_dir(project.as_ref()),
+                                supply_dir: self.supply_dir(&adapter, project.as_ref()),
                                 project,
                                 result: None,
                             },
@@ -3835,6 +3836,25 @@ impl Kernel {
             .project_folders()
             .dir(project)
             .map(|d| d.display().to_string())
+    }
+
+    /// The project's supply folder (D-83), for an adapter that declares it:
+    /// `<supplies>/<project>`, made if it is not there yet. The kernel never
+    /// reads what it holds (invariant 12). `None` for an adapter that does
+    /// not declare it, or a call that names no project.
+    fn supply_dir(
+        &self,
+        adapter: &crate::tools::AdapterDecl,
+        project: Option<&String>,
+    ) -> Option<String> {
+        if !adapter.supply {
+            return None;
+        }
+        let project = project.filter(|p| valid_project_name(p))?;
+        let dir = self.config.supplies.as_ref()?.join(project);
+        // A failure shows as the tool's own: its folder is missing.
+        let _ = std::fs::create_dir_all(&dir);
+        Some(dir.display().to_string())
     }
 
     /// Ask the policy engine (FR-ACT-6).
@@ -3987,6 +4007,7 @@ impl Kernel {
             approved_class: a.classified.as_ref().map(|c| c.1),
             action: Some(id.to_string()),
             project_dir: self.project_dir(self.project_of(approved).as_ref()),
+            supply_dir: self.supply_dir(&adapter, self.project_of(approved).as_ref()),
             project: self.project_of(approved),
             result: None,
         };
@@ -4990,6 +5011,7 @@ impl Kernel {
                 approved_class: a.classified.as_ref().map(|c| c.1),
                 action: Some(id.to_string()),
                 project_dir: self.project_dir(self.project_of(&executed).as_ref()),
+                supply_dir: self.supply_dir(&adapter, self.project_of(&executed).as_ref()),
                 project: self.project_of(&executed),
                 result,
             },
@@ -5983,6 +6005,23 @@ fn tool_sandbox_images(
                 p.display()
             )));
         }
+    }
+    if let Some(p) = &config.supplies
+        && (!p.is_absolute() || !p.is_dir())
+    {
+        return Err(bad(format!(
+            "`supplies` must be the absolute path of a folder: {}",
+            p.display()
+        )));
+    }
+    if config.supplies.is_none()
+        && let Some(a) = registry.adapters.values().find(|a| a.supply)
+    {
+        return Err(bad(format!(
+            "adapter `{}` declares `\"supply\": true`, and the configuration names no \
+             `supplies` folder: set `supplies` to the absolute path of one (D-83)",
+            a.name
+        )));
     }
     for name in config.tool_sandbox.keys() {
         if !registry.adapters.get(name).is_some_and(|a| a.sandbox) {

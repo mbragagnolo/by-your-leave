@@ -203,7 +203,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## A supply folder for sandboxed tools (D-83)
 
-**Status:** decided, not built. Confirmed by the product owner on 2026-11-30 as D-83, from the private distribution's request K-6, and placed the same day: it is built after the next patch release, ahead of D-79 and D-81. Its exit criteria become tests first, as a milestone's do.
+**Status:** built (v0.16.0). Confirmed by the product owner on 2026-11-30 as D-83, from the private distribution's request K-6, and built after the security patch release, ahead of D-79 and D-81. Its exit criteria are tested in `tests/d83_supply.rs` (the host side) and `tests/k1_sandboxed_tools.rs` (the sandbox side, with Docker).
 
 **Background:**
 - A tool that runs a project's own test suite needs the project's dependencies, and the tool sandbox has no network (D-44).

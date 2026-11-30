@@ -34,6 +34,7 @@ fn bin(name: &str) -> PathBuf {
             "by-your-leave-agent",
             "by-your-leave-model-scripted",
             "by-your-leave-tool-workspace",
+            "by-your-leave-tool-scripted",
         ] {
             cmd.args(["-p", p]);
         }
@@ -1018,6 +1019,184 @@ echo planted
         "{s:?}"
     );
     assert!(!alpha.join("planted.txt").exists());
+}
+
+// ---------------------------------------------------------------------------
+// A supply folder for sandboxed tools (D-83): a host tool fetches into the
+// project's supply folder; a sandboxed tool that declares the supply reads
+// it at `/supply`, read-only; one that does not sees no `/supply`.
+// ---------------------------------------------------------------------------
+
+/// The test tool's folder copied under `root`, as an adapter that declares
+/// the supply (`supplied.run`), and a host tool that fetches into it
+/// (`fetch.get`, the scripted tool).
+fn supply_tools(root: &Path) -> (PathBuf, PathBuf) {
+    let supplied = root.join("supplied");
+    std::fs::create_dir_all(&supplied).unwrap();
+    std::fs::copy(
+        tool_dir().join("boxed_tool.py"),
+        supplied.join("boxed_tool.py"),
+    )
+    .unwrap();
+    let mut decl: Value =
+        serde_json::from_str(&std::fs::read_to_string(tool_dir().join("tool.json")).unwrap())
+            .unwrap();
+    decl["adapter"] = json!("supplied");
+    decl["supply"] = json!(true);
+    decl["tools"] = json!([{
+        "name": "supplied.run", "description": "steps, with the supply",
+        "input_schema": { "type": "object", "required": ["steps"] }, "class": 1,
+        "class_from_arguments": false, "undo": null, "undo_window_s": null,
+        "cost_estimate_micros": 0, "simulator": true
+    }]);
+    std::fs::write(supplied.join("tool.json"), decl.to_string()).unwrap();
+    let fetcher = root.join("fetcher");
+    std::fs::create_dir_all(&fetcher).unwrap();
+    std::fs::write(
+        fetcher.join("tool.json"),
+        json!({
+            "format": 1, "adapter": "fetcher", "version": "1",
+            "command": bin("byleave-tool-scripted"), "supply": true, "network": [],
+            "tools": [{
+                "name": "fetch.get", "description": "fetch into the supply",
+                "input_schema": { "type": "object" }, "class": 0,
+                "class_from_arguments": false, "undo": null, "undo_window_s": null,
+                "cost_estimate_micros": 0, "simulator": false
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    (supplied, fetcher)
+}
+
+/// One role with all three tools, choosing by the goal's words.
+fn supply_config(root: &Path, projects: &Path) -> Value {
+    let (supplied, fetcher) = supply_tools(root);
+    let act = |tool: &str, steps: Value| {
+        json!({ "action": { "tool": tool, "arguments": { "steps": steps } } }).to_string()
+    };
+    let fetch = json!({ "action": { "tool": "fetch.get", "arguments": {} } }).to_string();
+    let done = json!({ "work": { "summary": "done" } }).to_string();
+    let rules = json!([
+        { "when_contains": "Outcome:", "text": done },
+        { "when_contains": "FETCH", "text": fetch },
+        { "when_contains": "SUPPLIED", "text": act("supplied.run", json!([
+            { "sh": "cat /supply/deps.txt; ls /supply" },
+            { "write": "/supply/planted.txt", "text": "x" }
+        ])) },
+        { "when_contains": "PLAIN", "text": act("boxed.run", json!([{ "list": "/supply" }])) }
+    ]);
+    std::fs::create_dir_all(root.join("supplies")).unwrap();
+    json!({
+        "pack": "test-pack",
+        "adapters": { "scripted": { "command": bin("byleave-model-scripted") } },
+        "models": { "m": {
+            "adapter": "scripted",
+            "settings": { "model": "scripted-m", "rules": rules },
+            "price": { "input_micros_per_mtok": 0, "output_micros_per_mtok": 0 }
+        } },
+        "roles": [{ "name": "doer", "subscribes": ["goal.submitted"], "model": "m",
+                    "instructions": "DOER", "tools": ["boxed.run", "supplied.run", "fetch.get"],
+                    "output_schema": { "type": "object" } }],
+        "tool_dirs": [tool_dir(), supplied, fetcher],
+        "tool_settings": { "fetcher": { "supply_files": { "fetch.get": {
+            "deps.txt": "dependency 1.0\n"
+        } } } },
+        "tool_sandbox": { "boxed": { "image": IMAGE }, "supplied": { "image": IMAGE } },
+        "projects": projects,
+        "supplies": root.join("supplies")
+    })
+}
+
+/// Run one goal with `words` on `alpha`, and what its tool reported.
+fn supply_goal(k: &mut Kernel, words: &str) -> Value {
+    let goal = k.submit(words, Some("alpha"), false).unwrap();
+    k.run_until_idle().unwrap();
+    let ev = goal_events(k, goal);
+    result_of(k, &ev)
+}
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_sandboxed_tool_reads_the_supply_a_host_tool_fetched_and_cannot_write_it() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    let mut k = open(
+        &dir.path().join("data"),
+        supply_config(dir.path(), &projects),
+    );
+
+    // The host tool fetches into alpha's supply folder.
+    let fetched = supply_goal(&mut k, "FETCH the dependencies");
+    let alpha = dir.path().join("supplies").join("alpha");
+    assert_eq!(fetched["supply_dir"], json!(alpha.display().to_string()));
+    assert!(alpha.join("deps.txt").is_file());
+
+    // The sandboxed tool that declares it reads it, at /supply, and cannot
+    // write it.
+    let r = supply_goal(&mut k, "SUPPLIED run the tests");
+    let steps = step_results(&r);
+    assert!(
+        steps[0].0 && steps[0].1.contains("dependency 1.0"),
+        "{steps:?}"
+    );
+    assert!(!steps[1].0, "writing /supply must fail: {steps:?}");
+    assert!(!alpha.join("planted.txt").exists());
+    assert!(
+        r["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == "/supply")
+    );
+
+    // One that does not declare it sees no /supply.
+    let r = supply_goal(&mut k, "PLAIN look");
+    let steps = step_results(&r);
+    assert!(
+        !steps[0].0,
+        "no /supply for an adapter that does not declare it: {steps:?}"
+    );
+    assert!(
+        !r["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m == "/supply")
+    );
+}
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_supply_that_can_be_written_leaves_the_tool_sandbox_unproven() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    // A writable folder mounted inside the proof's read-only supply.
+    let data = dir.path().join("data");
+    let inner = data.join("sandbox").join("probe-supply").join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    let leak = dir.path().join("leak");
+    std::fs::create_dir_all(&leak).unwrap();
+    let mut opts = options();
+    opts.insecure_tool_args = vec![
+        "--mount".into(),
+        format!("type=bind,source={},target=/supply/inner", leak.display()),
+    ];
+    let cfg = supply_config(dir.path(), &projects);
+    match Kernel::open(&data, Config::parse(&cfg.to_string()).unwrap(), opts) {
+        Err(KernelError::ToolSandboxLeak(open)) => {
+            assert!(
+                open.iter()
+                    .any(|r| r.contains("write the supply folder") && r.contains("/supply/inner")),
+                "{open:?}"
+            );
+        }
+        Err(e) => panic!("wrong error: {e}"),
+        Ok(_) => panic!("the kernel started with a supply that can be written"),
+    }
 }
 
 // ---------------------------------------------------------------------------

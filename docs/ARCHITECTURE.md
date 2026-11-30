@@ -185,11 +185,13 @@ The workspace tool (D-31) is the reference implementation, and a tool that write
 **The tool sandbox.** A tool whose declaration says `"sandbox": true` runs code a role wrote, so it runs in a Linux container (`docker run`), not as the user. Where its own tool runs is not a guarantee a prompt can give: the container is.
 
 - **What it starts with:** no network (localhost included), a read-only root, no capabilities, no new privileges, an unprivileged user and a scratch `/tmp`.
-- **What it sees:** its own folder at `/tool`, read-only, and the project's clone at `/project`. Nothing else of the machine: no profile, credential, screen or host folder.
+- **What it sees:** its own folder at `/tool`, read-only, and the project's clone at `/project`; for an adapter that declares `"supply": true`, its project's supply folder at `/supply`, read-only (D-83). Nothing else of the machine: no profile, credential, screen or host folder.
+
+**The supply folder (D-83).** A project's own test suite needs the project's dependencies, and the tool sandbox has no network. The installation names a `supplies` folder once, as it names `projects`; each project has its own, `<supplies>/<project>`, which the kernel makes when first needed and never reads (invariant 12). An adapter that declares `"supply": true` gets it as `supply_dir` on every call that names a project: a host adapter the folder itself, which it may write; a sandboxed one `/supply`, mounted read-only. A call that names no project gets none, and an adapter that does not declare it sees nothing new. An installation that names no `supplies` folder refuses, at start, an adapter that declares one. The split is the pack's: a host tool downloads what a project's lockfile names, checks each hash and runs none of it, declaring its network (D-77); a sandboxed tool installs from `/supply`, offline, into a folder of the clone the commit's `.gitignore` covers, which the clone keeps between calls.
 - **Its image:** the installation names it per adapter (`tool_sandbox`). The kernel never fetches one.
 - **Its state (D-71):** `unproven`, `proven`, `unavailable` or `unsafe`, and a sandboxed call (classify, execute, undo) runs only while it is `proven`. The call is the binding gate, not the start.
 
-**Proving it.** A proof shows all of the above from inside a container started exactly as a tool's, for the images of the sandboxed tools the loaded packs grant. It is attempted:
+**Proving it.** A proof shows all of the above from inside a container started exactly as a tool's, a supply folder mounted at `/supply` included, for the images of the sandboxed tools the loaded packs grant. No folder under `/supply` may be writable. It is attempted:
 
 - at start and at a pack's load, when a loaded pack grants a sandboxed tool; a sandboxed adapter that is only registered is never proven, and the engine is never called for it;
 - before a sandboxed call, when the state is `unproven` or `unavailable`.

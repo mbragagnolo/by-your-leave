@@ -86,6 +86,9 @@ pub struct AdapterDecl {
     pub raw_command: String,
     /// The network destinations it declares (D-77); `None`: not declared.
     pub network: Option<Vec<String>>,
+    /// It gets its project's supply folder on each call that names a
+    /// project (D-83).
+    pub supply: bool,
 }
 
 /// Read a `network` declaration (D-77): absent or null is "not declared",
@@ -206,6 +209,11 @@ impl Registry {
             Value::Bool(b) => *b,
             _ => return Err("`sandbox` must be true or false".into()),
         };
+        let supply = match &doc["supply"] {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            _ => return Err("`supply` must be true or false".into()),
+        };
         let network = parse_network(&doc["network"])?;
         if sandbox && network.as_ref().is_some_and(|n| !n.is_empty()) {
             return Err(
@@ -241,6 +249,7 @@ impl Registry {
                 sandbox,
                 raw_command: command,
                 network,
+                supply,
             },
         );
         Ok(())
