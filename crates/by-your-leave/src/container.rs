@@ -16,13 +16,20 @@
 //! project lock on the host repository (`.git/byleave-project.lock`):
 //!
 //! 1. the clone is reset to the host repository's `HEAD` (fetched from it,
-//!    mounted read-only); files git ignores, such as an engine's cache, stay;
+//!    mounted read-only); files git ignores, such as an engine's cache, stay.
+//!    Code a role wrote may have changed the clone's git folder in an earlier
+//!    call, so before any git runs it is made anew but for its objects, which
+//!    are verified against their names, and fetched again if any fails; then
+//!    a fresh index is checked out over the working tree, rewriting only the
+//!    files that differ;
 //! 2. the adapter runs, and commits what it changes in the clone, one commit
 //!    per action (`docs/ARCHITECTURE.md`, 4.14);
-//! 3. after `execute` and `undo` only, the new commits come back as a git
-//!    bundle, and the host repository is fast-forwarded to them by the
-//!    user's own git. A tool that left changes uncommitted, or rewrote the
-//!    commits it started from, fails, and nothing comes back.
+//! 3. after `execute` of an action above class 0, and after `undo`, the new
+//!    commits come back as a git bundle, and the host repository is
+//!    fast-forwarded to them by the user's own git. A tool that left changes
+//!    uncommitted, or rewrote the commits it started from, fails, and
+//!    nothing comes back. An action of class 0 only reads, so nothing comes
+//!    back from it, whatever code a role wrote did in the clone.
 //!
 //! Every process here is started through the gateway (`gateway::run_program`),
 //! so the kill switch and the deadlines stop containers too.
@@ -48,6 +55,101 @@ pub const PROJECT_MOUNT: &str = "/project";
 pub const TOOL_MOUNT: &str = "/tool";
 /// The branch the clone works on.
 const BRANCH: &str = "byleave";
+
+/// The script that brings a project's clone up to the host repository's
+/// `HEAD`, run in a container with the clone at `/project` and the host
+/// repository at `/authority`, read-only.
+///
+/// Code a role wrote ran in the clone in earlier calls, a simulated run's
+/// included, and may have left in its git folder settings, hooks,
+/// attributes, index flags, replace refs, alternates, or a `.git` that
+/// points elsewhere, each of which git would act on in a later call, this
+/// script's git included (the post-checkout hook here sees `/authority`).
+/// So before any git runs, the git folder is made anew. The commit the clone
+/// was at is read by hand first, for the log only. A `.git` that is not a
+/// folder of its own (a file or a link) goes. In one that is, everything but
+/// the object store goes; in the store, everything but loose objects and
+/// packs with their indexes goes too, links and alternates included. The
+/// objects kept are then verified, each against its name (`git fsck`): an
+/// object is named by its content, so a store that passes holds nothing a
+/// role could have altered. If it fails, the store goes as well and the
+/// history is fetched again. Keeping it saves fetching the whole history on
+/// every call, which costs about a minute for a project with half a
+/// gigabyte of assets, against under two seconds to verify it.
+///
+/// The working tree is role-written too, and git reads rules from it: an
+/// untracked `.gitignore` that ignores itself and the files beside it (a
+/// planted `conftest.py`, say) would escape the clean and the status check,
+/// and a `.gitattributes` would change how files are read. So the fresh
+/// index is read from the fetched commit without looking at the working
+/// tree; then every `.gitignore` and `.gitattributes` the commit does not
+/// hold goes, and those it holds are written out from it. Only then is the
+/// index refreshed against the working tree, so the checkout rewrites only
+/// the files that differ, and the clean removes every untracked file the
+/// commit's own rules do not ignore, nested repositories included. What
+/// those rules ignore, such as an engine's cache, keeps its contents and
+/// times (a known limit: `ARCHITECTURE.md`, section 13).
+///
+/// The commit the clone was at is read only from a regular `HEAD` naming a
+/// plain branch whose file is regular, and is the clone's own word, logged
+/// as such. Only commands old versions of git have are used, as the script
+/// runs in the tool's own image.
+fn sync_in_script() -> String {
+    format!(
+        "set -e\n\
+         cd {PROJECT_MOUNT}\n\
+         prev=none\n\
+         if [ -d .git ] && [ ! -L .git ]; then\n\
+           h=\n\
+           if [ -f .git/HEAD ] && [ ! -L .git/HEAD ]; then h=$(head -c 200 .git/HEAD); fi\n\
+           case \"$h\" in\n\
+             'ref: refs/heads/'*)\n\
+               b=${{h#ref: refs/heads/}}; h=\n\
+               case \"$b\" in\n\
+                 *[!A-Za-z0-9._-]*|''|.*) ;;\n\
+                 *) f=.git/refs/heads/$b; if [ -f \"$f\" ] && [ ! -L \"$f\" ]; then h=$(head -c 41 \"$f\"); fi ;;\n\
+               esac ;;\n\
+           esac\n\
+           case \"$h\" in\n\
+             *[!0-9a-f]*|'') ;;\n\
+             *) [ ${{#h}} -eq 40 ] && prev=$h ;;\n\
+           esac\n\
+           find .git -mindepth 1 -maxdepth 1 ! -name objects -exec rm -rf {{}} +\n\
+           if [ -L .git/objects ] || [ ! -d .git/objects ]; then rm -rf .git/objects; fi\n\
+           if [ -d .git/objects ]; then\n\
+             find .git/objects -type l -exec rm -f {{}} +\n\
+             find .git/objects -mindepth 1 -maxdepth 1 ! -name pack ! -name '[0-9a-f][0-9a-f]' -exec rm -rf {{}} +\n\
+             find .git/objects -mindepth 2 -maxdepth 2 ! -path '.git/objects/pack/*' ! -type f -exec rm -rf {{}} +\n\
+             if [ -d .git/objects/pack ]; then\n\
+               find .git/objects/pack -mindepth 1 \\( ! -type f -o ! \\( -name 'pack-*.pack' -o -name 'pack-*.idx' \\) \\) -exec rm -rf {{}} +\n\
+             fi\n\
+           fi\n\
+         else\n\
+           rm -rf .git\n\
+         fi\n\
+         git init -q\n\
+         if ! git fsck --no-dangling --no-progress >/dev/null 2>&1; then\n\
+           rm -rf .git\n\
+           git init -q\n\
+         fi\n\
+         git symbolic-ref HEAD refs/heads/{BRANCH}\n\
+         git config --global --add safe.directory /authority\n\
+         git config --global --add safe.directory /authority/.git\n\
+         git fetch -q --no-tags /authority HEAD\n\
+         git read-tree FETCH_HEAD\n\
+         git update-ref refs/heads/{BRANCH} FETCH_HEAD\n\
+         find . -path ./.git -prune -o \\( -name .gitignore -o -name .gitattributes \\) -print | \
+           while IFS= read -r f; do\n\
+             git ls-files --error-unmatch -- \"${{f#./}}\" >/dev/null 2>&1 || rm -rf -- \"$f\"\n\
+           done\n\
+         git ls-files -- .gitignore '*/.gitignore' .gitattributes '*/.gitattributes' | \
+           while IFS= read -r f; do rm -rf -- \"$f\"; git checkout-index -f -- \"$f\"; done\n\
+         git update-index -q --refresh || true\n\
+         git checkout -q -f -B {BRANCH} FETCH_HEAD\n\
+         git clean -q -ffd\n\
+         echo \"$prev $(git rev-parse HEAD)\"\n"
+    )
+}
 
 /// Variables a sandboxed process may see beyond its image's own: those the
 /// kernel passes and those a shell sets.
@@ -659,7 +761,10 @@ impl ToolSandbox {
         let line = serde_json::to_string(&inner).expect("serialize request");
         let ran = gateway::run_program(&self.docker, &full, Some(&line), w, Some(&name), &[])?;
         let reply = parse_reply(&ran)?;
-        let acts = call.op == "execute" || call.op == "undo";
+        // An action classified 0 only reads (invariant 7): it brings nothing
+        // back, whatever code a role wrote committed in the clone meanwhile;
+        // the next sync in sets the clone back. Undo and higher classes do.
+        let acts = (call.op == "execute" && call.approved_class != Some(0)) || call.op == "undo";
         if let (true, ToolReply::Executed { .. }, Some(p), Some((volume, base))) =
             (acts, &reply, &project, &synced)
         {
@@ -688,19 +793,7 @@ impl ToolSandbox {
         image: &str,
         watch: Watch,
     ) -> Result<(Option<String>, String), String> {
-        let script = format!(
-            "set -e\n\
-             cd {PROJECT_MOUNT}\n\
-             [ -d .git ] || git init -q\n\
-             prev=$(git rev-parse -q --verify HEAD || echo none)\n\
-             git config --global --add safe.directory /authority\n\
-             git config --global --add safe.directory /authority/.git\n\
-             git fetch -q --no-tags /authority HEAD\n\
-             git checkout -q -f -B {BRANCH} FETCH_HEAD\n\
-             git reset -q --hard FETCH_HEAD\n\
-             git clean -q -fd\n\
-             echo \"$prev $(git rev-parse HEAD)\"\n"
-        );
+        let script = sync_in_script();
         let name = self.container_name();
         let mut args = self.hardened(&name);
         args.extend([

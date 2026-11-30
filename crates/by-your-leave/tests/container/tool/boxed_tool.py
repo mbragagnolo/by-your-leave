@@ -3,7 +3,10 @@ the container and tries what its arguments ask, reporting each step:
 
     {"steps": [{"write": "/project/a.txt", "text": "..."}, {"commit": "msg"},
                {"read": path}, {"list": path}, {"connect": [host, port]},
-               {"resolve": host}, {"sleep": seconds}]}
+               {"resolve": host}, {"sleep": seconds}, {"sh": script}]}
+
+`sh` runs a shell script in the project and gives back what it printed, as a
+tool running code a role wrote would.
 
 `execute` and `simulate` run the steps; `undo` reverts the commit `execute`
 reported. It follows the project-write convention: one commit per action.
@@ -43,6 +46,11 @@ def step(s):
         return "connected"
     if "resolve" in s:
         return socket.gethostbyname(s["resolve"])
+    if "sh" in s:
+        out = subprocess.run(["sh", "-c", s["sh"]], cwd="/project", capture_output=True, text=True)
+        if out.returncode != 0:
+            raise OSError(out.stdout.strip() + " " + out.stderr.strip())
+        return out.stdout.strip()
     if "sleep" in s:
         time.sleep(s["sleep"])
         return "slept"

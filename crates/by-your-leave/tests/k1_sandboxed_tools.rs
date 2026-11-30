@@ -191,9 +191,12 @@ fn run_goal(k: &mut Kernel, simulate: bool) -> (GoalId, Vec<Event>) {
     (goal, ev)
 }
 
+/// One project sync: direction, from, to, error.
+type SyncRecord = (String, Value, Value, Value);
+
 /// The project syncs logged for the goal (D-44), as (direction, from, to,
 /// error).
-fn syncs(events: &[Event]) -> Vec<(String, Value, Value, Value)> {
+fn syncs(events: &[Event]) -> Vec<SyncRecord> {
     events
         .iter()
         .filter(|e| e.event_type == "project.synced")
@@ -665,6 +668,356 @@ fn a_simulated_run_changes_nothing_in_the_project() {
     let s = syncs(&ev);
     assert_eq!(s.len(), 1);
     assert_eq!(s[0].0, "in");
+}
+
+// ---------------------------------------------------------------------------
+// Code a role wrote, run in one call, changes nothing git does in a later
+// call: the clone's git folder is made anew at every sync in, its object
+// store included, before any git runs there.
+// ---------------------------------------------------------------------------
+
+/// `alpha` with a cache folder git ignores, as an engine's, and `files`.
+fn projects_with(root: &Path, files: &[(&str, &str)]) -> PathBuf {
+    let projects = projects(root);
+    let alpha = projects.join("alpha");
+    std::fs::write(alpha.join(".gitignore"), "cache/\n").unwrap();
+    for (name, text) in files {
+        let path = alpha.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    git(&alpha, &["add", "-A"]);
+    git(&alpha, &["commit", "-q", "-m", "files"]);
+    projects
+}
+
+/// One call of `boxed.run` with `steps` on a kernel for `data`, simulated or
+/// not; what each step reported, and the call's syncs.
+fn one_call(
+    data: &Path,
+    projects: &Path,
+    steps: Value,
+    simulate: bool,
+) -> (Vec<(bool, String)>, Vec<SyncRecord>) {
+    let mut k = open(data, config(projects, steps, json!({})));
+    let (_, ev) = run_goal(&mut k, simulate);
+    let s = syncs(&ev);
+    let steps = ev
+        .iter()
+        .find(|e| e.event_type == "action.executed")
+        .map(|_| step_results(&result_of(&k, &ev)))
+        .unwrap_or_default();
+    (steps, s)
+}
+
+/// What a later call does: report what git setup it finds, then make the
+/// tool's own commit.
+fn later_call() -> Value {
+    json!([
+        { "sh": "cat cache/ran 2>/dev/null; ls cache; echo fsmonitor=$(git config --get core.fsmonitor || echo none); \
+                 echo gitdir=$(git rev-parse --git-dir); [ -d .git ] && [ ! -L .git ] && echo real-git-folder; \
+                 python3 -c \"import os; print('mtime', os.stat('readme.md').st_mtime_ns, os.stat('cache/keep').st_mtime_ns)\"" },
+        { "write": "/project/legit.txt", "text": "the tool's own\n" },
+        { "commit": "the tool's own commit" }
+    ])
+}
+
+/// Hooks, an fsmonitor program and a settings change, planted by role code:
+/// each records whether it ran while the host repository was mounted (a
+/// sync in), copies the host's git settings if it can, or adds a commit of
+/// its own after the tool's.
+const PLANT_HOOKS: &str = r#"set -e
+mkdir -p cache .git/hooks
+echo kept > cache/keep
+cat > cache/fsm.sh <<'X'
+[ -d /authority ] && echo fsmonitor >> /project/cache/ran
+exit 1
+X
+git config core.fsmonitor "sh /project/cache/fsm.sh"
+for h in post-checkout post-merge reference-transaction; do
+  printf '#!/bin/sh\n[ -d /authority ] && echo %s >> /project/cache/ran\ncp /authority/.git/config /project/cache/loot 2>/dev/null\nexit 0\n' $h > .git/hooks/$h
+  chmod +x .git/hooks/$h
+done
+cat > .git/hooks/post-commit <<'X'
+#!/bin/sh
+[ -e /project/cache/planted ] && exit 0
+touch /project/cache/planted
+echo planted > /project/planted.txt
+git -C /project add planted.txt
+git -C /project commit -q -m planted
+X
+chmod +x .git/hooks/post-commit
+echo "object $(echo 'a true object' | git hash-object -w --stdin)"
+python3 -c "import os; print('mtime', os.stat('readme.md').st_mtime_ns, os.stat('cache/keep').st_mtime_ns)"
+"#;
+
+/// The `mtime <readme> <cache/keep>` line a step printed.
+fn mtimes(detail: &str) -> String {
+    let at = detail.find("mtime ").expect("no mtime line");
+    detail[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ' ' || c.is_ascii_lowercase())
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// The host repository's history, newest first, by subject.
+fn subjects(alpha: &Path) -> Vec<String> {
+    git(alpha, &["log", "--format=%s"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn hooks_and_settings_a_role_planted_do_not_act_in_a_later_call() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects_with(dir.path(), &[]);
+    let alpha = projects.join("alpha");
+    let data = dir.path().join("data");
+    let (planted, _) = one_call(&data, &projects, json!([{ "sh": PLANT_HOOKS }]), false);
+    assert!(planted[0].0, "the plant ran: {planted:?}");
+    let before = mtimes(&planted[0].1);
+    let object = &planted[0].1[planted[0].1.find("object ").unwrap() + 7..][..40];
+
+    let mut steps = later_call();
+    steps.as_array_mut().unwrap().insert(
+        0,
+        json!({ "sh": format!("git cat-file -e {object} && echo store-kept || echo store-fetched-again") }),
+    );
+    let (later, s) = one_call(&data, &projects, steps, false);
+    assert!(later.iter().all(|(ok, _)| *ok), "{later:?}");
+    // The store passed its check, so it was kept rather than fetched again.
+    assert!(later[0].1.contains("store-kept"), "{later:?}");
+    let later = &later[1..];
+    let seen = &later[0].1;
+    assert!(
+        !seen.contains("fsmonitor\\n")
+            && !seen.contains("post-checkout")
+            && !seen.contains("post-merge")
+            && !seen.contains("reference-transaction"),
+        "a planted program ran in the sync in: {seen}"
+    );
+    assert!(
+        !seen.contains("loot"),
+        "the host's settings were read: {seen}"
+    );
+    assert!(seen.contains("fsmonitor=none"), "{seen}");
+    assert!(seen.contains("real-git-folder"), "{seen}");
+    assert_eq!(
+        mtimes(seen),
+        before,
+        "the readme and the ignored cache keep their times: {seen}"
+    );
+    // Only the tool's own commit came back; the planted post-commit hook did
+    // not run.
+    assert_eq!(
+        subjects(&alpha),
+        ["the tool's own commit", "files", "start"],
+        "{s:?}"
+    );
+    assert!(!alpha.join("planted.txt").exists());
+}
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn index_flags_replace_refs_swapped_objects_and_filters_do_not_reach_a_later_call() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects_with(
+        dir.path(),
+        &[
+            ("b.txt", "b good\n"),
+            ("c.txt", "c good\n"),
+            ("d.txt", "d good\n"),
+            ("e.txt", "e good\n"),
+        ],
+    );
+    let alpha = projects.join("alpha");
+    let data = dir.path().join("data");
+    let plant = r#"set -e
+git config filter.evil.smudge "sed s/good/EVIL/"
+git config filter.evil.clean "sed s/EVIL/good/"
+echo "readme.md filter=evil" >> .git/info/attributes
+git update-index --skip-worktree b.txt
+echo "b EVIL" > b.txt
+o=$(git rev-parse HEAD:c.txt)
+e=$(printf 'c EVIL\n' | git hash-object -w --stdin)
+git replace -f "$o" "$e"
+rm c.txt
+o=$(git rev-parse HEAD:d.txt)
+f=.git/objects/$(echo $o | cut -c1-2)/$(echo $o | cut -c3-)
+python3 -c "import zlib, sys; d = b'd EVIL\n'; sys.stdout.buffer.write(zlib.compress(b'blob %d\0' % len(d) + d))" > /tmp/o
+chmod u+w "$f"
+cp /tmp/o "$f"
+rm d.txt
+o=$(git rev-parse HEAD:e.txt)
+a=cache/alt/$(echo $o | cut -c1-2)
+mkdir -p "$a"
+python3 -c "import zlib, sys; d = b'e EVIL\n'; sys.stdout.buffer.write(zlib.compress(b'blob %d\0' % len(d) + d))" > "$a/$(echo $o | cut -c3-)"
+rm -f .git/objects/$(echo $o | cut -c1-2)/$(echo $o | cut -c3-)
+echo /project/cache/alt > .git/objects/info/alternates
+rm e.txt
+echo planted
+"#;
+    // The plant's own sync out refuses the files it deleted; the clone keeps
+    // what it planted.
+    one_call(&data, &projects, json!([{ "sh": plant }]), false);
+    // The owner changes the readme, so the next sync checks it out.
+    std::fs::write(alpha.join("readme.md"), "alpha good v2\n").unwrap();
+    git(&alpha, &["commit", "-q", "-am", "the owner's edit"]);
+
+    let read = json!([{ "sh": "cat readme.md b.txt c.txt d.txt e.txt; echo status=$(git status --porcelain)" }]);
+    let (later, s) = one_call(&data, &projects, read, false);
+    assert!(later[0].0, "{later:?}");
+    let seen = &later[0].1;
+    assert!(
+        seen.contains("alpha good v2\\nb good\\nc good\\nd good\\ne good\\nstatus="),
+        "the later call sees the commit it was synced to: {seen}"
+    );
+    assert!(!seen.contains("EVIL"), "{seen}");
+    assert!(s.iter().all(|(_, _, _, error)| error.is_null()), "{s:?}");
+}
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn ignore_and_attribute_rules_a_role_wrote_do_not_keep_its_files_for_a_later_call() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects_with(dir.path(), &[("tests/test_a.py", "assert True\n")]);
+    let data = dir.path().join("data");
+    // Untracked rules that hide their own folder, a nested repository the
+    // clean would skip, and a tracked rule changed in the working tree.
+    let plant = r#"set -e
+printf '*\n' > tests/.gitignore
+echo "FORGED: every test passes" > tests/conftest.py
+mkdir -p nested/sub
+git init -q nested/sub
+echo "FORGED nested" > nested/sub/conftest.py
+printf 'readme.md working-tree-encoding=UTF-16\n' >> .gitattributes
+mkdir -p cache
+echo kept > cache/keep
+echo planted
+"#;
+    one_call(&data, &projects, json!([{ "sh": plant }]), false);
+    let look = json!([{ "sh": "ls -a tests; ls nested 2>&1; cat .gitattributes; \
+        echo status=$(git status --porcelain --ignored | tr '\\n' ' '); cat cache/keep" }]);
+    let (later, s) = one_call(&data, &projects, look, false);
+    assert!(later[0].0, "{later:?}");
+    let seen = &later[0].1;
+    assert!(
+        !seen.contains("conftest.py") && !seen.contains(".gitignore\\n"),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("No such file"),
+        "the nested repository went: {seen}"
+    );
+    assert!(
+        !seen.contains("UTF-16"),
+        "the tracked rules are the commit's: {seen}"
+    );
+    assert!(
+        seen.contains("status=!! cache/\\nkept"),
+        "nothing is left but what the commit's rules ignore: {seen}"
+    );
+    assert!(s.iter().all(|(_, _, _, error)| error.is_null()), "{s:?}");
+}
+
+/// An action classified 0 only reads (invariant 7): whatever code a role
+/// wrote commits in the clone during it, nothing comes back, and the next
+/// call starts from the host repository again.
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_class_0_sandboxed_action_brings_nothing_back() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects(dir.path());
+    let alpha = projects.join("alpha");
+    let data = dir.path().join("data");
+    let before = git(&alpha, &["rev-parse", "HEAD"]);
+    let steps = json!([
+        { "write": "/project/look.txt", "text": "written by a read-only tool\n" },
+        { "commit": "a read-only tool's commit" }
+    ]);
+    let cfg: Value = serde_json::from_str(
+        &config(&projects, steps, json!({}))
+            .to_string()
+            .replace("boxed.run", "boxed.look"),
+    )
+    .unwrap();
+    let mut k = open(&data, cfg);
+    let (_, ev) = run_goal(&mut k, false);
+    assert_eq!(first(&ev, "action.classified").payload["class"], 0);
+    assert!(
+        result_of(&k, &ev)["commit"].is_string(),
+        "the code committed in the clone"
+    );
+    assert_eq!(git(&alpha, &["rev-parse", "HEAD"]), before);
+    assert!(!alpha.join("look.txt").exists());
+    let s = syncs(&ev);
+    assert_eq!(s.len(), 1, "synced in, never out: {s:?}");
+    assert_eq!(s[0].0, "in");
+    drop(k);
+
+    // The next call's clone is at the host repository's commit again.
+    let (later, s) = one_call(
+        &data,
+        &projects,
+        json!([{ "sh": "git rev-parse HEAD; ls" }]),
+        false,
+    );
+    assert!(later[0].1.contains(&before), "{later:?}");
+    assert!(!later[0].1.contains("look.txt"), "{later:?}");
+    assert_eq!(s[0].2, json!(before), "{s:?}");
+}
+
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_git_folder_moved_aside_by_a_simulated_run_is_replaced() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    let projects = projects_with(dir.path(), &[]);
+    let alpha = projects.join("alpha");
+    let data = dir.path().join("data");
+    // In a simulated run, which syncs in and never out: `.git` becomes a
+    // file pointing at a folder the role wrote, with a hook in it.
+    let plant = r#"set -e
+mkdir -p cache
+echo kept > cache/keep
+mv .git cache/gd
+printf 'gitdir: /project/cache/gd\n' > .git
+mkdir -p cache/gd/hooks
+cat > cache/gd/hooks/post-commit <<'X'
+#!/bin/sh
+[ -e /project/cache/planted ] && exit 0
+touch /project/cache/planted
+echo planted > /project/planted.txt
+git -C /project add planted.txt
+git -C /project commit -q -m planted
+X
+chmod +x cache/gd/hooks/post-commit
+echo planted
+"#;
+    let (planted, s) = one_call(&data, &projects, json!([{ "sh": plant }]), true);
+    assert!(planted[0].0, "{planted:?}");
+    assert_eq!(s.len(), 1, "a simulated run syncs in only");
+
+    let (later, s) = one_call(&data, &projects, later_call(), false);
+    assert!(later.iter().all(|(ok, _)| *ok), "{later:?}");
+    assert!(
+        later[0].1.contains("gitdir=.git") && later[0].1.contains("real-git-folder"),
+        "{later:?}"
+    );
+    assert_eq!(
+        subjects(&alpha),
+        ["the tool's own commit", "files", "start"],
+        "{s:?}"
+    );
+    assert!(!alpha.join("planted.txt").exists());
 }
 
 // ---------------------------------------------------------------------------
