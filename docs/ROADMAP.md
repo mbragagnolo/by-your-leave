@@ -4,7 +4,7 @@ Eight milestones. Each one ends in something that runs and can be checked. Do th
 
 The order follows one rule: build the kernel as a thin slice driven by a real pack, prove it with a second pack in a different domain, and only then build the orchestrator on top.
 
-Beside the milestones runs the chat track: stages A to G of `CHAT_REQUIREMENTS.md`, from the end of this file. After stage B comes the hardening track, after the chat track.
+The milestones are built. Next comes long-running work under one root goal (D-79 to D-82). Beside the milestones runs the chat track: stages A to G of `CHAT_REQUIREMENTS.md`, from the end of this file. After stage B comes the hardening track, after the chat track.
 
 ## From the first day
 
@@ -153,6 +153,53 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 - The human is shown a random sample of unescalated actions at the configured rate.
 
 **Requirements:** FR-LOG-6, FR-POL-8, FR-SKL-4, FR-HUM-1 (full), FR-HUM-2, FR-HUM-4, FR-AUD-1 to FR-AUD-3, FR-LRN-1, FR-LRN-2, NFR-SEC-3
+
+## Long-running work under one root goal (D-79 to D-82)
+
+**Status:** next. Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
+
+**Background:**
+- Today nothing groups goals into one piece of work the kernel tracks:
+  - each goal a chat client submits is a root of its own;
+  - the orchestrator's goals all start at once;
+  - a new goal's roles see nothing of earlier goals but what is in the repository.
+- No project entity is added. A root goal that stays open is the piece of work (D-80).
+- An open root is a container. A goal is filed under it by a link, `under`, and stays a root of its own, so its pack's limits, the depth limit and every existing total keep their meaning.
+- New, and only added: the link, the open root's lifetime total, and its own budget, which lives in the policy store.
+- "Project" keeps its meaning, a workspace folder (D-40). One open root may work in several.
+- For a repository the owner also works in, the kernel is given a clone of its own, and the owner pulls from it (D-82).
+
+**What it looks like:** the human opens a root, "Lanternfall", with a budget. A request filed under it goes to the orchestrator, which routes a goal for the game pack and one for the content pack `after` it. Weeks later a new chat session reads `status`, finds the root open and files the next goal under it; that goal's roles are listed the earlier goals and ask for the results they need. The human closes the root after the launch, and reopens it, signed, with a new budget, to build an expansion.
+
+**Build:**
+- `id` and `after` in `goals.routed`, and the kernel submitting each goal when the goals it comes after have completed, with their results (D-79);
+- open roots: opening, filing a goal under one, closing and reopening, with their events and the root's own budgets (D-80);
+- `under` in the MCP server's `submit_goal`, and the client channel's refusal for a root the client did not submit (D-80);
+- the list of earlier goals under a root in a role's context, and the `goal_result` proposal (D-81);
+- projects named by path in the configuration (D-82);
+- open roots, their goals and their spend in `byleave status`.
+
+**Exit criteria**
+- The orchestrator routes two goals for two packs, the second `after` the first. The second's `goal.submitted` follows the first's `goal.completed`, and its roles are given the first's result.
+- A `goals.routed` whose `after` names an unknown id, or forms a cycle, is rejected as any role's invalid output is.
+- A goal after one that failed is never submitted, and the request fails.
+- An open root stays open when every goal under it has finished, and across a restart of the kernel.
+- An open root belongs to no pack and wakes no role. A goal filed under it with no pack goes to the orchestrator.
+- A goal filed under an open root is shown under it in `status` and counts against its budgets. When they run out, the work is held for the human, though every goal is within its pack's limits.
+- A goal filed under an open root is held by its pack's root-goal limits as a root is today, while the open root's own budget is not spent.
+- Depth counts from the goal filed under the open root: a chain of needs stops where it would with no open root.
+- The human changes an open root's budget while it is open. The change is a `policy.changed` that names the root, signed once a device is enrolled. A root a model client opens has the default.
+- A model client files a goal under a root it submitted. Filing under any other root is refused, and the refusal is logged.
+- A closed root takes no new goal, and the goals already under it run to their end.
+- Reopening is refused to a model client. With a device enrolled, an unsigned reopening is refused. A reopening sets the root's budgets, and its spend from before the closing still counts in its total.
+- After a reopening, a new goal's roles are listed the goals from before the closing.
+- A role asks for an earlier goal's result and is invoked again with it. The request is logged before that invocation, and a result whose payload has expired is reported as expired.
+- The list of earlier goals is built with no model call.
+- A project the configuration names by path, outside the `projects` folder, is worked in as one inside it.
+- `byleave status` shows each open root, the goals under it and its spend against its budgets.
+- A clone of a repository the owner works in, placed in the `projects` folder, is worked in with no change to the kernel, and the owner's repository pulls the kernel's commits from it.
+
+**Not part of it:** replanning after each goal (D-79), and a summary of earlier goals written by a model (D-81).
 
 ## Chat track
 
