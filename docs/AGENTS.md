@@ -82,8 +82,9 @@ Asking is cheaper than rebuilding. The event envelope and the process boundaries
 
 - **CI on Windows is opt-in** (B-76). Pull requests run only the Linux jobs (format, clippy, tests). Windows minutes cost twice as much, and the Windows job (the sandbox and the integration tests) repeats what you run locally, so:
   - before every push, run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on Windows, and the tool sandbox's tests when you touched what they cover;
-  - before a release is tagged, add the `windows-ci` label to its pull request (`gh pr edit <n> --add-label windows-ci`) and merge only when that job passes too;
+  - on any pull request the private distribution will build, which is most of them, and on every release's, add the `windows-ci` label (`gh pr edit <n> --add-label windows-ci`) and merge only when that job passes too (D-85);
   - to run it on any branch by hand: `gh workflow run CI --ref <branch>`.
+- **Not every merge is tagged** (D-85). A pull request merges to `main` untagged, and the private distribution builds from that commit. A tag comes only for a release the product owner says is worth publishing, and for a security fix. A security fix is cut from the last tag, on a branch of its own with the next patch number, and the same fix also merges into `main`. Between tags, the workspace's version is the next release's.
 - **A `v*` tag publishes to crates.io** (D-75), once the product owner approves the run. Before pushing one, check that the `crates-io` environment still asks for that approval: `gh api repos/{owner}/{repo}/environments/crates-io` lists a `required_reviewers` rule. An environment GitHub creates by itself has none, and the job would publish unasked.
 
 ## Known issues
