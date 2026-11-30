@@ -215,6 +215,11 @@ fn every_catalogue_type_accepts_a_valid_payload() {
         ("goal.completed", json!({ "summary": "s" })),
         ("goal.failed", json!({ "reason": "r" })),
         ("goal.cancelled", json!({ "reason": "r" })),
+        ("goal.closed", json!({ "reason": "r" })),
+        (
+            "goal.reopened",
+            json!({ "budgets": { "spend_micros": 1, "model_calls": 2, "actions": 3 } }),
+        ),
         (
             "plan.created",
             json!({ "items": [{
@@ -394,6 +399,19 @@ fn every_catalogue_type_accepts_a_valid_payload() {
                 "failures": [{ "event": uuid, "reason": "r", "work": { "summary": "s" } }],
                 "skills": [{ "name": "s", "version": "1", "file": "SKILL.md", "text": "t" }]
             } }),
+        ),
+        (
+            ("goal.submitted", 5),
+            json!({ "description": "d", "open": true, "budgets": { "spend_micros": 1 },
+                    "signed": signed.clone() }),
+        ),
+        (
+            ("goal.submitted", 6),
+            json!({ "description": "d", "under": uuid, "project": "p", "simulate": false }),
+        ),
+        (
+            ("policy.changed", 3),
+            json!({ "key": "budget.actions", "old": 40, "new": 50, "goal": uuid }),
         ),
         (
             ("knowledge.accepted", 2),

@@ -910,10 +910,12 @@ fn the_mcp_server_drives_the_kernel_over_stdio() {
         [
             "answer_question",
             "cancel_goal",
+            "close_root",
             "engage_kill_switch",
             "escalations",
             "goal_events",
             "goal_result",
+            "open_root",
             "packs",
             "status",
             "submit_goal"

@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+use crate::config::ProjectFolders;
 use crate::gateway::{self, Kind, Ran, Supervisor, Watch};
 use crate::log::EventId;
 use crate::protocol::ProbeResult;
@@ -281,7 +282,7 @@ pub struct ToolSandbox {
     tag: String,
     outbox: PathBuf,
     probe_dir: PathBuf,
-    projects: Option<PathBuf>,
+    projects: ProjectFolders,
     images: BTreeMap<String, String>,
     /// The environment each image sets, by image.
     image_env: BTreeMap<String, BTreeSet<String>>,
@@ -357,7 +358,7 @@ pub enum Proof {
 pub fn prove(
     docker: Option<&Path>,
     data_dir: &Path,
-    projects: Option<PathBuf>,
+    projects: ProjectFolders,
     images: BTreeMap<String, String>,
     insecure_args: Vec<String>,
     host: HostVersioning,
@@ -404,7 +405,7 @@ impl ToolSandbox {
     pub fn prepare(
         docker: &Path,
         data_dir: &Path,
-        projects: Option<PathBuf>,
+        projects: ProjectFolders,
         images: BTreeMap<String, String>,
         insecure_args: Vec<String>,
         host: HostVersioning,
@@ -614,9 +615,9 @@ impl ToolSandbox {
             .image_of(&adapter.name)
             .ok_or_else(|| format!("adapter `{}` has no image", adapter.name))?;
         let w = Some(watch);
-        let project = match (&self.projects, &call.project) {
-            (Some(projects), Some(name)) => Some(open_project(projects, name)?),
-            _ => None,
+        let project = match &call.project {
+            Some(name) => open_project(&self.projects, name)?,
+            None => None,
         };
         let mut args = Vec::new();
         let mut inner = call.clone();
@@ -936,10 +937,22 @@ struct OpenProject {
     _lock: File,
 }
 
+/// Why `dir` cannot be a project the configuration names by path (D-82), if
+/// it cannot: it must be the absolute path of a git repository with a .git
+/// folder of its own, as every project folder must.
+pub fn not_a_project_folder(dir: &Path) -> Option<String> {
+    (!dir.is_absolute() || !dir.join(".git").is_dir()).then(|| {
+        "must be the absolute path of a git repository with a .git folder of its own".to_owned()
+    })
+}
+
 /// The project's folder, which must be a git repository of its own, with its
-/// project lock held until the call ends.
-fn open_project(projects: &Path, name: &str) -> Result<OpenProject, String> {
-    let dir = projects.join(name);
+/// project lock held until the call ends. `None`: the installation gives
+/// the project no folder.
+fn open_project(projects: &ProjectFolders, name: &str) -> Result<Option<OpenProject>, String> {
+    let Some(dir) = projects.dir(name) else {
+        return Ok(None);
+    };
     if !dir.is_dir() {
         return Err(format!(
             "project `{name}` has no folder yet ({}); a sandboxed tool works only in a project \
@@ -948,9 +961,18 @@ fn open_project(projects: &Path, name: &str) -> Result<OpenProject, String> {
         ));
     }
     let real = std::fs::canonicalize(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let root =
-        std::fs::canonicalize(projects).map_err(|e| format!("{}: {e}", projects.display()))?;
-    if real != root.join(name) {
+    // A project in the projects folder must be a folder of its own there,
+    // not a link out of it. One the configuration names by path is where
+    // the human said it is (D-82).
+    let within = match (&projects.folder, projects.is_named(name)) {
+        (Some(folder), false) => {
+            let root =
+                std::fs::canonicalize(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            Some(root.join(name))
+        }
+        _ => None,
+    };
+    if within.is_some_and(|w| real != w) {
         return Err(format!(
             "project folder {} is a link; a sandboxed tool works only in a folder of its own",
             dir.display()
@@ -971,11 +993,11 @@ fn open_project(projects: &Path, name: &str) -> Result<OpenProject, String> {
         .map_err(|e| format!("lock {}: {e}", path.display()))?;
     lock.lock()
         .map_err(|e| format!("lock {}: {e}", path.display()))?;
-    Ok(OpenProject {
+    Ok(Some(OpenProject {
         name: name.to_owned(),
         dir,
         _lock: lock,
-    })
+    }))
 }
 
 /// The adapter's one-line reply.

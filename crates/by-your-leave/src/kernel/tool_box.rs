@@ -192,7 +192,7 @@ impl Kernel {
         let proof = container::prove(
             docker.as_deref(),
             &self.data_dir,
-            self.config.projects.clone(),
+            self.config.project_folders(),
             images,
             self.options.insecure_tool_args.clone(),
             self.host_versioning(),

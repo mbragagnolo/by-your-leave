@@ -32,6 +32,32 @@ pub const DAY_SPEND: &str = "budget.day.spend_micros";
 pub const DAY_CALLS: &str = "budget.day.model_calls";
 pub const DAY_ACTIONS: &str = "budget.day.actions";
 
+/// D-80: an open root's own budgets, on everything filed under it over its
+/// whole life, start from these, for the whole installation. The human may
+/// set another for one root.
+pub const OPEN_ROOT_SPEND: &str = "open_root.budget.spend_micros";
+pub const OPEN_ROOT_CALLS: &str = "open_root.budget.model_calls";
+pub const OPEN_ROOT_ACTIONS: &str = "open_root.budget.actions";
+pub const DEFAULT_OPEN_ROOT_SPEND_MICROS: u64 = 10_000_000;
+pub const DEFAULT_OPEN_ROOT_MODEL_CALLS: u64 = 400;
+pub const DEFAULT_OPEN_ROOT_ACTIONS: u64 = 400;
+
+/// The keys of one open root's own budgets (D-80): the root-goal budget
+/// keys, set for that root.
+pub fn root_budget_key(key: &str) -> bool {
+    matches!(key, BUDGET_SPEND | BUDGET_CALLS | BUDGET_ACTIONS)
+}
+
+/// The installation's default for an open root's budget `key`.
+pub fn open_root_default_key(key: &str) -> Option<&'static str> {
+    Some(match key {
+        BUDGET_SPEND => OPEN_ROOT_SPEND,
+        BUDGET_CALLS => OPEN_ROOT_CALLS,
+        BUDGET_ACTIONS => OPEN_ROOT_ACTIONS,
+        _ => return None,
+    })
+}
+
 /// The global daily budgets until the human sets them (D-47). A pack has
 /// none until the human or the pack sets one.
 pub fn global_default(key: &str) -> Option<Value> {
@@ -39,6 +65,9 @@ pub fn global_default(key: &str) -> Option<Value> {
         DAY_SPEND => json!(10_000_000u64),
         DAY_CALLS => json!(400u64),
         DAY_ACTIONS => json!(400u64),
+        OPEN_ROOT_SPEND => json!(DEFAULT_OPEN_ROOT_SPEND_MICROS),
+        OPEN_ROOT_CALLS => json!(DEFAULT_OPEN_ROOT_MODEL_CALLS),
+        OPEN_ROOT_ACTIONS => json!(DEFAULT_OPEN_ROOT_ACTIONS),
         _ => return None,
     })
 }
@@ -81,12 +110,23 @@ pub fn global_key(key: &str) -> bool {
             | CLASS3_DELAY
             | SIGNING_CHALLENGE
             | TOOL_SANDBOX_MAX_AGE
+            | OPEN_ROOT_SPEND
+            | OPEN_ROOT_CALLS
+            | OPEN_ROOT_ACTIONS
     )
 }
 
 /// Keys set for the whole installation only.
 pub fn only_global(key: &str) -> bool {
-    key == RETENTION_DAYS || key == SIGNING_CHALLENGE || key == TOOL_SANDBOX_MAX_AGE
+    matches!(
+        key,
+        RETENTION_DAYS
+            | SIGNING_CHALLENGE
+            | TOOL_SANDBOX_MAX_AGE
+            | OPEN_ROOT_SPEND
+            | OPEN_ROOT_CALLS
+            | OPEN_ROOT_ACTIONS
+    )
 }
 
 /// Whether the action `id` is in the sample at `rate` (FR-POL-8): decided
@@ -132,7 +172,8 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             _ => Err("`threshold` must be a class from 0 to 3: actions of that class and above wait for the human".into()),
         },
         BUDGET_SPEND | BUDGET_CALLS | BUDGET_ACTIONS | DAY_SPEND | DAY_CALLS | DAY_ACTIONS
-        | RETENTION_DAYS | CLASS3_DELAY | TOOL_SANDBOX_MAX_AGE => match value.as_u64() {
+        | RETENTION_DAYS | CLASS3_DELAY | TOOL_SANDBOX_MAX_AGE | OPEN_ROOT_SPEND
+        | OPEN_ROOT_CALLS | OPEN_ROOT_ACTIONS => match value.as_u64() {
             Some(_) => Ok(()),
             None => Err(format!("`{key}` must be a whole number, 0 or more")),
         },
@@ -155,7 +196,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             }
         }
         other => Err(format!(
-            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {SAMPLE_RATE}, {RETENTION_DAYS}, {CLASS3_DELAY}, {SIGNING_CHALLENGE}, {TOOL_SANDBOX_MAX_AGE}, {CUMULATIVE}<tool> and {RATE}<tool>"
+            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {SAMPLE_RATE}, {RETENTION_DAYS}, {CLASS3_DELAY}, {SIGNING_CHALLENGE}, {TOOL_SANDBOX_MAX_AGE}, {OPEN_ROOT_SPEND}, {OPEN_ROOT_CALLS}, {OPEN_ROOT_ACTIONS}, {CUMULATIVE}<tool> and {RATE}<tool>"
         )),
     }
 }

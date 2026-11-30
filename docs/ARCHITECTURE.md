@@ -155,9 +155,12 @@ Four operations, the same for every pack: submit a goal, read status, answer an 
 - reading status, results, events, pending escalations and pack descriptors;
 - answering a role's clarifying question;
 - engaging the kill switch;
-- cancelling a goal the same client submitted.
+- cancelling a goal the same client submitted;
+- opening a root goal that stays open, with the default budgets, filing goals under a root it opened, and closing one it opened (D-80).
 
 It refuses every other request and logs the refusal. The refusal is enforced by the kernel, whichever front end sends the request. Conversation and authority are separate channels (D-49): an approval never travels through a model.
+
+**Long-running work under one root goal (D-80).** A piece of work that spans several goals, sessions or packs is a root goal opened to stay open (`goal.submitted` version 5). It belongs to no pack: its events are in the kernel's scope, and it wakes no role, the orchestrator included. A later goal is filed under it (`goal.submitted` version 6, with `under`), by the human or by the model client that opened it, for its pack or, with none named, for the orchestrator. A filed goal is a root of its own, so its pack's root-goal limits, the depth limit and every total keyed by the root goal keep their meaning; the open root adds its own budgets, on the total of everything filed under it over its whole life. Those are policy for that root (`policy.changed` version 3, naming it), starting from the installation's `open_root.budget.*` keys; they are checked beside the packs' and the daily ones, and when they run out the work is held for the human as for any budget (B-84). An open root is not completed when its goals finish, and stays open across restarts. The human, or the client that opened it, closes it (`goal.closed`): it takes no new goal, and the goals under it run to their end. Only the human reopens it (`goal.reopened`), setting its budgets again under one signed statement; what it spent before still counts. While it is open, what its goals refer to is kept from expiring (D-60). `status` lists each open root, its goals and its spend.
 
 ### 4.13 Human console  [FR-HUM]
 
@@ -165,7 +168,7 @@ Answer escalations, change policy, engage the kill switch, read and search the l
 
 ### 4.14 Projects and the tool sandbox  [D-40, D-44]
 
-**Projects.** A goal names its project (D-40). The installation names the folder projects live in once, as `projects`. Every tool call carries the project's name and its folder (`project_dir`). A project is a versioned workspace; today its only backend is a git repository, to be revisited at the second pack (M6) and when a pack uses another engine. A project name is one plain folder name, checked when the goal is submitted.
+**Projects.** A goal names its project (D-40). The installation names the folder projects live in once, as `projects`, and may name single projects outside it by path, as `project_folders` (D-82): each a name and the absolute path of a git repository with a `.git` folder of its own. A name there is found there first. Every tool call carries the project's name and its folder (`project_dir`). For a repository the owner also works in, the owner gives the kernel a clone of its own in the `projects` folder and pulls the kernel's commits from it (Q-33); a project named by path is for a repository the kernel works in alone. A project is a versioned workspace; today its only backend is a git repository, to be revisited at the second pack (M6) and when a pack uses another engine. A project name is one plain folder name, checked when the goal is submitted.
 
 **The project-write convention.** A tool that changes a project follows these rules, so that every change can be undone and no two tools trip over each other:
 
@@ -235,7 +238,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 
 | Group | Types |
 |---|---|
-| Goals | `goal.submitted`, `goal.completed`, `goal.failed`, `goal.cancelled`, `goals.routed` |
+| Goals | `goal.submitted`, `goal.completed`, `goal.failed`, `goal.cancelled`, `goal.closed`, `goal.reopened`, `goals.routed` |
 | Planning | `plan.created`, `task.assigned`, `task.completed`, `task.failed`, `task.reopened`, `task.blocked`, `task.resumed`, `task.timed_out` |
 | Roles | `role.invoked`, `role.started`, `role.output_rejected`, `skill.loaded`, `model.called` |
 | Work | `work.produced`, `check.passed`, `check.failed` |
@@ -392,7 +395,7 @@ How it is built (M8):
 - **Domain pack:** the declarative bundle that adapts the kernel to one kind of work.
 - **Escalation:** a decision passed to the human.
 - **Event:** an immutable record in the log.
-- **Goal:** what a goal-setter asks for. A root goal is the original request, and sub-goals descend from it.
+- **Goal:** what a goal-setter asks for. A root goal is the original request, and sub-goals descend from it. An open root is a root goal that stays open, for one piece of work: goals filed under it are roots of their own (D-80).
 - **Goal-setter:** the human, or the orchestrator acting for the human.
 - **Hook:** a registration that says "invoke this when that event type occurs."
 - **Kernel:** the fixed part of By Your Leave, identical for every domain.

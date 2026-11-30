@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/goal.reopened/1",
+  "title": "goal.reopened",
+  "description": "The human reopened a closed root (D-80), with the budgets it has from now on; what it spent before still counts toward them. `signed` holds the device's signature once one is enrolled (D-65): the one statement covers the reopening and the budgets. Envelope goal ID is the root.",
+  "type": "object",
+  "properties": {
+    "budgets": {
+      "type": "object",
+      "description": "The root's own budgets over its whole life (D-80): model spend in millionths of a US dollar, model calls and actions.",
+      "properties": {
+        "spend_micros": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "actions": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "spend_micros",
+        "model_calls",
+        "actions"
+      ]
+    },
+    "signed": {
+      "type": "object",
+      "description": "The owner device's signature on this decision (FR-AUTH-5, D-66): the device, its key's fingerprint, the statement the kernel wrote, and the signature over it, in hex.",
+      "properties": {
+        "device": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]+$"
+        }
+      },
+      "required": [
+        "device",
+        "key",
+        "signature",
+        "statement"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "budgets"
+  ],
+  "additionalProperties": false
+}

@@ -10,6 +10,7 @@ Through `byleave-mcp`, the chat can:
 - read status, a goal's result and its events, the loaded packs, and what waits for you;
 - answer a role's clarifying question;
 - cancel a goal it submitted, with the goals beneath it;
+- open a root goal that stays open, for work that spans several goals or sessions, file goals under it, and close it (D-80). A later session finds it in `status`. It has the installation's default budgets; only you set others, and only you reopen a closed one;
 - engage the kill switch.
 
 It cannot approve or reject an action, answer any other escalation, change policy, undo an action, load or remove a pack, or release the kill switch. The kernel refuses these from the chat, however they are worded, and logs each refusal as `client.refused`. You do them on the command line, under your own account.
@@ -106,7 +107,7 @@ From stage B, the decisions are signed by an owner device: your desktop, through
 
    Windows Hello asks twice: once to make the key, and once to sign its enrolment. The key stays in the TPM; the kernel keeps only its public part. `byleave device --data D:\byleave\data` lists the devices.
 
-4. **From now on, decisions are signed.** Approving or rejecting an action, answering a review, a failed task or a budget hold, changing policy, undo, loading or removing a pack, releasing the kill switch, and deciding a knowledge update: for each, `byleave` shows what the kernel prepared (the tool, its arguments, its class and its pack, for an action), then Windows Hello asks you. The prompt itself does not show what you are signing: answer one only for a command you started yourself. Run these from an ordinary terminal; only enrolment and recovery need an administrator one. What decides nothing stays unsigned: reading, submitting and cancelling goals, answering a role's question, engaging the kill switch, and withdrawing a delayed approval.
+4. **From now on, decisions are signed.** Approving or rejecting an action, answering a review, a failed task or a budget hold, changing policy, undo, loading or removing a pack, releasing the kill switch, and deciding a knowledge update: for each, `byleave` shows what the kernel prepared (the tool, its arguments, its class and its pack, for an action), then Windows Hello asks you. The prompt itself does not show what you are signing: answer one only for a command you started yourself. Run these from an ordinary terminal; only enrolment and recovery need an administrator one. Reopening a closed root, setting a root's budget, and opening one with budgets of its own are signed too. What decides nothing stays unsigned: reading, submitting and cancelling goals, opening a root with the default budgets and closing one, answering a role's question, engaging the kill switch, and withdrawing a delayed approval.
 
 5. **Class 3 actions now escalate,** and wait 10 minutes after you sign their approval (D-68). Until then you can withdraw it:
 
