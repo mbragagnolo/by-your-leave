@@ -327,6 +327,38 @@ fn a_sandboxed_commit_is_by_the_installations_identity() {
     );
 }
 
+/// D-82: a project the configuration names by path, outside the projects
+/// folder, is synced into the sandbox and back as one inside it.
+#[test]
+#[ignore = "needs Docker with Linux containers"]
+fn a_project_named_by_path_is_synced_as_one_in_the_projects_folder() {
+    image();
+    let dir = tempfile::tempdir().unwrap();
+    // `alpha` lives elsewhere; the projects folder is empty.
+    let elsewhere = projects(&dir.path().join("elsewhere")).join("alpha");
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let steps = json!([
+        { "write": "/project/baked.txt", "text": "baked\n" },
+        { "commit": "bake" }
+    ]);
+    let named = json!({ "project_folders": { "alpha": elsewhere } });
+    let mut k = open(&dir.path().join("data"), config(&projects, steps, named));
+    let (_, ev) = run_goal(&mut k, false);
+    assert!(
+        result_of(&k, &ev)["commit"].is_string(),
+        "the tool committed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(elsewhere.join("baked.txt")).unwrap(),
+        "baked\n"
+    );
+    assert!(git(&elsewhere, &["status", "--short"]).is_empty());
+    assert!(!projects.join("alpha").exists());
+    let directions: Vec<String> = syncs(&ev).into_iter().map(|s| s.0).collect();
+    assert_eq!(directions, ["in", "out"]);
+}
+
 #[test]
 #[ignore = "needs Docker with Linux containers"]
 fn a_tool_folder_relative_to_the_configuration_file_works() {

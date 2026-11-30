@@ -118,6 +118,11 @@ pub struct State {
     /// Learning goals, with what each was given: the `learn` of its
     /// `goal.submitted`.
     pub learning: BTreeMap<GoalId, Value>,
+    /// Root goals opened to stay open (D-80), by their ID.
+    pub open_roots: BTreeMap<GoalId, OpenRoot>,
+    /// Each open root's own budgets, where the human set them: (root, key)
+    /// -> value. Unset, the installation's default applies.
+    pub root_policy: BTreeMap<(GoalId, String), Value>,
     /// Each change of a sample rate (D-61): when, for which scope, whether
     /// the human set it (or the pack loaded it), and the value. An action is
     /// sampled at the rate in force when it was approved.
@@ -339,6 +344,17 @@ pub struct GoalState {
     pub depth: u32,
     /// The model client that submitted it, if one did (D-56).
     pub client: Option<String>,
+    /// The open root it is filed under (D-80). It is a root of its own.
+    pub under: Option<GoalId>,
+}
+
+/// A root goal opened to stay open (D-80).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct OpenRoot {
+    /// Closed: it takes no new goal.
+    pub closed: bool,
+    /// The goals filed under it, in log order.
+    pub filed: Vec<GoalId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -444,8 +460,20 @@ impl State {
                                 Actor::Client { name } => Some(name.clone()),
                                 _ => None,
                             },
+                            under: p["under"].as_str().and_then(|s| s.parse().ok()),
                         },
                     );
+                    if p["open"] == true {
+                        self.open_roots.insert(g.goal_id, OpenRoot::default());
+                        self.set_root_budgets(g.goal_id, &p["budgets"]);
+                    }
+                    if let Some(root) = p["under"]
+                        .as_str()
+                        .and_then(|s| s.parse().ok())
+                        .and_then(|r| self.open_roots.get_mut(&r))
+                    {
+                        root.filed.push(g.goal_id);
+                    }
                     if let Actor::Client { name } = &e.actor {
                         self.client_goals
                             .entry(name.clone())
@@ -1059,6 +1087,25 @@ impl State {
                     _ => a.observation = Some((id, text("content"))),
                 }
             }
+            "policy.changed" if p["goal"].is_string() => {
+                if let Some(root) = p["goal"].as_str().and_then(|s| s.parse().ok()) {
+                    self.root_policy
+                        .insert((root, text("key")), p["new"].clone());
+                }
+            }
+            "goal.closed" => {
+                if let Some(r) = e.goal.and_then(|g| self.open_roots.get_mut(&g.goal_id)) {
+                    r.closed = true;
+                }
+            }
+            "goal.reopened" => {
+                if let Some(g) = e.goal {
+                    if let Some(r) = self.open_roots.get_mut(&g.goal_id) {
+                        r.closed = false;
+                    }
+                    self.set_root_budgets(g.goal_id, &p["budgets"]);
+                }
+            }
             "policy.changed" => {
                 if text("key") == crate::policy::SAMPLE_RATE {
                     self.sample_rates.push((
@@ -1428,6 +1475,71 @@ impl State {
             .cloned()
             .or_else(|| self.packs.get(scope).and_then(|(_, l)| l.get(key).cloned()))
             .or_else(|| crate::policy::default_value(key))
+    }
+
+    /// Take in the budgets an opening or a reopening set for `root` (D-80).
+    fn set_root_budgets(&mut self, root: GoalId, budgets: &Value) {
+        use crate::policy::{BUDGET_ACTIONS, BUDGET_CALLS, BUDGET_SPEND};
+        for (field, key) in [
+            ("spend_micros", BUDGET_SPEND),
+            ("model_calls", BUDGET_CALLS),
+            ("actions", BUDGET_ACTIONS),
+        ] {
+            if let Some(v) = budgets.get(field).filter(|v| v.is_u64()) {
+                self.root_policy.insert((root, key.to_owned()), v.clone());
+            }
+        }
+    }
+
+    /// The open root `root` is filed under, if it is filed under one (D-80).
+    pub fn open_root_of(&self, root: GoalId) -> Option<GoalId> {
+        self.goals.get(&root).and_then(|g| g.under)
+    }
+
+    /// One of an open root's own budgets (D-80): what the human set for it,
+    /// or else the installation's default.
+    pub fn root_budget(&self, root: GoalId, key: &str) -> u64 {
+        self.root_policy
+            .get(&(root, key.to_owned()))
+            .cloned()
+            .or_else(|| {
+                let default = crate::policy::open_root_default_key(key)?;
+                self.policy
+                    .get(&(Scope::Kernel.as_str().to_owned(), default.to_owned()))
+                    .cloned()
+                    .or_else(|| crate::policy::global_default(default))
+            })
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+    }
+
+    /// An open root's own budgets (D-80).
+    pub fn root_budgets(&self, root: GoalId) -> crate::policy::Budgets {
+        use crate::policy::{BUDGET_ACTIONS, BUDGET_CALLS, BUDGET_SPEND};
+        crate::policy::Budgets {
+            spend_micros: self.root_budget(root, BUDGET_SPEND),
+            model_calls: self.root_budget(root, BUDGET_CALLS),
+            actions: self.root_budget(root, BUDGET_ACTIONS),
+        }
+    }
+
+    /// What everything filed under an open root has used, over its whole
+    /// life (D-80): each filed goal is a root of its own, so its use is
+    /// counted under its own ID, with the goals beneath it.
+    pub fn root_used(&self, root: GoalId) -> crate::policy::Used {
+        let mut total = crate::policy::Used::default();
+        for g in self
+            .open_roots
+            .get(&root)
+            .into_iter()
+            .flat_map(|r| &r.filed)
+        {
+            let u = self.used(*g);
+            total.spend_micros += u.spend_micros;
+            total.model_calls += u.model_calls;
+            total.actions += u.actions;
+        }
+        total
     }
 
     /// The budgets in force for a pack.

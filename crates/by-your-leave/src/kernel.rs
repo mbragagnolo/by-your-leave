@@ -59,6 +59,7 @@ use crate::tools::Registry;
 mod authority;
 mod console;
 mod learner;
+mod open_roots;
 mod replay;
 mod retention;
 mod sampling;
@@ -672,6 +673,10 @@ impl Kernel {
     /// Whether the goal is over: completed, failed, or produced with no
     /// checker to pass.
     pub fn goal_finished(&self, goal: GoalId) -> bool {
+        // A root opened to stay open (D-80) is finished only while closed.
+        if let Some(r) = self.state.open_roots.get(&goal) {
+            return r.closed;
+        }
         match self.state.goals.get(&goal).map(|g| &g.status) {
             Some(GoalStatus::Completed { .. } | GoalStatus::Failed { .. }) => true,
             Some(GoalStatus::Produced { work }) => {
@@ -2766,6 +2771,11 @@ impl Kernel {
             .and_then(|g| self.state.goals.get(&g.goal_id))
             .map(|g| g.pack.clone())
             .unwrap_or_default();
+        let open_root = cause
+            .goal
+            .and_then(|g| self.state.open_root_of(g.root_goal_id))
+            .map(|r| format!(", `--goal {r}` for the open root's own"))
+            .unwrap_or_default();
         let question = if provider {
             format!(
                 "The model provider's usage limit stopped the work of `{role}`: {reason}. It \
@@ -2775,9 +2785,9 @@ impl Kernel {
         } else {
             format!(
                 "A budget stopped the work of `{role}`: {reason}. It waits for you. Raise the \
-                 budget (`byleave policy set KEY VALUE --pack {pack}` for the pack's, or \
-                 `--global` for the daily ones every pack shares), then answer `continue`; or \
-                 answer `stop` to stop the goal."
+                 budget (`byleave policy set KEY VALUE --pack {pack}` for the pack's, \
+                 `--global` for the daily ones every pack shares{open_root}), then answer \
+                 `continue`; or answer `stop` to stop the goal."
             )
         };
         self.append(
@@ -2795,9 +2805,10 @@ impl Kernel {
         Ok(())
     }
 
-    /// Why a daily budget refuses the next model call or action in `scope`
-    /// (D-47): the pack's own, then that of the client whose goal `root`
-    /// is (D-56), then the installation's.
+    /// Why a budget shared beyond one goal refuses the next model call or
+    /// action in `scope`: the daily ones (D-47), the pack's own, then that
+    /// of the client whose goal `root` is (D-56), then the installation's;
+    /// then the budgets of the open root `root` is filed under (D-80).
     fn day_refusal(&self, scope: &str, root: Option<GoalId>, action: bool) -> Option<String> {
         let day = crate::state::day_of(self.clock.now());
         let kernel = Scope::Kernel.as_str();
@@ -2820,11 +2831,13 @@ impl Kernel {
                 &format!("pack `{scope}`'s"),
             )
         });
-        pack.or_else(client).or_else(|| {
-            self.state.day_budgets(kernel).and_then(|b| {
-                policy::day_refused(self.state.day_used(kernel, day), b, action, "the global")
+        pack.or_else(client)
+            .or_else(|| {
+                self.state.day_budgets(kernel).and_then(|b| {
+                    policy::day_refused(self.state.day_used(kernel, day), b, action, "the global")
+                })
             })
-        })
+            .or_else(|| self.open_root_refusal(root, action))
     }
 
     /// A role asks for a skill, or one file of it (D-41, FR-SKL-2). Only a
@@ -3812,13 +3825,16 @@ impl Kernel {
             .and_then(|g| g.project.clone())
     }
 
-    /// The folder of a project, `<projects>/<project>`, when the installation
-    /// names a projects folder (D-44). A name that is not one plain folder
-    /// name, from a log written before names were checked, gets none.
+    /// The folder of a project: the one the configuration names for it
+    /// (D-82), else `<projects>/<project>` when the installation names a
+    /// projects folder (D-44). A name that is not one plain folder name,
+    /// from a log written before names were checked, gets none.
     fn project_dir(&self, project: Option<&String>) -> Option<String> {
-        let projects = self.config.projects.as_ref()?;
         let project = project.filter(|p| valid_project_name(p))?;
-        Some(projects.join(project).display().to_string())
+        self.config
+            .project_folders()
+            .dir(project)
+            .map(|d| d.display().to_string())
     }
 
     /// Ask the policy engine (FR-ACT-6).
@@ -4311,6 +4327,68 @@ impl Kernel {
                     .map_err(err)?;
                 Ok(json!({ "goal": goal.to_string() }))
             }
+            HumanRequest::OpenRoot {
+                description,
+                budgets,
+            } => {
+                if budgets.as_ref().is_some_and(open_roots::any_budget) {
+                    return self.refuse(
+                        client,
+                        operation,
+                        "a model client opens a root with the default budgets; setting others \
+                         is the human's (D-80)"
+                            .into(),
+                        None,
+                    );
+                }
+                if let Some(why) = self.client_limit(client) {
+                    return self.refuse(client, operation, why, None);
+                }
+                let goal = self.open_root(actor, &description, None)?;
+                Ok(json!({ "goal": goal.to_string() }))
+            }
+            HumanRequest::FileGoal {
+                under,
+                description,
+                project,
+                simulate,
+                pack,
+            } => {
+                if !self.client_opened(client, &under) {
+                    return self.refuse(
+                        client,
+                        operation,
+                        "a model client files a goal only under a root it opened (D-80)".into(),
+                        Some(under),
+                    );
+                }
+                if project.as_ref().is_some_and(|p| p.trim().is_empty()) {
+                    return Err("a project needs a name".into());
+                }
+                if let Some(why) = self.client_limit(client) {
+                    return self.refuse(client, operation, why, None);
+                }
+                let goal = self.file_goal(
+                    actor,
+                    &under,
+                    pack.as_deref(),
+                    &description,
+                    project.as_deref(),
+                    simulate,
+                )?;
+                Ok(json!({ "goal": goal.to_string() }))
+            }
+            HumanRequest::CloseRoot { goal, reason } => {
+                if !self.client_opened(client, &goal) {
+                    return self.refuse(
+                        client,
+                        operation,
+                        "a model client closes only a root it opened (D-80)".into(),
+                        Some(goal),
+                    );
+                }
+                self.close_root(actor, &goal, reason.as_deref())
+            }
             HumanRequest::Answer {
                 escalation,
                 answer,
@@ -4467,6 +4545,12 @@ impl Kernel {
         if !self.state.goals.contains_key(&id) {
             return Err(bad("there is no such goal"));
         }
+        if self.state.open_roots.contains_key(&id) {
+            return Err(bad(
+                "a root opened to stay open is closed, not cancelled (D-80): close it, and \
+                 cancel the goals under it one by one if they must stop",
+            ));
+        }
         if self.goal_finished(id) {
             return Err(bad("that goal is already finished"));
         }
@@ -4538,6 +4622,40 @@ impl Kernel {
                     .submit_to(pack.as_deref(), &description, project.as_deref(), simulate)
                     .map_err(err)?;
                 Ok(json!({ "goal": goal.to_string() }))
+            }
+            HumanRequest::OpenRoot {
+                description,
+                budgets,
+            } => {
+                let goal = self.open_root(Actor::Human, &description, budgets.as_ref())?;
+                Ok(json!({ "goal": goal.to_string() }))
+            }
+            HumanRequest::FileGoal {
+                under,
+                description,
+                project,
+                simulate,
+                pack,
+            } => {
+                if project.as_ref().is_some_and(|p| p.trim().is_empty()) {
+                    return Err("a project needs a name".into());
+                }
+                let goal = self.file_goal(
+                    Actor::Human,
+                    &under,
+                    pack.as_deref(),
+                    &description,
+                    project.as_deref(),
+                    simulate,
+                )?;
+                Ok(json!({ "goal": goal.to_string() }))
+            }
+            HumanRequest::CloseRoot { goal, reason } => {
+                self.close_root(Actor::Human, &goal, reason.as_deref())
+            }
+            HumanRequest::ReopenRoot { goal, budgets } => self.reopen_root(&goal, &budgets),
+            HumanRequest::SetRootBudget { goal, key, value } => {
+                self.set_root_budget(&goal, &key, value)
             }
             HumanRequest::Undo { action } => self.undo(&action).map_err(err),
             HumanRequest::Status => Ok(to_value(self.status().map_err(err)?)),
@@ -5189,6 +5307,7 @@ impl Kernel {
             kill_switch: self.state.kill_switch.clone(),
             tool_sandbox: self.tool_box.view(),
             adapters: self.adapter_views(),
+            open_roots: self.open_root_views(),
         })
     }
 
@@ -5196,6 +5315,8 @@ impl Kernel {
     fn goal_view(&self, id: GoalId) -> Option<GoalView> {
         let g = self.state.goals.get(&id)?;
         let (status, detail) = match &g.status {
+            _ if self.state.open_roots.get(&id).is_some_and(|r| r.closed) => ("closed", None),
+            _ if self.state.open_roots.contains_key(&id) => ("open", None),
             GoalStatus::Submitted => ("submitted", None),
             GoalStatus::Working => ("working", None),
             GoalStatus::Produced { work } => ("produced", Some(work.to_string())),
@@ -5214,6 +5335,7 @@ impl Kernel {
             detail,
             parent: g.parent.map(|p| p.to_string()),
             root: g.parent.map(|_| root.to_string()),
+            under: g.under.map(|u| u.to_string()),
         })
     }
 
@@ -5369,13 +5491,19 @@ impl Kernel {
             return Ok(None);
         };
         let mut goals = Vec::new();
-        for (child, _) in self
-            .state
-            .goals
-            .iter()
-            .filter(|(_, g)| g.parent == Some(id))
-        {
-            goals.extend(self.result_view(*child)?);
+        let filed = self.state.open_roots.get(&id).map(|r| r.filed.clone());
+        let children: Vec<GoalId> = match filed {
+            Some(filed) => filed,
+            None => self
+                .state
+                .goals
+                .iter()
+                .filter(|(_, g)| g.parent == Some(id))
+                .map(|(c, _)| *c)
+                .collect(),
+        };
+        for child in children {
+            goals.extend(self.result_view(child)?);
         }
         let mut out = json!({
             "goal": to_value(view),
@@ -5544,6 +5672,11 @@ fn client_handler(
 fn operation_name(request: &HumanRequest) -> &'static str {
     match request {
         HumanRequest::SubmitGoal { .. } => "submit_goal",
+        HumanRequest::OpenRoot { .. } => "open_root",
+        HumanRequest::FileGoal { .. } => "file_goal",
+        HumanRequest::CloseRoot { .. } => "close_root",
+        HumanRequest::ReopenRoot { .. } => "reopen_root",
+        HumanRequest::SetRootBudget { .. } => "set_root_budget",
         HumanRequest::Undo { .. } => "undo",
         HumanRequest::Status => "status",
         HumanRequest::Escalations => "escalations",
@@ -5836,6 +5969,20 @@ fn tool_sandbox_images(
             "`projects` must be the absolute path of a folder: {}",
             p.display()
         )));
+    }
+    for (name, p) in &config.project_folders {
+        if !valid_project_name(name) {
+            return Err(bad(format!(
+                "`project_folders`: `{name}` is not a project name: a project is one plain \
+                 folder name"
+            )));
+        }
+        if let Some(why) = crate::container::not_a_project_folder(p) {
+            return Err(bad(format!(
+                "`project_folders`: project `{name}` {why}: {}",
+                p.display()
+            )));
+        }
     }
     for name in config.tool_sandbox.keys() {
         if !registry.adapters.get(name).is_some_and(|a| a.sandbox) {

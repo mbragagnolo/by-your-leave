@@ -17,14 +17,24 @@
 //!
 //! The following talk to a running kernel. --pack may be left out while
 //! one pack is loaded.
-//! byleave submit --data DIR [--pack NAME] [--project NAME] [--simulate] TEXT
+//! byleave submit --data DIR [--pack NAME] [--project NAME] [--simulate]
+//!                [--under ROOT] TEXT
+//!     With --under, file the goal under an open root (D-80).
+//! byleave open --data DIR [--spend-micros N] [--model-calls N] [--actions N] TEXT
+//!     Open a root goal that stays open (D-80), with its own budgets over its
+//!     whole life; left out, the installation's defaults.
+//! byleave close --data DIR ROOT [--reason TEXT]
+//! byleave reopen --data DIR ROOT [--spend-micros N] [--model-calls N] [--actions N]
+//!     Reopen a closed root, setting its budgets again; one left out keeps
+//!     its value.
 //! byleave undo --data DIR ACTION
 //!     Undo an executed action, within its tool's undo window (FR-ACT-8).
 //! byleave status --data DIR
 //! byleave escalations --data DIR [--raw]
 //! byleave answer --data DIR ID ANSWER [--note TEXT]
 //!     ANSWER is `approve` or `reject` for an action, any text for a question.
-//! byleave policy --data DIR [set KEY VALUE] [--pack NAME]
+//! byleave policy --data DIR [set KEY VALUE] [--pack NAME | --global | --goal ROOT]
+//!     --goal sets one of an open root's own budgets (D-80).
 //! byleave pack --data DIR [load NAME | remove NAME]
 //!     List the loaded packs; load a pack from the pack folders, or replace
 //!     the loaded one, while the others keep running; or remove one with no
@@ -78,7 +88,7 @@ use by_your_leave::config::Config;
 use by_your_leave::human;
 use by_your_leave::kernel::{CrashPoint, Kernel, KernelOptions};
 use by_your_leave::protocol::human::{
-    AdapterView, EscalationView, HumanRequest, HumanResponse, PackView, StatusView,
+    AdapterView, EscalationView, HumanRequest, HumanResponse, PackView, RootBudgets, StatusView,
 };
 use by_your_leave::sandbox::{self, Sandbox};
 use by_your_leave::state::GoalStatus;
@@ -94,10 +104,10 @@ fn main() -> ExitCode {
         Some("sandbox") => sandbox_cmd(rest),
         Some("run") => run(rest),
         Some(
-            cmd @ ("submit" | "undo" | "status" | "escalations" | "answer" | "policy" | "pack"
-            | "kill" | "release" | "events" | "watch" | "result" | "cancel" | "log"
-            | "trace" | "tree" | "samples" | "review" | "knowledge" | "replay" | "replays"
-            | "device" | "withdraw"),
+            cmd @ ("submit" | "open" | "close" | "reopen" | "undo" | "status" | "escalations"
+            | "answer" | "policy" | "pack" | "kill" | "release" | "events" | "watch"
+            | "result" | "cancel" | "log" | "trace" | "tree" | "samples" | "review"
+            | "knowledge" | "replay" | "replays" | "device" | "withdraw"),
         ) => client(cmd, rest),
         Some("verify") => verify(rest),
         _ => Err(USAGE.into()),
@@ -116,12 +126,17 @@ const USAGE: &str = "usage:
   byleave sandbox check --data DIR
   byleave run --data DIR --config FILE [--goal TEXT] [--pack NAME] [--project NAME]
                [--simulate] [--until-idle]
-  byleave submit --data DIR [--pack NAME] [--project NAME] [--simulate] TEXT
+  byleave submit --data DIR [--pack NAME] [--project NAME] [--simulate] [--under ROOT] TEXT
+  byleave open --data DIR [--spend-micros N] [--model-calls N] [--actions N] TEXT
+      Open a root goal that stays open, for one piece of work: file later goals
+      under it with submit --under. Its budgets cover all of them, for its life.
+  byleave close --data DIR ROOT [--reason TEXT]
+  byleave reopen --data DIR ROOT [--spend-micros N] [--model-calls N] [--actions N]
   byleave undo --data DIR ACTION
   byleave status --data DIR
   byleave escalations --data DIR [--raw]
   byleave answer --data DIR ID ANSWER [--note TEXT]
-  byleave policy --data DIR [set KEY VALUE] [--pack NAME | --global]
+  byleave policy --data DIR [set KEY VALUE] [--pack NAME | --global | --goal ROOT]
   byleave result --data DIR GOAL
   byleave pack --data DIR [load NAME | remove NAME]
   byleave cancel --data DIR GOAL --reason TEXT
@@ -149,7 +164,11 @@ const USAGE: &str = "usage:
       Withdraw the approval of a class 3 action still in its delay.";
 
 /// Flags that take a value.
-const VALUED: [&str; 13] = [
+const VALUED: [&str; 17] = [
+    "--under",
+    "--spend-micros",
+    "--model-calls",
+    "--actions",
     "--pack",
     "--data",
     "--config",
@@ -375,6 +394,12 @@ fn ask(data: &Path, request: HumanRequest) -> Result<Value, String> {
         request,
         HumanRequest::Answer { .. }
             | HumanRequest::SetPolicy { .. }
+            | HumanRequest::OpenRoot {
+                budgets: Some(_),
+                ..
+            }
+            | HumanRequest::ReopenRoot { .. }
+            | HumanRequest::SetRootBudget { .. }
             | HumanRequest::Undo { .. }
             | HumanRequest::LoadPack { .. }
             | HumanRequest::RemovePack { .. }
@@ -605,16 +630,70 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
     match cmd {
         "submit" => {
             let text = pos.join(" ");
-            let r = ask(
-                &data,
-                HumanRequest::SubmitGoal {
+            let request = match flag(args, "--under") {
+                Some(under) => HumanRequest::FileGoal {
+                    under,
                     description: text,
                     project: flag(args, "--project"),
                     simulate: has(args, "--simulate"),
                     pack: flag(args, "--pack"),
                 },
-            )?;
+                None => HumanRequest::SubmitGoal {
+                    description: text,
+                    project: flag(args, "--project"),
+                    simulate: has(args, "--simulate"),
+                    pack: flag(args, "--pack"),
+                },
+            };
+            let r = ask(&data, request)?;
             println!("goal {}", r["goal"].as_str().unwrap_or("?"));
+        }
+        "open" => {
+            let budgets = root_budgets(args)?;
+            let r = ask(
+                &data,
+                HumanRequest::OpenRoot {
+                    description: pos.join(" "),
+                    budgets: open_roots_any(&budgets).then_some(budgets),
+                },
+            )?;
+            let id = r["goal"].as_str().unwrap_or("?");
+            println!("root {id} opened: file goals under it with `byleave submit --under {id}`");
+        }
+        "close" => {
+            let [root] = pos.as_slice() else {
+                return Err("usage: byleave close --data DIR ROOT [--reason TEXT]".into());
+            };
+            ask(
+                &data,
+                HumanRequest::CloseRoot {
+                    goal: root.clone(),
+                    reason: flag(args, "--reason"),
+                },
+            )?;
+            println!("root {root} closed: it takes no new goal");
+        }
+        "reopen" => {
+            let [root] = pos.as_slice() else {
+                return Err("usage: byleave reopen --data DIR ROOT [--spend-micros N] \
+                            [--model-calls N] [--actions N]"
+                    .into());
+            };
+            let r = ask(
+                &data,
+                HumanRequest::ReopenRoot {
+                    goal: root.clone(),
+                    budgets: root_budgets(args)?,
+                },
+            )?;
+            let b = &r["budgets"];
+            println!(
+                "root {root} reopened, with ${:.2} of model spend, {} model calls and {} actions \
+                 over its whole life",
+                b["spend_micros"].as_u64().unwrap_or(0) as f64 / 1e6,
+                b["model_calls"],
+                b["actions"]
+            );
         }
         "result" => {
             let [goal, ..] = pos.as_slice() else {
@@ -653,8 +732,33 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                         g.root.as_deref().unwrap_or("?")
                     );
                 }
+                if let Some(under) = &g.under {
+                    println!("  under open root {under}");
+                }
             }
             println!();
+            for r in &v.open_roots {
+                let dollars = |m: u64| format!("${:.2}", m as f64 / 1e6);
+                let by = r
+                    .client
+                    .as_deref()
+                    .map(|c| format!(", opened by client `{c}`"))
+                    .unwrap_or_default();
+                println!(
+                    "root {}  {}{by}: {}\n  {} goal(s) under it; {} spent of {}, {} of {} \
+                     model calls, {} of {} actions, over its whole life",
+                    r.id,
+                    if r.open { "open" } else { "closed" },
+                    r.description,
+                    r.goals.len(),
+                    dollars(r.used_spend_micros),
+                    dollars(r.budget_spend_micros),
+                    r.used_model_calls,
+                    r.budget_model_calls,
+                    r.used_actions,
+                    r.budget_actions
+                );
+            }
             for d in &v.days {
                 let whose = if d.scope == "kernel" {
                     "every pack together".to_owned()
@@ -752,15 +856,20 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
             [set, key, value] if set == "set" => {
                 let value: Value =
                     serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.clone()));
-                let r = ask(
-                    &data,
-                    HumanRequest::SetPolicy {
+                let request = match flag(args, "--goal") {
+                    Some(goal) => HumanRequest::SetRootBudget {
+                        goal,
+                        key: key.clone(),
+                        value,
+                    },
+                    None => HumanRequest::SetPolicy {
                         key: key.clone(),
                         value,
                         pack: flag(args, "--pack"),
                         global: has(args, "--global"),
                     },
-                )?;
+                };
+                let r = ask(&data, request)?;
                 if r["changed"] == true {
                     println!("policy changed and logged");
                 } else {
@@ -769,7 +878,8 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
             }
             _ => {
                 return Err(
-                    "usage: byleave policy --data DIR [set KEY VALUE] [--pack NAME | --global]"
+                    "usage: byleave policy --data DIR [set KEY VALUE] [--pack NAME | --global \
+                     | --goal ROOT]"
                         .into(),
                 );
             }
@@ -1393,6 +1503,27 @@ fn print_escalation(v: &EscalationView, raw: bool) {
         }
     }
     println!();
+}
+
+/// The budgets `open` and `reopen` name (D-80).
+fn root_budgets(args: &[String]) -> Result<RootBudgets, String> {
+    let number = |name: &str| -> Result<Option<u64>, String> {
+        flag(args, name)
+            .map(|v| {
+                v.parse::<u64>()
+                    .map_err(|_| format!("{name} needs a whole number, 0 or more"))
+            })
+            .transpose()
+    };
+    Ok(RootBudgets {
+        spend_micros: number("--spend-micros")?,
+        model_calls: number("--model-calls")?,
+        actions: number("--actions")?,
+    })
+}
+
+fn open_roots_any(b: &RootBudgets) -> bool {
+    b.spend_micros.is_some() || b.model_calls.is_some() || b.actions.is_some()
 }
 
 #[cfg(test)]

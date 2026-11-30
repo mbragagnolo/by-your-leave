@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/goal.submitted/5",
+  "title": "goal.submitted",
+  "description": "A root goal opened to stay open (D-80): one piece of work, which later goals are filed under. Its scope is the kernel: it belongs to no pack and wakes no role. Envelope goal ID is the new goal and its own root. `budgets` holds the budgets the opening set, and `signed` the device's signature when they were set under one (D-65).",
+  "type": "object",
+  "properties": {
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "open": {
+      "const": true
+    },
+    "budgets": {
+      "type": "object",
+      "description": "The root's own budgets over its whole life (D-80): model spend in millionths of a US dollar, model calls and actions.",
+      "properties": {
+        "spend_micros": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "actions": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "signed": {
+      "type": "object",
+      "description": "The owner device's signature on this decision (FR-AUTH-5, D-66): the device, its key's fingerprint, the statement the kernel wrote, and the signature over it, in hex.",
+      "properties": {
+        "device": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "statement": {
+          "type": "string",
+          "minLength": 1
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]+$"
+        }
+      },
+      "required": [
+        "device",
+        "key",
+        "signature",
+        "statement"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "description",
+    "open"
+  ],
+  "additionalProperties": false
+}

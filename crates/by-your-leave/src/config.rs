@@ -65,6 +65,8 @@ struct ConfigFile {
     #[serde(default)]
     projects: Option<PathBuf>,
     #[serde(default)]
+    project_folders: BTreeMap<String, PathBuf>,
+    #[serde(default)]
     tool_sandbox: BTreeMap<String, ToolSandboxConfig>,
     #[serde(default)]
     roles: Vec<RoleConfig>,
@@ -211,6 +213,10 @@ pub struct Config {
     /// folder `<projects>/<project>`, which every tool call carries as
     /// `project_dir`. Absolute. Without it, tools get no project folder.
     pub projects: Option<PathBuf>,
+    /// Single projects outside the projects folder, each by its name and
+    /// its folder, absolute (D-82). A goal still names a project by one
+    /// plain name; a name here is found here first.
+    pub project_folders: BTreeMap<String, PathBuf>,
     /// For each adapter that runs in the tool sandbox, by adapter name, the
     /// container image it runs in (D-44). Images belong to the installation,
     /// not to a pack, and are built or pulled by it: the kernel never fetches.
@@ -808,6 +814,7 @@ impl Config {
             tool_dirs: file.tool_dirs,
             tool_settings: file.tool_settings,
             projects: file.projects,
+            project_folders: file.project_folders,
             tool_sandbox: file.tool_sandbox,
             packs: BTreeMap::new(),
             max_goal_depth: file.max_goal_depth,
@@ -1357,4 +1364,39 @@ pub fn resolve_role_files(roles: &mut [RoleConfig], base: &Path) -> Result<(), S
         }
     }
     Ok(())
+}
+
+/// Where each project's folder is (D-40, D-44, D-82): a project the
+/// configuration names by path, else `<projects>/<name>`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProjectFolders {
+    /// The projects folder, absolute.
+    pub folder: Option<PathBuf>,
+    /// Single projects named by path, absolute.
+    pub named: BTreeMap<String, PathBuf>,
+}
+
+impl ProjectFolders {
+    /// The folder of the project `name`, if the installation gives it one.
+    pub fn dir(&self, name: &str) -> Option<PathBuf> {
+        self.named
+            .get(name)
+            .cloned()
+            .or_else(|| self.folder.as_ref().map(|f| f.join(name)))
+    }
+
+    /// Whether `name` is a project the configuration names by path.
+    pub fn is_named(&self, name: &str) -> bool {
+        self.named.contains_key(name)
+    }
+}
+
+impl Config {
+    /// Where each project's folder is (D-82).
+    pub fn project_folders(&self) -> ProjectFolders {
+        ProjectFolders {
+            folder: self.projects.clone(),
+            named: self.project_folders.clone(),
+        }
+    }
 }

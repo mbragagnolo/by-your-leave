@@ -86,7 +86,13 @@ impl Kernel {
             HumanRequest::Answer { escalation, .. } => !escalation
                 .parse::<EventId>()
                 .is_ok_and(|id| self.state.questions.contains_key(&id)),
+            // Opening sets policy only if it names budgets (D-80).
+            HumanRequest::OpenRoot { budgets, .. } => {
+                budgets.as_ref().is_some_and(super::open_roots::any_budget)
+            }
             HumanRequest::SetPolicy { .. }
+            | HumanRequest::ReopenRoot { .. }
+            | HumanRequest::SetRootBudget { .. }
             | HumanRequest::Undo { .. }
             | HumanRequest::LoadPack { .. }
             | HumanRequest::RemovePack { .. }
@@ -470,6 +476,9 @@ impl Kernel {
                     .ok_or_else(|| format!("device `{name}` is not enrolled"))?;
                 self.subject_event(d.enrolled)
             }
+            HumanRequest::OpenRoot { .. }
+            | HumanRequest::ReopenRoot { .. }
+            | HumanRequest::SetRootBudget { .. } => self.open_root_subject(request),
             other => Err(format!(
                 "`{}` is not an authority operation",
                 operation_name(other)

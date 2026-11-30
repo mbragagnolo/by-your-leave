@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/goal.closed/1",
+  "title": "goal.closed",
+  "description": "An open root was closed (D-80), by the human or by the model client that opened it: it takes no new goal, and the goals already under it run to their end. Envelope goal ID is the root.",
+  "type": "object",
+  "properties": {
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "additionalProperties": false
+}

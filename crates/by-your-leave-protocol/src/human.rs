@@ -35,6 +35,55 @@ pub enum HumanRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pack: Option<String>,
     },
+    /// Open a root goal that stays open (D-80): one piece of work, which
+    /// later goals are filed under. It belongs to no pack and wakes no role.
+    /// `budgets` sets its own, on everything filed under it over its whole
+    /// life; left out, the defaults (`open_root.budget.*`). Setting them is
+    /// the human's, and is signed once a device is enrolled.
+    OpenRoot {
+        description: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        budgets: Option<RootBudgets>,
+    },
+    /// File a goal under an open root (D-80): a goal of its own, and a root
+    /// of its own, that counts toward the open root's budgets. A model
+    /// client files only under a root it opened.
+    FileGoal {
+        /// The open root.
+        under: String,
+        description: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        #[serde(default)]
+        simulate: bool,
+        /// The pack it is for; left out, it goes to the orchestrator if
+        /// there is one, else to the one pack loaded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pack: Option<String>,
+    },
+    /// Close an open root: it takes no new goal, and the goals already under
+    /// it run to their end. The human may close any; a model client one it
+    /// opened.
+    CloseRoot {
+        goal: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Reopen a closed root, setting its budgets again (D-80). The human's
+    /// alone, and signed once a device is enrolled. A budget left out keeps
+    /// the value it had; what the root spent before still counts.
+    ReopenRoot {
+        goal: String,
+        #[serde(default)]
+        budgets: RootBudgets,
+    },
+    /// Set one of an open root's own budgets (D-80): `budget.spend_micros`,
+    /// `budget.model_calls` or `budget.actions`, for its whole life.
+    SetRootBudget {
+        goal: String,
+        key: String,
+        value: Value,
+    },
     /// Undo an executed action through its tool, within its undo window
     /// (FR-ACT-8). `action` is its `action.proposed` event.
     Undo {
@@ -249,6 +298,43 @@ pub struct StatusView {
     /// Every tool and model adapter, with the network it declares (D-77).
     #[serde(default)]
     pub adapters: Vec<AdapterView>,
+    /// Every root goal opened to stay open (D-80), open or closed, with the
+    /// goals filed under it and its spend against its own budgets.
+    #[serde(default)]
+    pub open_roots: Vec<OpenRootView>,
+}
+
+/// An open root's own budgets (D-80). A value left out is not set by this
+/// request.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RootBudgets {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spend_micros: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_calls: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actions: Option<u64>,
+}
+
+/// A root goal opened to stay open (D-80).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenRootView {
+    pub id: String,
+    pub description: String,
+    /// Still taking goals; false once closed.
+    pub open: bool,
+    /// The model client that opened it, if one did (D-56).
+    pub client: Option<String>,
+    /// The goals filed under it, oldest first.
+    pub goals: Vec<String>,
+    /// Its own budgets, over its whole life.
+    pub budget_spend_micros: u64,
+    pub budget_model_calls: u64,
+    pub budget_actions: u64,
+    /// What everything filed under it has used.
+    pub used_spend_micros: u64,
+    pub used_model_calls: u64,
+    pub used_actions: u64,
 }
 
 /// An adapter and the network destinations it declares (D-77). Adapters
@@ -285,7 +371,8 @@ pub struct GoalView {
     #[serde(default)]
     pub pack: String,
     pub description: String,
-    /// `submitted`, `working`, `produced`, `completed` or `failed`.
+    /// `submitted`, `working`, `produced`, `completed` or `failed`; for a
+    /// root opened to stay open (D-80), `open` or `closed`.
     pub status: String,
     pub detail: Option<String>,
     /// The goal that caused it, for a goal the orchestrator submitted
@@ -294,6 +381,9 @@ pub struct GoalView {
     pub parent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    /// The open root it is filed under (D-80). It is a root of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under: Option<String>,
 }
 
 /// A daily budget and what has been used of it today, UTC (D-47).

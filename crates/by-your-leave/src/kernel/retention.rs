@@ -73,7 +73,11 @@ impl Kernel {
         for e in self.log.read_all()? {
             let mut found = Vec::new();
             hashes_in(&e.payload, &mut found);
-            let live = e.goal.is_some_and(|g| !self.goal_finished(g.goal_id));
+            // In use: an unfinished goal's, or one filed under a root still
+            // open, whose later goals may ask for it (D-80).
+            let live = e.goal.is_some_and(|g| {
+                !self.goal_finished(g.goal_id) || self.under_open_root(g.root_goal_id)
+            });
             for h in found {
                 let t = last_use.entry(h.clone()).or_insert(e.time_ms);
                 *t = (*t).max(e.time_ms);
