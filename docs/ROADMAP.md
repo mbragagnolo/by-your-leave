@@ -156,7 +156,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## Long-running work under one root goal (D-79 to D-82)
 
-**Status:** in progress, in three releases. The first, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Next: order between routed goals (D-79), then earlier results (D-81). Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
+**Status:** in progress, in three releases. The first, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Next, after the supply folder for sandboxed tools (D-83, the section below): order between routed goals (D-79), then earlier results (D-81). Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
 
 **Background:**
 - Today nothing groups goals into one piece of work the kernel tracks:
@@ -200,6 +200,32 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 - A clone of a repository the owner works in, placed in the `projects` folder, is worked in with no change to the kernel, and the owner's repository pulls the kernel's commits from it.
 
 **Not part of it:** replanning after each goal (D-79), and a summary of earlier goals written by a model (D-81).
+
+## A supply folder for sandboxed tools (D-83)
+
+**Status:** decided, not built. Confirmed by the product owner on 2026-11-30 as D-83, from the private distribution's request K-6, and placed the same day: it is built after the next patch release, ahead of D-79 and D-81. Its exit criteria become tests first, as a milestone's do.
+
+**Background:**
+- A tool that runs a project's own test suite needs the project's dependencies, and the tool sandbox has no network (D-44).
+- A lockfile a role edits chooses which install scripts run, so installing is running code a role chose. It stays in the sandbox.
+- Downloading is not running. A host tool, which declares its network (D-77), downloads what the lockfile names and runs none of it.
+- The kernel only carries a folder from the one to the other. It does not read it or know what it holds (invariant 12).
+
+**Build:**
+- `supplies` in the configuration: the absolute path of a folder, as `projects` is. Each project has a folder of its own in it, made when first needed;
+- `"supply": true` in a tool declaration, and `supply_dir` on that adapter's calls that name a project: the project's supply folder for an adapter on the host, `/supply` for a sandboxed one, where the folder is mounted read-only;
+- the tool sandbox's proof started with the mount, and a route for it: writing `/supply` must fail.
+
+**Exit criteria**
+- A sandboxed tool that declares the supply reads, at `/supply`, a file that a host tool wrote to its project's supply folder in an earlier call.
+- A sandboxed tool cannot write `/supply`. The sandbox's proof reports that route, and a supply that can be written leaves the tool sandbox unproven, so it runs nothing.
+- A tool that does not declare the supply gets no `supply_dir` and, in the sandbox, sees no `/supply`.
+- A call that names no project gets no `supply_dir`.
+- A call for one project never sees another project's supply.
+- A tool that declares the supply, on an installation that names no `supplies` folder, is refused with a message that names the missing setting.
+- No kernel code reads the folder's contents, and the test of invariant 12 still passes.
+
+**Not part of it:** fetching or installing anything, which a pack's tools do; an image per project for one adapter; a supply kept in a volume, which a supply of thousands of small files may need (D-83).
 
 ## Chat track
 
