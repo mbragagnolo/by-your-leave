@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "command": "python",
   "args": ["scripts/length.py"],
+  "network": [],
   "tools": [
     {
       "name": "note-style.length",

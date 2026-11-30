@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/model_adapter.registered/1",
+  "title": "model_adapter.registered",
+  "description": "A model adapter the configuration names, with the network destinations it declares there (D-77). Logged at start when the adapter is new or its declaration changed. `network` is null when the configuration names none, and `[]` when it declares no network. The kernel records it and does not enforce it: an adapter is trusted code.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "network": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "name",
+    "network"
+  ],
+  "additionalProperties": false
+}

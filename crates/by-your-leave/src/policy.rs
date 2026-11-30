@@ -168,7 +168,8 @@ pub fn check_tightens(key: &str, value: &Value) -> Result<(), String> {
     if key == CLASS3_DELAY {
         return match value.as_u64() {
             Some(v) if v < DEFAULT_CLASS3_DELAY_S => Err(format!(
-                "a pack may only tighten `{key}`: {v} seconds is shorter than the default,                  {DEFAULT_CLASS3_DELAY_S}; the human may shorten it for the pack"
+                "a pack may only tighten `{key}`: {v} seconds is shorter than the default, \
+                 {DEFAULT_CLASS3_DELAY_S}; the human may shorten it for the pack"
             )),
             _ => Ok(()),
         };

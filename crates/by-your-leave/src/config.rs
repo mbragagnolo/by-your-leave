@@ -357,6 +357,11 @@ pub struct AdapterConfig {
     /// Services this adapter needs running (D-37), by name.
     #[serde(default)]
     pub needs: Vec<String>,
+    /// The network destinations it reaches, each `host:port` (P-28, D-77):
+    /// recorded and shown, not enforced, as an adapter is trusted code.
+    /// `[]`: no network; left out: not declared.
+    #[serde(default)]
+    pub network: Option<Vec<String>>,
 }
 
 /// A background program an adapter needs, such as a local model server
@@ -1135,6 +1140,10 @@ impl Config {
             }
         }
         for (name, adapter) in &self.adapters {
+            for d in adapter.network.iter().flatten() {
+                crate::tools::check_destination(d)
+                    .map_err(|e| format!("config: adapter `{name}`: {e}"))?;
+            }
             for s in &adapter.needs {
                 if !self.services.contains_key(s) {
                     return Err(format!(

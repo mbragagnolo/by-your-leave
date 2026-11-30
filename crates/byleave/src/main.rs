@@ -78,7 +78,7 @@ use by_your_leave::config::Config;
 use by_your_leave::human;
 use by_your_leave::kernel::{CrashPoint, Kernel, KernelOptions};
 use by_your_leave::protocol::human::{
-    EscalationView, HumanRequest, HumanResponse, PackView, StatusView,
+    AdapterView, EscalationView, HumanRequest, HumanResponse, PackView, StatusView,
 };
 use by_your_leave::sandbox::{self, Sandbox};
 use by_your_leave::state::GoalStatus;
@@ -694,6 +694,9 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     (None, None) => println!("tool sandbox {}", t.state),
                 }
             }
+            for a in &v.adapters {
+                println!("{}", adapter_line(a));
+            }
             println!("{} escalation(s) waiting", v.escalations.len());
         }
         "escalations" => {
@@ -1176,6 +1179,17 @@ fn verify(args: &[String]) -> Result<(), String> {
         Some(n) => println!("{n} device signatures checked against the keys enrolled in it"),
     }
     Ok(())
+}
+
+/// One adapter and the network it declares (D-77): recorded, not enforced.
+fn adapter_line(a: &AdapterView) -> String {
+    let sandboxed = if a.sandbox { ", sandboxed" } else { "" };
+    let network = match a.network.as_deref() {
+        None => "network not declared".to_owned(),
+        Some([]) => "no network".to_owned(),
+        Some(d) => format!("reaches {}", d.join(", ")),
+    };
+    format!("{} adapter `{}`{sandboxed}: {network}", a.kind, a.name)
 }
 
 /// `1 model call`, `2 model calls`.

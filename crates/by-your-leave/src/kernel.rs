@@ -41,8 +41,8 @@ use crate::human;
 use crate::log::{Actor, Event, EventId, EventLog, GoalId, LogError, LogReader, NewEvent, Scope};
 use crate::policy::{self, ActionFacts, Decision};
 use crate::protocol::human::{
-    DayView, EscalationView, GoalView, HumanRequest, HumanResponse, PackView, PolicyView,
-    StatusView, ToolSandboxView,
+    AdapterView, DayView, EscalationView, GoalView, HumanRequest, HumanResponse, PackView,
+    PolicyView, StatusView, ToolSandboxView,
 };
 use crate::protocol::proposal::Proposal;
 use crate::protocol::tool::{ToolCall, ToolReply};
@@ -733,30 +733,67 @@ impl Kernel {
         Ok(())
     }
 
-    /// Log each registered tool once per adapter version.
+    /// Log each registered tool once per adapter version and network
+    /// declaration (D-77), and each model adapter once per declaration.
     fn register_tools(&mut self) -> Result<(), KernelError> {
-        let tools: Vec<(String, String)> = self
+        let tools: Vec<(String, String, Option<Vec<String>>)> = self
             .registry
             .tools
             .values()
             .map(|t| {
-                (
-                    t.name.clone(),
-                    self.registry.adapters[&t.adapter].version.clone(),
-                )
+                let a = &self.registry.adapters[&t.adapter];
+                (t.name.clone(), a.version.clone(), a.network.clone())
             })
             .collect();
-        for (name, version) in tools {
-            if self.state.tools.get(&name) != Some(&version) {
+        for (name, version, network) in tools {
+            let same = self.state.tools.get(&name) == Some(&version)
+                && self.state.tool_networks.get(&name).cloned().flatten() == network;
+            if !same {
+                self.append(
+                    NewEvent::new(
+                        "tool.registered",
+                        Scope::Kernel,
+                        Actor::Kernel,
+                        json!({ "name": name, "version": version, "network": network }),
+                    )
+                    .schema_version(2),
+                )?;
+            }
+        }
+        let models: Vec<(String, Option<Vec<String>>)> = self
+            .config
+            .adapters
+            .iter()
+            .map(|(name, a)| (name.clone(), a.network.clone()))
+            .collect();
+        for (name, network) in models {
+            if self.state.model_adapters.get(&name) != Some(&network) {
                 self.append(NewEvent::new(
-                    "tool.registered",
+                    "model_adapter.registered",
                     Scope::Kernel,
                     Actor::Kernel,
-                    json!({ "name": name, "version": version }),
+                    json!({ "name": name, "network": network }),
                 ))?;
             }
         }
         Ok(())
+    }
+
+    /// Every adapter and the network it declares (D-77), for the status.
+    fn adapter_views(&self) -> Vec<AdapterView> {
+        let tools = self.registry.adapters.values().map(|a| AdapterView {
+            name: a.name.clone(),
+            kind: "tool".into(),
+            sandbox: a.sandbox,
+            network: a.network.clone(),
+        });
+        let models = self.config.adapters.iter().map(|(name, a)| AdapterView {
+            name: name.clone(),
+            kind: "model".into(),
+            sandbox: false,
+            network: a.network.clone(),
+        });
+        tools.chain(models).collect()
     }
 
     /// Log each skill once per version, and the pack once per version and
@@ -5151,6 +5188,7 @@ impl Kernel {
             packs,
             kill_switch: self.state.kill_switch.clone(),
             tool_sandbox: self.tool_box.view(),
+            adapters: self.adapter_views(),
         })
     }
 

@@ -307,6 +307,10 @@ fn every_catalogue_type_accepts_a_valid_payload() {
         ("pack.removed", json!({ "name": "p" })),
         ("tool.registered", json!({ "name": "t", "version": "1" })),
         (
+            "model_adapter.registered",
+            json!({ "name": "m", "network": ["api.example.com:443"] }),
+        ),
+        (
             "commit_identity.changed",
             json!({ "name": "Shoggoth", "email": "shoggoth@localhost" }),
         ),
@@ -363,6 +367,10 @@ fn every_catalogue_type_accepts_a_valid_payload() {
     );
     // Later versions whose sample differs from the first version's.
     let later: HashMap<(&str, u32), serde_json::Value> = HashMap::from([
+        (
+            ("tool.registered", 2),
+            json!({ "name": "t", "version": "1", "network": null }),
+        ),
         (
             ("escalation.answered", 2),
             json!({ "answer": "approve", "signed": signed.clone() }),

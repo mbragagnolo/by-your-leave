@@ -5,6 +5,7 @@
   "sandbox": true,
   "command": "python3",
   "args": ["boxed_tool.py"],
+  "network": [],
   "tools": [
     {
       "name": "boxed.run",

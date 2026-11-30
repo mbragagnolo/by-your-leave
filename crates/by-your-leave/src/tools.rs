@@ -25,6 +25,13 @@
 //! then run inside the image, as written. Absent or `false`, the adapter runs
 //! as the user, as before.
 //!
+//! `network`, optional: the network destinations the adapter reaches, each
+//! as `host:port` (P-28, D-77). An adapter is fully trusted code: it runs
+//! outside every sandbox, as the user, and the kernel records and shows the
+//! declaration without enforcing it. `[]` declares no network; left out, the
+//! adapter's network is "not declared". A sandboxed adapter has no network
+//! (D-44), so it may declare only `[]`.
+//!
 //! Every field must be present (null where it does not apply), except `class`:
 //! a tool without one is undeclared and always class 3 (FR-ACT-4). With
 //! `class_from_arguments`, the adapter is asked to classify each action, and
@@ -77,6 +84,54 @@ pub struct AdapterDecl {
     pub sandbox: bool,
     /// The command as declared: what a sandboxed adapter runs in its image.
     pub raw_command: String,
+    /// The network destinations it declares (D-77); `None`: not declared.
+    pub network: Option<Vec<String>>,
+}
+
+/// Read a `network` declaration (D-77): absent or null is "not declared",
+/// otherwise a list of `host:port` destinations.
+pub fn parse_network(v: &Value) -> Result<Option<Vec<String>>, String> {
+    let list = match v {
+        Value::Null => return Ok(None),
+        Value::Array(a) => a,
+        _ => return Err("`network` must be a list of `host:port` destinations".into()),
+    };
+    let mut out = Vec::new();
+    for d in list {
+        let d = d
+            .as_str()
+            .ok_or("`network` must be a list of `host:port` destinations")?;
+        check_destination(d)?;
+        out.push(d.to_owned());
+    }
+    Ok(Some(out))
+}
+
+/// One declared destination: a host name, an IPv4 address or a bracketed
+/// IPv6 address, then `:` and a port from 1 to 65535. No scheme, no path.
+pub fn check_destination(d: &str) -> Result<(), String> {
+    let bad = || {
+        format!("`network`: `{d}` is not a `host:port` destination, such as `api.example.com:443`")
+    };
+    let (host, port) = d.rsplit_once(':').ok_or_else(bad)?;
+    let port_ok = port.parse::<u16>().is_ok_and(|p| p > 0) && !port.starts_with('+');
+    let host_ok = if let Some(inner) = host.strip_prefix('[') {
+        inner
+            .strip_suffix(']')
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok())
+    } else {
+        !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+            && !host.starts_with(['.', '-'])
+            && !host.ends_with(['.', '-'])
+    };
+    if host_ok && port_ok {
+        Ok(())
+    } else {
+        Err(bad())
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -151,6 +206,13 @@ impl Registry {
             Value::Bool(b) => *b,
             _ => return Err("`sandbox` must be true or false".into()),
         };
+        let network = parse_network(&doc["network"])?;
+        if sandbox && network.as_ref().is_some_and(|n| !n.is_empty()) {
+            return Err(
+                "`network`: a sandboxed adapter has no network (D-44); declare `[]` or leave it out"
+                    .into(),
+            );
+        }
         if self.adapters.contains_key(&adapter) {
             return Err(format!("adapter `{adapter}` is declared twice"));
         }
@@ -178,6 +240,7 @@ impl Registry {
                 dir: base.to_owned(),
                 sandbox,
                 raw_command: command,
+                network,
             },
         );
         Ok(())
