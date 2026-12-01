@@ -86,6 +86,8 @@ impl Kernel {
                 }
             }
         }
+        // A result a goal still to finish will be given (D-86).
+        in_use.extend(self.awaited_results()?);
         for p in self.state.proposals.values() {
             if matches!(
                 p.status,

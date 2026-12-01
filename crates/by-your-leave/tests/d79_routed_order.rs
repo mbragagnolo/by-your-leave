@@ -10,7 +10,7 @@
 
 use by_your_leave::config::Config;
 use by_your_leave::kernel::{Kernel, KernelOptions};
-use by_your_leave::log::{Event, GoalId};
+use by_your_leave::log::{Event, EventLog, GoalId};
 use by_your_leave::protocol::human::{HumanRequest, HumanResponse, StatusView};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -242,6 +242,8 @@ fn a_goal_routed_after_another_starts_once_it_completed_and_is_given_its_result(
     ] {
         assert!(sent.contains(expected), "missing {expected:?} in {sent}");
     }
+    // A result shorter than the cut is given whole (D-86).
+    assert!(!sent.contains("result is cut"), "{sent}");
     // The note's role, which comes after nothing, was given no such part.
     let note_call = ev
         .iter()
@@ -454,26 +456,23 @@ fn a_routing_with_no_order_submits_every_goal_at_once() {
 }
 
 // ---------------------------------------------------------------------------
-// A result that expired under retention (D-60) is reported as expired.
+// Earlier results: cut when long (D-86), kept while a later goal waits
+// (D-86), and reported as expired if they expired all the same (D-60).
 // ---------------------------------------------------------------------------
 
-/// The errands goal waits for the human on an action. Meanwhile the note's
-/// goal, finished, has its content expired. When the errands role is invoked
-/// again it is told the note's result has expired, and not given an empty
-/// result in its place.
-#[test]
-fn a_result_that_expired_before_a_later_goal_ran_again_is_reported_as_expired() {
-    let dir = tempfile::tempdir().unwrap();
+/// The ordered routing, with the errands role able to use `t.publish`,
+/// which waits for the human, and the note's work as `note_text`.
+fn waiting_setup(root: &Path, note_text: &str) -> PathBuf {
     let rules = json!([
         { "when_contains": ORCH, "text": route(ordered()) },
         { "when_contains": NOTES, "text": work(json!({
-            "summary": "invitation written", "text": "INVITATION-TEXT-7" })) },
+            "summary": "invitation written", "text": note_text })) },
         { "when_contains": "PUB-DONE", "text": work(json!({ "summary": "a list" })) },
         { "when_contains": ERRANDS, "text": json!({
             "action": { "tool": "t.publish", "arguments": {} } }).to_string() }
     ]);
     write_file(
-        &dir.path().join("tools").join("scripted").join("tool.json"),
+        &root.join("tools").join("scripted").join("tool.json"),
         &json!({
             "format": 1, "adapter": "scripted", "version": "1",
             "command": bin("byleave-tool-scripted"),
@@ -487,7 +486,7 @@ fn a_result_that_expired_before_a_later_goal_ran_again_is_reported_as_expired() 
         .to_string(),
     );
     let cfg = setup(
-        dir.path(),
+        root,
         rules,
         json!({
             "tool_dirs": ["tools"],
@@ -496,9 +495,8 @@ fn a_result_that_expired_before_a_later_goal_ran_again_is_reported_as_expired() 
             } } }
         }),
     );
-    // The errands role may use the tool, which waits for the human.
     write_file(
-        &dir.path().join("packs").join("errands").join("pack.json"),
+        &root.join("packs").join("errands").join("pack.json"),
         &json!({
             "format": 1, "name": "errands", "version": "1.0.0",
             "description": "Plans errands and finds free time slots.",
@@ -510,59 +508,152 @@ fn a_result_that_expired_before_a_later_goal_ran_again_is_reported_as_expired() 
         })
         .to_string(),
     );
-    let mut k = open(dir.path(), &cfg);
-    let request = submit(&mut k, "Get ready for the party on Saturday");
-    k.run_until_idle().unwrap();
+    cfg
+}
 
-    // The errands goal waits on its action; the note's goal is finished.
-    let waiting = ok(k.handle_human(HumanRequest::Escalations));
-    let waiting = waiting.as_array().unwrap();
-    assert_eq!(waiting.len(), 1, "{waiting:?}");
-    let ev = k.log().read_all().unwrap();
-    let note_goal = of_type(&ev, "goal.submitted")
+/// The goal of the routed goal for `pack`.
+fn goal_of(ev: &[Event], pack: &str) -> GoalId {
+    of_type(ev, "goal.submitted")
         .into_iter()
-        .find(|e| e.scope.as_str() == "notes")
+        .find(|e| e.scope.as_str() == pack)
         .unwrap()
         .goal
         .unwrap()
-        .goal_id;
-    let note_work = ev
-        .iter()
-        .find(|e| e.event_type == "work.produced" && e.goal.is_some_and(|g| g.goal_id == note_goal))
-        .unwrap();
-    let note_output = note_work.payload["output"].as_str().unwrap().to_owned();
+        .goal_id
+}
 
-    // Everything finished expires at once.
+/// The content hash of the work the goal handed in.
+fn output_of(ev: &[Event], goal: GoalId) -> String {
+    ev.iter()
+        .find(|e| e.event_type == "work.produced" && e.goal.is_some_and(|g| g.goal_id == goal))
+        .unwrap()
+        .payload["output"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The text of the last model call made for `goal`.
+fn last_call_text(k: &Kernel, goal: GoalId) -> String {
+    let ev = k.log().read_all().unwrap();
+    let call = ev
+        .iter()
+        .rfind(|e| e.event_type == "model.called" && e.goal.is_some_and(|g| g.goal_id == goal))
+        .unwrap();
+    request_text(k, call)
+}
+
+fn set_retention(k: &mut Kernel, days: u64) {
     ok(k.handle_human(HumanRequest::SetPolicy {
         key: "retention.days".into(),
-        value: json!(0),
+        value: json!(days),
         pack: None,
         global: true,
     }));
-    assert!(k.log().blob_expired(&note_output).unwrap());
+}
 
+/// Approve the one action waiting, and run.
+fn approve_waiting(k: &mut Kernel) {
+    let waiting = ok(k.handle_human(HumanRequest::Escalations));
+    let waiting = waiting.as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
     ok(k.handle_human(HumanRequest::Answer {
         escalation: waiting[0]["id"].as_str().unwrap().to_owned(),
         answer: "approve".into(),
         note: None,
     }));
     k.run_until_idle().unwrap();
+}
 
-    // The errands role's call after the expiry was told the note's result
-    // expired, and was not given it.
+/// A result longer than the cut reaches the later goal's roles cut, and
+/// marked as cut; a shorter one whole (the first test).
+#[test]
+fn a_long_earlier_result_is_given_cut_and_marked_as_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let long = format!("{}END-OF-NOTE", "x".repeat(9000));
+    let rules = json!([
+        { "when_contains": ORCH, "text": route(ordered()) },
+        { "when_contains": NOTES, "text": work(json!({
+            "summary": "invitation written", "text": long })) },
+        { "when_contains": ERRANDS, "text": work(json!({ "summary": "a list" })) }
+    ]);
+    let cfg = setup(dir.path(), rules, json!({}));
+    let mut k = open(dir.path(), &cfg);
+    let request = submit(&mut k, "Get ready for the party on Saturday");
+    k.run_until_idle().unwrap();
     let ev = k.log().read_all().unwrap();
-    let shop_goal = of_type(&ev, "goal.submitted")
-        .into_iter()
-        .find(|e| e.scope.as_str() == "errands")
-        .unwrap()
-        .goal
-        .unwrap()
-        .goal_id;
-    let last_call = ev
-        .iter()
-        .rfind(|e| e.event_type == "model.called" && e.goal.is_some_and(|g| g.goal_id == shop_goal))
-        .unwrap();
-    let sent = request_text(&k, last_call);
+    let sent = last_call_text(&k, goal_of(&ev, "errands"));
+    assert!(sent.contains("xxxxxxxxxx"), "{sent}");
+    assert!(!sent.contains("END-OF-NOTE"), "the whole result was given");
+    assert!(
+        sent.contains("That goal's result is cut: its first 8000 of"),
+        "{sent}"
+    );
+    assert_eq!(result(&mut k, request)["goal"]["status"], "completed");
+}
+
+/// With a retention period set, a finished goal's result is kept while the
+/// goal after it waits, given to it whole, and may expire once it finished.
+#[test]
+fn an_earlier_result_is_kept_while_a_goal_after_it_is_unfinished() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = waiting_setup(dir.path(), "INVITATION-TEXT-7");
+    let mut k = open(dir.path(), &cfg);
+    let request = submit(&mut k, "Get ready for the party on Saturday");
+    k.run_until_idle().unwrap();
+    let ev = k.log().read_all().unwrap();
+    let (note, shop) = (goal_of(&ev, "notes"), goal_of(&ev, "errands"));
+    assert!(k.goal_finished(note) && !k.goal_finished(shop));
+    let note_output = output_of(&ev, note);
+
+    // Everything finished could expire now; the note's result is awaited.
+    set_retention(&mut k, 0);
+    let applied = of_type(&k.log().read_all().unwrap(), "retention.applied").len();
+    assert_eq!(applied, 1);
+    assert!(!k.log().blob_expired(&note_output).unwrap());
+
+    approve_waiting(&mut k);
+    let sent = last_call_text(&k, shop);
+    assert!(sent.contains("PUB-DONE"), "{sent}");
+    assert!(sent.contains("INVITATION-TEXT-7"), "{sent}");
+    assert!(!sent.contains("has expired"), "{sent}");
+    assert_eq!(result(&mut k, request)["goal"]["status"], "completed");
+
+    // Once no goal waits for it, it may expire. Retention runs when the
+    // period changes, so it is changed and set back.
+    set_retention(&mut k, 1);
+    set_retention(&mut k, 0);
+    assert!(k.log().blob_expired(&note_output).unwrap());
+}
+
+/// A result that expired all the same is reported as expired to the role,
+/// with no work in its place.
+#[test]
+fn a_result_that_expired_all_the_same_is_reported_as_expired() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = waiting_setup(dir.path(), "INVITATION-TEXT-7");
+    let mut k = open(dir.path(), &cfg);
+    let request = submit(&mut k, "Get ready for the party on Saturday");
+    k.run_until_idle().unwrap();
+    let ev = k.log().read_all().unwrap();
+    let shop = goal_of(&ev, "errands");
+    let note_output = output_of(&ev, goal_of(&ev, "notes"));
+
+    // The kernel stopped, the content goes by a way retention would not
+    // take: straight from the log.
+    drop(k);
+    {
+        let mut log = EventLog::open(dir.path().join("data").join("log.db")).unwrap();
+        assert_eq!(
+            log.expire_blobs(std::slice::from_ref(&note_output))
+                .unwrap(),
+            1
+        );
+    }
+    let mut k = open(dir.path(), &cfg);
+    approve_waiting(&mut k);
+
+    let sent = last_call_text(&k, shop);
     assert!(sent.contains("PUB-DONE"), "{sent}");
     assert!(sent.contains("Write the party invitation"), "{sent}");
     assert!(

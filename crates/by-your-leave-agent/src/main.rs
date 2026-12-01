@@ -209,6 +209,11 @@ fn user_prompt(context: &Context) -> (String, Vec<usize>) {
                      be given.\n",
                 );
             }
+            if let (Some(at), Some(of)) = (g["cut"]["at"].as_u64(), g["cut"]["of"].as_u64()) {
+                out.push_str(&format!(
+                    "That goal's result is cut: its first {at} of {of} characters are given.\n"
+                ));
+            }
         }
         out.push('\n');
     }

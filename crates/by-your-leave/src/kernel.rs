@@ -3236,14 +3236,23 @@ impl Kernel {
                 "description": p["description"],
             });
             // A result that expired under retention (D-60) is reported as
-            // expired, not as no work, as for an earlier goal (D-81).
+            // expired, not as no work, as for an earlier goal (D-81). A
+            // long one is cut, and the cut is marked (D-86).
             if self.goal_output_expired(*before)? {
                 entry["expired"] = json!(true);
             } else {
-                entry["work"] = self
+                let work = self
                     .goal_result(*before)?
                     .and_then(|(_, o)| o)
                     .unwrap_or(Value::Null);
+                let text = work.to_string();
+                let chars = text.chars().count();
+                if chars > MAX_RESULT_CHARS {
+                    entry["work"] = json!(text.chars().take(MAX_RESULT_CHARS).collect::<String>());
+                    entry["cut"] = json!({ "at": MAX_RESULT_CHARS, "of": chars });
+                } else {
+                    entry["work"] = work;
+                }
             }
             out.push(entry);
         }
@@ -5634,9 +5643,8 @@ impl Kernel {
         Ok(Some((g.status.clone(), output)))
     }
 
-    /// Whether a goal handed in work whose content has since expired under
-    /// retention (D-60).
-    fn goal_output_expired(&self, goal: GoalId) -> Result<bool, KernelError> {
+    /// The content hash of the work a goal handed in, if it handed in any.
+    fn goal_output_hash(&self, goal: GoalId) -> Result<Option<String>, KernelError> {
         let work = match self.state.goals.get(&goal).map(|g| &g.status) {
             Some(
                 GoalStatus::Produced { work }
@@ -5644,15 +5652,57 @@ impl Kernel {
                     work: Some(work), ..
                 },
             ) => *work,
-            _ => return Ok(false),
+            _ => return Ok(None),
         };
-        let Some(e) = self.log.get(work)? else {
-            return Ok(false);
-        };
-        match e.payload["output"].as_str() {
-            Some(h) => Ok(self.log.blob_expired(h)?),
+        Ok(self
+            .log
+            .get(work)?
+            .and_then(|e| e.payload["output"].as_str().map(str::to_owned)))
+    }
+
+    /// Whether a goal handed in work whose content has since expired under
+    /// retention (D-60).
+    fn goal_output_expired(&self, goal: GoalId) -> Result<bool, KernelError> {
+        match self.goal_output_hash(goal)? {
+            Some(h) => Ok(self.log.blob_expired(&h)?),
             None => Ok(false),
         }
+    }
+
+    /// The content hashes of the results a goal still to finish will be
+    /// given (D-86): in a routing not yet settled, the result of each goal
+    /// that a goal of the same routing comes after, while that later goal
+    /// is unfinished or not yet submitted. Retention keeps them.
+    pub(super) fn awaited_results(&self) -> Result<HashSet<String>, KernelError> {
+        let mut out = HashSet::new();
+        for (rid, r) in &self.state.routings {
+            if self.routing_settled(r) {
+                continue;
+            }
+            let Some(routed) = self.log.get(*rid)? else {
+                continue;
+            };
+            let goals = routed.payload["goals"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            for (n, g) in goals.iter().enumerate() {
+                let waiting = r.items.get(&n).is_none_or(|id| !self.goal_finished(*id));
+                if !waiting {
+                    continue;
+                }
+                for name in after_of(g) {
+                    let before = goals
+                        .iter()
+                        .position(|p| p["id"].as_str() == Some(name))
+                        .and_then(|j| r.items.get(&j));
+                    if let Some(h) = before.map(|b| self.goal_output_hash(*b)).transpose()? {
+                        out.extend(h);
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// A goal's result as the human channel gives it: its view, whether it
@@ -5919,6 +5969,10 @@ fn kernel_event(cause: &Event, event_type: &str, payload: Value) -> NewEvent {
 /// A role's accepted proposal, caused by its invocation.
 /// The ids an entry's `after` names: a plan's item (D-43) or a routing's
 /// goal (D-79).
+/// How much of each earlier result a routed goal's roles are given, in
+/// characters of its JSON text (D-86): the size the learner cuts work at.
+const MAX_RESULT_CHARS: usize = 8000;
+
 fn after_of(entry: &Value) -> Vec<&str> {
     entry["after"]
         .as_array()
