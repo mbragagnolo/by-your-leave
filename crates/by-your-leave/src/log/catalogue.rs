@@ -50,6 +50,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("role.output_rejected", 1),
     ("role.started", 1),
     ("skill.loaded", 1),
+    ("result.loaded", 1),
     ("model.called", 1),
     // Work
     ("work.produced", 1),

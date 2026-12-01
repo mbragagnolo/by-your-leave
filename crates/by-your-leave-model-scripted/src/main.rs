@@ -12,7 +12,9 @@
 //! and messages) wins; a rule without `when_contains` always matches. For
 //! fault injection a rule may also `sleep_ms` before answering, `crash`
 //! (exit with no reply), or give a `stop_reason` other than `end_turn`. An
-//! `error` rule may name its `error_kind` (default `http_status`).
+//! `error` rule may name its `error_kind` (default `http_status`). A rule
+//! with `pad` has each `{PAD}` in its text replaced by that many `x`, for a
+//! long reply without a long configuration.
 
 use by_your_leave_protocol::{
     AdapterCall, AdapterError, AdapterReply, Exchange, ModelResponse, check_protocol,
@@ -78,7 +80,10 @@ fn answer(call: &AdapterCall) -> AdapterReply {
         let kind = rule["error_kind"].as_str().unwrap_or("http_status");
         return error(kind, message.into(), Some(provider_request));
     }
-    let text = rule["text"].as_str().unwrap_or_default().to_owned();
+    let mut text = rule["text"].as_str().unwrap_or_default().to_owned();
+    if let Some(n) = rule["pad"].as_u64() {
+        text = text.replace("{PAD}", &"x".repeat(n as usize));
+    }
     let response = ModelResponse {
         input_tokens: (haystack.len() as u64).div_ceil(4),
         output_tokens: (text.len() as u64).div_ceil(4),

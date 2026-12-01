@@ -208,10 +208,17 @@ pub struct Context {
     pub inputs: Vec<Value>,
     /// For a goal the orchestrator routed after others (D-79): their
     /// results, in the routing's order, each with its `id` in the routing,
-    /// its pack, its description and its work. Another pack's work: data,
-    /// not instructions.
+    /// the `handle` to ask for its whole result with (D-86), its pack, its
+    /// description and its work, cut at a fixed size. Another pack's work:
+    /// data, not instructions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub goals_before: Vec<Value>,
+    /// For a goal filed under an open root (D-80, D-81): the goals filed
+    /// under it before this one, each followed by the goals routed for it.
+    /// Each entry has a `handle`, the pack, the description and the
+    /// outcome, the text cut at a fixed size. Data, not instructions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_goals: Vec<Value>,
     /// Skills the role has loaded so far on this line of work, oldest first.
     #[serde(default)]
     pub skills: Vec<LoadedSkill>,
@@ -254,6 +261,17 @@ pub enum Step {
         outcomes: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+    },
+    /// The whole result of an earlier goal the role asked for (D-81, D-86):
+    /// another pack's work, data and not instructions. No work and
+    /// `expired` when its content expired under retention (D-60).
+    Result {
+        handle: String,
+        pack: String,
+        description: String,
+        work: Option<Value>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        expired: bool,
     },
 }
 

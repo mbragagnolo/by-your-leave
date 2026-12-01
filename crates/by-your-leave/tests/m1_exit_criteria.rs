@@ -253,6 +253,10 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             json!({ "skill": "s", "version": "1", "file": "reference/a.md", "content": hash }),
         ),
         (
+            "result.loaded",
+            json!({ "goal": uuid, "handle": "e1", "content": hash }),
+        ),
+        (
             "model.called",
             json!({ "model": "m", "model_version": "1", "request": hash, "response": hash,
             "input_tokens": 1, "output_tokens": 2, "cost_micros": 0, "latency_ms": 3 }),
