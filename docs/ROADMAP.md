@@ -263,6 +263,29 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 **Not part of it:** a session kept by Claude Code between calls (invariant 4); finding out why Claude Code makes a second request inside a call, which the count will show first; a second marker of ours.
 
+## A repeated skill load is refused (D-88)
+
+**Status:** confirmed by the product owner on 2026-12-01 as D-88. Not built. Its place in the order is not set by the product owner: it is small, and the architecture and coding sessions agree to build it after the Claude Code adapter's cache (D-87).
+
+**Background:**
+- A role asks for a skill, and the kernel gives it the skill's text on every later invocation of that role on that thread (D-41).
+- Nothing stopped a role asking for the same skill again. The second load gave it nothing new and spent an invocation.
+- A request for an earlier result that is already loaded is rejected (D-81). Skills had no such guard (B-103).
+
+**Build:**
+- the rejection of a skill request when the same role on the same thread already loaded the same skill, or the same file of it, at the same effective version, the one `skill.loaded` records.
+
+**Exit criteria**
+- A role loads a skill and asks for it again on the same thread. The second request is rejected as invalid output, with a reason that says the skill is already loaded at this version and is in the role's input, and no second `skill.loaded` is logged.
+- The same holds for one file of a skill asked for twice.
+- After an accepted update changes the skill's effective version, the same role's request for it on the same thread is accepted, and the role is given the newer text.
+- After that update is reverted, the same role's request is accepted again, and the role is given the text from before the update.
+- In a planned goal, a role that loaded a skill in one task asks for it in another task, and the request is accepted: each task is a thread of its own.
+- A request for another file of a skill the role already loaded is accepted.
+- A second role on the same thread asks for a skill the first role loaded, and its request is accepted.
+
+**Not part of it:** refusing a load after the skill's effective version changed; any change to how a loaded skill's text is given to a role.
+
 ## Chat track
 
 The stages of `CHAT_REQUIREMENTS.md` section 7. The product owner put stage A before M8 on 2026-11-27, and stage B after it. A stage follows the same rules as a milestone: its exit criteria become tests first.
