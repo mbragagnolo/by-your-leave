@@ -369,6 +369,8 @@ D-64 to D-69 cover this stage.
 | F. Approvals on the phone | A signing key on the phone, enrolled from the desktop, with revocation. | FR-DEV-3, FR-DEV-4, FR-OWN-6 in full |
 | G. Rented server, if wanted | The kernel moved, with sensitive packs and local models left at home. | NFR-CHAT-3 |
 
+**Stage C is next:** the product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`. It is built in four parts (D-89): the dashboard on the desktop, read-only; actions from it; the chatbot and the chat view, with kernel cards (D-90); the private network and the phone. The client library for the approval view is built first (D-91), and the phone starts without signing (D-92). Not built. Its build list and exit criteria are written when three points are settled with the product owner: the dashboard's form (P-18), the program that serves it and its rights, and how an approval is made from it.
+
 ## Hardening track
 
 Set by the product owner on 2026-11-28, after the P-25 spike. Do the steps in order; a step's exit criteria become tests first, as a milestone's do. A step whose decision is still Proposed waits for the product owner's confirmation before it starts.
