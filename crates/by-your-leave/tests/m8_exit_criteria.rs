@@ -1106,6 +1106,252 @@ fn retention_runs_again_each_day_on_its_timer() {
 }
 
 // ---------------------------------------------------------------------------
+// A repeated skill load is refused (D-88): the same role, on the same
+// thread, asking again for a skill or file at the same effective version.
+// ---------------------------------------------------------------------------
+
+/// The reasons each rejection of a goal's roles gave, in order.
+fn rejections(k: &Kernel, goal: GoalId) -> Vec<String> {
+    of_type(&goal_events(k, goal), "role.output_rejected")
+        .iter()
+        .map(|e| e.payload["reasons"][0].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A second request for a skill, or for one file of it, is rejected with
+/// the reason; another file of it, or a second role on the same thread, may
+/// load it.
+#[test]
+fn a_repeated_skill_load_is_rejected_and_another_file_or_role_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(
+        dir.path(),
+        json!([
+            {
+                "name": "writer", "subscribes": ["goal.submitted"], "model": "w",
+                "instructions": WRITER, "skills": ["style"],
+                "output_schema": { "type": "object", "required": ["summary"] }
+            },
+            {
+                "name": "checker", "checks": "writer", "model": "c",
+                "instructions": CHECKER, "skills": ["style"]
+            }
+        ]),
+        json!({
+            "w": model("scripted-w", json!([
+                { "when_contains": "`style/reference/a.md` is already loaded",
+                  "text": work(json!({ "summary": "done" })) },
+                { "when_contains": "REF-TEXT", "text": load("style/reference/a.md") },
+                { "when_contains": "`style` is already loaded", "text": load("style/reference/a.md") },
+                { "when_contains": "OLD-STYLE", "text": load("style") },
+                { "text": load("style") }
+            ])),
+            "c": model("scripted-c", json!([
+                { "when_contains": "OLD-STYLE",
+                  "text": work(json!({ "passed": true, "reasons": [] })) },
+                { "text": load("style") }
+            ]))
+        }),
+        json!({}),
+    );
+    write_file(
+        &dir.path()
+            .join("skills")
+            .join("style")
+            .join("reference")
+            .join("a.md"),
+        "REF-TEXT: a word list.\n",
+    );
+    let mut k = open(dir.path(), &cfg);
+    let goal = submit(&mut k, "Write a note");
+    k.run_until_idle().unwrap();
+
+    let reasons = rejections(&k, goal);
+    assert_eq!(
+        reasons,
+        [
+            "skill `style` is already loaded at this version: it is in your input",
+            "skill `style/reference/a.md` is already loaded at this version: it is in your input",
+        ]
+    );
+    // The writer loaded the skill and one file of it once each, and the
+    // checker, on the same thread, loaded the skill too.
+    let loaded: Vec<(String, String, Option<String>)> =
+        of_type(&goal_events(&k, goal), "skill.loaded")
+            .iter()
+            .map(|e| {
+                let role = k.state().invocations[&e.caused_by.unwrap()].role.clone();
+                (
+                    role,
+                    e.payload["skill"].as_str().unwrap().to_owned(),
+                    e.payload["file"].as_str().map(str::to_owned),
+                )
+            })
+            .collect();
+    assert_eq!(
+        loaded,
+        [
+            ("writer".to_owned(), "style".to_owned(), None),
+            (
+                "writer".to_owned(),
+                "style".to_owned(),
+                Some("reference/a.md".to_owned())
+            ),
+            ("checker".to_owned(), "style".to_owned(), None),
+        ]
+    );
+    assert_eq!(status_of(&mut k, goal), "completed");
+}
+
+/// In a planned goal each task is a thread of its own: a role that loaded
+/// a skill in one task may load it in another.
+#[test]
+fn a_skill_loaded_in_one_task_may_be_loaded_in_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(
+        dir.path(),
+        json!([
+            {
+                "name": "planner", "subscribes": ["goal.submitted"], "model": "w",
+                "instructions": PLANNER, "plans": true
+            },
+            {
+                "name": "writer", "model": "w", "instructions": WRITER, "skills": ["style"],
+                "output_schema": { "type": "object", "required": ["summary"] }
+            }
+        ]),
+        json!({ "w": model("scripted-w", json!([
+            { "when_contains": PLANNER, "text": work(json!({ "items": [
+                { "id": "one", "role": "writer", "brief": "Write part one", "after": [] },
+                { "id": "two", "role": "writer", "brief": "Write part two", "after": ["one"] }
+            ] })) },
+            { "when_contains": "OLD-STYLE", "text": work(json!({ "summary": "a part" })) },
+            { "text": load("style") }
+        ])) }),
+        json!({}),
+    );
+    let mut k = open(dir.path(), &cfg);
+    let goal = submit(&mut k, "Write a note in two parts");
+    k.run_until_idle().unwrap();
+    let loaded = of_type(&goal_events(&k, goal), "skill.loaded").len();
+    assert_eq!(loaded, 2, "one load in each task");
+    assert!(
+        rejections(&k, goal).is_empty(),
+        "{:?}",
+        rejections(&k, goal)
+    );
+}
+
+/// After an accepted update changes the skill's effective version, the same
+/// role on the same thread may load it again and is given the newer text;
+/// after the update is reverted, again, with the earlier text. A load at the
+/// version it already has is still a repeat.
+#[test]
+fn a_skill_may_be_loaded_again_after_its_version_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = learning_setup(dir.path(), false);
+    // A second pack whose role loads `style` and waits for the human twice
+    // on one thread, so the version can change under it.
+    write_file(
+        &dir.path().join("packs").join("pub").join("pack.json"),
+        &json!({
+            "format": 1, "name": "pub", "version": "1.0.0", "description": "Publishes notes.",
+            "roles": [{
+                "name": "publisher", "subscribes": ["goal.submitted"], "model": "p",
+                "instructions": "PUBLISHER", "skills": ["style"], "tools": ["t.publish"],
+                "output_schema": { "type": "object", "required": ["summary"] }
+            }]
+        })
+        .to_string(),
+    );
+    let mut c: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+    c["packs"].as_array_mut().unwrap().push(json!("pub"));
+    c["models"]["p"] = model(
+        "scripted-p",
+        json!([
+            { "when_contains": "already loaded at this version", "text": work(json!({ "summary": "published" })) },
+            { "when_contains": "ANSWER-TWO", "text": load("style") },
+            { "when_contains": "NEW-STYLE", "text": json!({ "question": {
+                "text": "Publish it?", "options": [] } }).to_string() },
+            { "when_contains": "PUB-DONE", "text": load("style") },
+            { "when_contains": "OLD-STYLE", "text": act("t.publish") },
+            { "text": load("style") }
+        ]),
+    );
+    write_file(&cfg, &c.to_string());
+    let mut k = open(dir.path(), &cfg);
+
+    // The learner's proposal, from three failed checks in `notes`.
+    submit(&mut k, "Write a note");
+    k.run_until_idle().unwrap();
+    let proposal = of_type(&events(&k), "knowledge.proposed")[0].id;
+
+    let goal = id_of(ok(k.handle_human(HumanRequest::SubmitGoal {
+        description: "Publish a note".into(),
+        project: None,
+        simulate: false,
+        pack: Some("pub".into()),
+    })));
+    k.run_until_idle().unwrap();
+    let waiting = |k: &mut Kernel| -> String {
+        let all = ok(k.handle_human(HumanRequest::Escalations));
+        all.as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["goal"] == goal.to_string())
+            .expect("the publisher waits")["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first_wait = waiting(&mut k);
+
+    // The update is accepted while the role waits on its action.
+    ok(k.handle_human(HumanRequest::AcceptKnowledge {
+        proposal: proposal.to_string(),
+        note: None,
+    }));
+    ok(k.handle_human(HumanRequest::Answer {
+        escalation: first_wait,
+        answer: "approve".into(),
+        note: None,
+    }));
+    k.run_until_idle().unwrap();
+
+    // It is reverted while the role waits on its question.
+    let second_wait = waiting(&mut k);
+    ok(k.handle_human(HumanRequest::RevertKnowledge {
+        skill: "style".into(),
+        reason: "Back to the original.".into(),
+    }));
+    ok(k.handle_human(HumanRequest::Answer {
+        escalation: second_wait,
+        answer: "ANSWER-TWO".into(),
+        note: None,
+    }));
+    k.run_until_idle().unwrap();
+
+    let versions = style_versions(&k, goal);
+    assert_eq!(versions.len(), 3, "{versions:?}");
+    assert_ne!(versions[0], versions[1]);
+    assert_eq!(versions[0], versions[2]);
+    let texts = style_texts(&k, goal);
+    assert!(texts[0].contains("OLD-STYLE"));
+    assert!(texts[1].contains("NEW-STYLE"));
+    assert!(texts[2].contains("OLD-STYLE"));
+    // The load after that, at the version it already had, was refused.
+    assert_eq!(
+        rejections(&k, goal),
+        ["skill `style` is already loaded at this version: it is in your input"]
+    );
+    assert_eq!(status_of(&mut k, goal), "produced");
+}
+
+fn id_of(v: Value) -> GoalId {
+    v["goal"].as_str().unwrap().parse().unwrap()
+}
+
+// ---------------------------------------------------------------------------
 // Findings from the first real-model run (B-89).
 // ---------------------------------------------------------------------------
 
