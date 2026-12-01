@@ -156,7 +156,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## Long-running work under one root goal (D-79 to D-82)
 
-**Status:** in progress, in three releases. The first, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Order between routed goals (D-79) is built: its exit criteria are tested in `tests/d79_routed_order.rs`. Earlier results (D-81, with D-86 point 2) is built: its exit criteria are tested in `tests/d81_earlier_results.rs`. With it, this section's build is done. Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
+**Status:** built, in v0.15.0 and v0.16.0. The first part, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Order between routed goals (D-79) is built (v0.16.0): its exit criteria are tested in `tests/d79_routed_order.rs`. Earlier results (D-81, with D-86 point 2) is built (v0.16.0): its exit criteria are tested in `tests/d81_earlier_results.rs`. With it, this section's build is done. Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
 
 **Background:**
 - Today nothing groups goals into one piece of work the kernel tracks:
@@ -210,7 +210,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## A supply folder for sandboxed tools (D-83)
 
-**Status:** built (0.16.0), on `main` since pull request #39 and not yet published to crates.io: under D-85, 0.16.0 is tagged at a later release. Confirmed by the product owner on 2026-11-30 as D-83, from the private distribution's request K-6, and built after the security patch release, ahead of D-79 and D-81. Its exit criteria are tested in `tests/d83_supply.rs` (the host side) and `tests/k1_sandboxed_tools.rs` (the sandbox side, with Docker).
+**Status:** built (v0.16.0). It was on `main` from pull request #39 and stayed untagged until that release was tagged on 2026-12-01 (D-85, B-107). Confirmed by the product owner on 2026-11-30 as D-83, from the private distribution's request K-6, and built after the security patch release, ahead of D-79 and D-81. Its exit criteria are tested in `tests/d83_supply.rs` (the host side) and `tests/k1_sandboxed_tools.rs` (the sandbox side, with Docker).
 
 **Background:**
 - A tool that runs a project's own test suite needs the project's dependencies, and the tool sandbox has no network (D-44).
@@ -236,7 +236,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## The Claude Code adapter reads a role's history from the cache (D-87)
 
-**Status:** confirmed by the product owner on 2026-12-01 as D-87, after a spike (`docs/spikes/P-44-claude-code-cache.md`), and built straight after earlier results (D-81), as the product owner set the same day. Its exit criteria are tested in the Claude Code adapter's own tests, with a stand-in for `claude`, and in `tests/d87_model_requests.rs` (the logged count). The last criterion, against a real model, is an ignored test of the adapter, run on request with the product owner's budget; it has not been run.
+**Status:** confirmed by the product owner on 2026-12-01 as D-87, after a spike (`docs/spikes/P-44-claude-code-cache.md`), and built (v0.16.0) straight after earlier results (D-81), as the product owner set the same day. Its exit criteria are tested in the Claude Code adapter's own tests, with a stand-in for `claude`, and in `tests/d87_model_requests.rs` (the logged count). The last criterion, against a real model, is an ignored test of the adapter, run on request with the product owner's budget. It was run once on 2026-12-01, with the product owner's go-ahead: three calls on one thread with Haiku 5.5, whose tokens read from and written to the cache were 0 and 4,551, then 4,159 and 1,906, then 5,673 and 1,906. The first call wrote the cache and the later ones read it.
 
 **Background:**
 - The adapter starts headless Claude Code once for each call and gave it the whole input as one text. The cache then served the system prompt alone, and the whole input was written to it again on every call.
@@ -265,7 +265,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## A repeated skill load is refused (D-88)
 
-**Status:** confirmed by the product owner on 2026-12-01 as D-88, and built after the Claude Code adapter's cache (D-87), as the architecture and coding sessions agreed. Its exit criteria are tested in `tests/m8_exit_criteria.rs`, beside the learner's.
+**Status:** confirmed by the product owner on 2026-12-01 as D-88, and built (v0.16.0) after the Claude Code adapter's cache (D-87), as the architecture and coding sessions agreed. Its exit criteria are tested in `tests/m8_exit_criteria.rs`, beside the learner's.
 
 **Background:**
 - A role asks for a skill, and the kernel gives it the skill's text on every later invocation of that role on that thread (D-41).
@@ -361,7 +361,7 @@ D-64 to D-69 cover this stage.
 
 ### Stage C. Private dashboard and phone chat
 
-**Status:** next. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. Not built. It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's build list and exit criteria are written when its open points are settled with the product owner.
+**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 to 4 are not built: they build toward 0.17.0, as the product owner set when v0.16.0 was tagged (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's build list and exit criteria are written when its open points are settled with the product owner.
 
 **Background:**
 - The human channel is a pipe that only the owner's account can open, and every front end is a separate client of it (D-32). The dashboard's server is one more client, running as the owner, as `byleave` does (D-95). The kernel gains no listener on the network (D-25) and no third channel.
@@ -376,7 +376,7 @@ D-64 to D-69 cover this stage.
 
 #### First step. The approval view in one library (D-91, D-96, D-97)
 
-**Status:** built. Its exit criteria are tested in the library's own tests (`by-your-leave-approval`), `tests/m4_exit_criteria.rs` and `tests/m5_exit_criteria.rs` (the quoted words of a review and a failed task), and `tests/m1_exit_criteria.rs` (the new event version); the build for a target that is not Windows is CI's Linux job.
+**Status:** built (v0.16.0). Its exit criteria are tested in the library's own tests (`by-your-leave-approval`), `tests/m4_exit_criteria.rs` and `tests/m5_exit_criteria.rs` (the quoted words of a review and a failed task), and `tests/m1_exit_criteria.rs` (the new event version); the build for a target that is not Windows is CI's Linux job.
 
 **Background:**
 - Before a device signs, the front end shows what is about to be signed, from the kernel's data (FR-AUTH-7). Today only `byleave` builds that view, in its own code (B-90).
@@ -581,7 +581,8 @@ Recorded, not scheduled. Each needs the product owner's confirmation before it i
 - (b) **Confirmed in part** (D-91): the client library crate that renders the canonical approval view is stage C's first step. Still proposed: signed statements a person can read (P-29).
 - (c) **Done** (D-78): a pack author's guide, `docs/PACKS.md` (P-30).
 - (d) **Confirmed** (D-89 to D-97): chat stage C, as in the chat track above. Its part 4 still waits on P-17 and three other points.
-- (e) **Built** (D-98), the order check in `timed_out_in_order` and its own test in `tests/m4_exit_criteria.rs`: the test of a role that never returns made independent of the runner's speed. Its exit criterion: with the first attempt's `model.called` present, and with it absent, the test passes; with any other event missing or out of order, it fails.
+- (e) **Built** (D-98, v0.16.0), the order check in `timed_out_in_order` and its own test in `tests/m4_exit_criteria.rs`: the test of a role that never returns made independent of the runner's speed. Its exit criterion: with the first attempt's `model.called` present, and with it absent, the test passes; with any other event missing or out of order, it fails.
+- (f) **Set aside** by the product owner on 2026-12-01: submitting the project's own published security advisories to the RustSec database, so that they show on a crate's Security tab on crates.io. It was the optional last step of the v0.13.3 security release. It is a report of fixed issues, not an open one: `cargo deny check advisories` finds nothing in the workspace's dependencies, and `deny.toml` ignores nothing. No condition was given for taking it up again.
 
 **Exit criteria:** each is a row of `DECISIONS.md`.
 
