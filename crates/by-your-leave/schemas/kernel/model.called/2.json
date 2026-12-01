@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/model.called/2",
+  "title": "model.called",
+  "description": "One model call through the gateway. `request` holds the adapter, settings and internal request; `response` holds what the adapter sent and received. `error` is present when the call failed. Version 2 adds `requests`: how many model requests the call made, where the adapter can tell (D-87).",
+  "type": "object",
+  "properties": {
+    "model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "request": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "response": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "input_tokens": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "output_tokens": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "cost_micros": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "latency_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "error": {
+      "type": "string",
+      "minLength": 1
+    },
+    "requests": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "required": [
+    "cost_micros",
+    "input_tokens",
+    "latency_ms",
+    "model",
+    "model_version",
+    "output_tokens",
+    "request",
+    "response"
+  ],
+  "additionalProperties": false
+}

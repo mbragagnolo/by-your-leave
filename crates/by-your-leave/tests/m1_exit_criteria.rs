@@ -414,6 +414,12 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             json!({ "description": "d", "under": uuid, "project": "p", "simulate": false }),
         ),
         (
+            ("model.called", 2),
+            json!({ "model": "m", "model_version": "v", "request": hash, "response": hash,
+                    "input_tokens": 1, "output_tokens": 1, "cost_micros": 0, "latency_ms": 1,
+                    "requests": 2 }),
+        ),
+        (
             ("goal.submitted", 7),
             json!({ "description": "d", "parent": uuid, "depth": 1, "item": 0 }),
         ),

@@ -165,6 +165,7 @@ fn usage(u: &Value) -> ModelResponse {
         output_tokens: n("output_tokens"),
         cache_read_tokens: n("cache_read_input_tokens"),
         cache_write_tokens: n("cache_creation_input_tokens"),
+        model_requests: None,
     }
 }
 

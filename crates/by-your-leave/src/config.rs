@@ -498,6 +498,7 @@ mod price_tests {
             output_tokens: output,
             cache_read_tokens: read,
             cache_write_tokens: write,
+            model_requests: None,
         }
     }
 

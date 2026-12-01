@@ -156,7 +156,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## Long-running work under one root goal (D-79 to D-82)
 
-**Status:** in progress, in three releases. The first, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Order between routed goals (D-79) is built: its exit criteria are tested in `tests/d79_routed_order.rs`. Earlier results (D-81, with D-86 point 2) is built: its exit criteria are tested in `tests/d81_earlier_results.rs`. Next: the Claude Code adapter's cache (D-87). Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
+**Status:** in progress, in three releases. The first, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Order between routed goals (D-79) is built: its exit criteria are tested in `tests/d79_routed_order.rs`. Earlier results (D-81, with D-86 point 2) is built: its exit criteria are tested in `tests/d81_earlier_results.rs`. With it, this section's build is done. Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
 
 **Background:**
 - Today nothing groups goals into one piece of work the kernel tracks:
@@ -236,7 +236,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## The Claude Code adapter reads a role's history from the cache (D-87)
 
-**Status:** confirmed by the product owner on 2026-12-01 as D-87, after a spike (`docs/spikes/P-44-claude-code-cache.md`). Not built. It is built straight after earlier results (D-81), which ends the long-running work: the product owner set that order the same day.
+**Status:** confirmed by the product owner on 2026-12-01 as D-87, after a spike (`docs/spikes/P-44-claude-code-cache.md`), and built straight after earlier results (D-81), as the product owner set the same day. Its exit criteria are tested in the Claude Code adapter's own tests, with a stand-in for `claude`, and in `tests/d87_model_requests.rs` (the logged count). The last criterion, against a real model, is an ignored test of the adapter, run on request with the product owner's budget; it has not been run.
 
 **Background:**
 - The adapter starts headless Claude Code once for each call and gave it the whole input as one text. The cache then served the system prompt alone, and the whole input was written to it again on every call.
@@ -262,6 +262,29 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 - Run on request, with the product owner's budget, against a real model: over three calls with a growing history, the second and third read the history from the cache, and each writes only what is new.
 
 **Not part of it:** a session kept by Claude Code between calls (invariant 4); finding out why Claude Code makes a second request inside a call, which the count will show first; a second marker of ours.
+
+## A repeated skill load is refused (D-88)
+
+**Status:** confirmed by the product owner on 2026-12-01 as D-88. Not built. Its place in the order is not set by the product owner: it is small, and the architecture and coding sessions agree to build it after the Claude Code adapter's cache (D-87).
+
+**Background:**
+- A role asks for a skill, and the kernel gives it the skill's text on every later invocation of that role on that thread (D-41).
+- Nothing stopped a role asking for the same skill again. The second load gave it nothing new and spent an invocation.
+- A request for an earlier result that is already loaded is rejected (D-81). Skills had no such guard (B-103).
+
+**Build:**
+- the rejection of a skill request when the same role on the same thread already loaded the same skill, or the same file of it, at the same effective version, the one `skill.loaded` records.
+
+**Exit criteria**
+- A role loads a skill and asks for it again on the same thread. The second request is rejected as invalid output, with a reason that says the skill is already loaded at this version and is in the role's input, and no second `skill.loaded` is logged.
+- The same holds for one file of a skill asked for twice.
+- After an accepted update changes the skill's effective version, the same role's request for it on the same thread is accepted, and the role is given the newer text.
+- After that update is reverted, the same role's request is accepted again, and the role is given the text from before the update.
+- In a planned goal, a role that loaded a skill in one task asks for it in another task, and the request is accepted: each task is a thread of its own.
+- A request for another file of a skill the role already loaded is accepted.
+- A second role on the same thread asks for a skill the first role loaded, and its request is accepted.
+
+**Not part of it:** refusing a load after the skill's effective version changed; any change to how a loaded skill's text is given to a role.
 
 ## Chat track
 

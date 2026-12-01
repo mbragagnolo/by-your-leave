@@ -86,6 +86,7 @@ A group of agents completing a task is a feedback control loop: a goal, somethin
 - **Does:** presents one request and response shape to the kernel and translates it for each provider through an adapter. Logs every call in full. Meters cost.
 - **Adapters:** at least one hosted API and one local runtime. Each adapter is a separate process holding its own credential. The gateway starts it for a call and exchanges one JSON line each way (D-27).
 - **Validates:** that the model's output parses against the role's schema, and retries a bounded number of times.
+- **Prompt cache.** The agent marks where the steady part and each step of a role's input end (`breaks`, B-73). The Anthropic adapter puts its cache breakpoint there; the Claude Code adapter sends the input to headless Claude Code as one streamed message of content blocks split at those marks, with a one-hour marker of its own on the last block before the part that changes (D-87). When the API refuses that call as an invalid request, it sends it once more with no marker of ours, and the logged request shows the input sent in the end and that a first attempt was refused; a refusal for another cause is not sent again. It also counts the model requests Claude Code made inside the call, one per message identifier in its streamed output, and the kernel logs the count in `model.called` (version 2, `requests`) when an adapter gives it.
 
 ### 4.6 Action gateway  [FR-ACT]
 

@@ -156,16 +156,33 @@ impl Home {
 }
 
 /// What runs: the program, its arguments, its whole environment and the
-/// prompt it reads on stdin. Built without side effects, so it can be tested.
-#[derive(Debug)]
+/// input it reads on stdin. Built without side effects, so it can be tested.
+#[derive(Debug, Clone)]
 struct Launch {
     program: String,
     args: Vec<String>,
     env: Vec<(String, String)>,
     dir: PathBuf,
+    /// The input as content blocks, split at the message's breaks (B-73).
+    blocks: Vec<String>,
+    /// The block that carries our cache marker: the last before the part
+    /// that changes on each invocation (D-87). `None` sends no marker.
+    mark: Option<usize>,
+    /// The line written to stdin: one streamed user message of `blocks`.
     prompt: String,
     /// Whether the schema went inside `reply` (`sent_schema`).
     wrapped: bool,
+}
+
+impl Launch {
+    /// The same call with no marker of ours (D-87 (2)).
+    fn unmarked(&self) -> Launch {
+        Launch {
+            mark: None,
+            prompt: message_line(&self.blocks, None),
+            ..self.clone()
+        }
+    }
 }
 
 /// The variables passed on from the adapter's own environment. Everything
@@ -189,8 +206,13 @@ fn launch(
         "--strict-mcp-config",
         "--disable-slash-commands",
         "--no-session-persistence",
+        // Streamed input is how content blocks and a cache marker reach the
+        // model (D-87); Claude Code takes it only with streamed output.
+        "--input-format",
+        "stream-json",
         "--output-format",
-        "json",
+        "stream-json",
+        "--verbose",
         "--model",
         model,
     ]
@@ -251,12 +273,15 @@ fn launch(
         .map(|(k, v)| (k.to_owned(), v)),
     );
 
+    let (blocks, mark) = user_blocks(call);
     Ok(Launch {
         program: s["claude"].as_str().unwrap_or("claude").to_owned(),
         args,
         env,
         dir: home.work(),
-        prompt: prompt_text(call),
+        prompt: message_line(&blocks, mark),
+        blocks,
+        mark,
         wrapped,
     })
 }
@@ -299,23 +324,71 @@ fn unwrap_reply(output: Value, wrapped: bool) -> Value {
     }
 }
 
-/// The conversation as one prompt. The agent sends a single user message;
-/// a longer conversation is written out turn by turn.
-fn prompt_text(call: &AdapterCall) -> String {
+/// The conversation as the content blocks of one user message. The agent
+/// sends a single user message, split at its breaks: one block per part,
+/// and our marker on the last block before the part that changes (D-87), as
+/// the Anthropic adapter puts its breakpoint (B-73). A message with no
+/// breaks, or one that ends at its last break, carries no marker of ours. A
+/// longer conversation is written out turn by turn as one block.
+fn user_blocks(call: &AdapterCall) -> (Vec<String>, Option<usize>) {
     match call.request.messages.as_slice() {
-        [only] if only.role == Speaker::User => only.content.clone(),
-        many => many
-            .iter()
-            .map(|m| {
-                let who = match m.role {
-                    Speaker::User => "User",
-                    Speaker::Assistant => "Assistant",
-                };
-                format!("{who}:\n{}", m.content)
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n"),
+        [only] if only.role == Speaker::User => {
+            let text = &only.content;
+            let mut blocks = Vec::new();
+            let mut start = 0;
+            let mut mark = None;
+            for &b in &only.breaks {
+                if b <= start || b > text.len() || !text.is_char_boundary(b) {
+                    continue;
+                }
+                blocks.push(text[start..b].to_owned());
+                start = b;
+            }
+            if start < text.len() {
+                if !blocks.is_empty() {
+                    mark = Some(blocks.len() - 1);
+                }
+                blocks.push(text[start..].to_owned());
+            }
+            if blocks.is_empty() {
+                blocks.push(text.clone());
+            }
+            (blocks, mark)
+        }
+        many => (
+            vec![
+                many.iter()
+                    .map(|m| {
+                        let who = match m.role {
+                            Speaker::User => "User",
+                            Speaker::Assistant => "Assistant",
+                        };
+                        format!("{who}:\n{}", m.content)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ],
+            None,
+        ),
     }
+}
+
+/// One streamed user message of `blocks`, with a one-hour marker on block
+/// `mark`. The hour matters: Claude Code marks the last block with an hour,
+/// and the API refuses an hour's marker after a shorter one (D-87).
+fn message_line(blocks: &[String], mark: Option<usize>) -> String {
+    let content: Vec<Value> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let mut block = json!({ "type": "text", "text": b });
+            if Some(i) == mark {
+                block["cache_control"] = json!({ "type": "ephemeral", "ttl": "1h" });
+            }
+            block
+        })
+        .collect();
+    json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
 }
 
 /// What is logged as the provider request: the launch without the token.
@@ -389,19 +462,119 @@ fn run(call: &AdapterCall) -> AdapterReply {
         }
     };
     drop(token);
-    let logged = logged_request(&l);
-    let wrapped = l.wrapped;
     let timeout = Duration::from_secs(call.settings["timeout_s"].as_u64().unwrap_or(600));
-    let started = Instant::now();
-    let outcome = execute(&l, timeout);
-    let latency_ms = started.elapsed().as_millis() as u64;
+    let reply = call_claude(&l, &mut |l: &Launch| execute(l, timeout));
     let _ = std::fs::remove_file(&system_file);
-    match outcome {
-        Ok((success, stdout, stderr)) => {
-            read_result(success, &stdout, &stderr, wrapped, logged, latency_ms)
+    reply
+}
+
+/// What runs Claude Code for a launch: whether it succeeded, its stdout
+/// and its stderr. A stand-in in the tests.
+type Runner<'a> = dyn FnMut(&Launch) -> Result<(bool, String, String), String> + 'a;
+
+/// Run Claude Code with `exec`, once; and once more with no marker of ours
+/// when the API refused the marked call as an invalid request (D-87 (2)).
+/// The second attempt's reply is the call's reply, and its logged request
+/// shows what was sent in the end and that a first attempt was refused. A
+/// refusal for any other cause, a limit or a missing login among them, is
+/// not sent again: it reaches the kernel as before.
+fn call_claude(l: &Launch, exec: &mut Runner) -> AdapterReply {
+    let started = Instant::now();
+    let first = exec(l);
+    let refused = match (&first, l.mark) {
+        (Ok((_, stdout, stderr)), Some(_)) => invalid_request(stdout, stderr),
+        _ => None,
+    };
+    let (outcome, launch, mut logged) = match refused {
+        Some(why) => {
+            let again = l.unmarked();
+            let mut logged = logged_request(&again);
+            // The first attempt's input is the logged one with our marker
+            // on one block: named by that block, not stored again.
+            logged["first_attempt"] = json!({
+                "marked_block": l.mark,
+                "refused": why,
+                "note": "the API refused our cache marker; sent again with no marker of ours",
+            });
+            (exec(&again), again, logged)
         }
+        None => (first, l.clone(), logged_request(l)),
+    };
+    let latency_ms = started.elapsed().as_millis() as u64;
+    if launch.mark.is_none() && l.mark.is_some() {
+        logged["marker"] = json!("refused");
+    }
+    match outcome {
+        Ok((success, stdout, stderr)) => read_result(
+            success,
+            &stdout,
+            &stderr,
+            launch.wrapped,
+            logged,
+            latency_ms,
+        ),
         Err(e) => fail("transport", e, Some(logged), None, latency_ms),
     }
+}
+
+/// What Claude Code streamed: its final result, the number of model
+/// requests the call made (one per message identifier, D-87 (3)), and the
+/// text of any message it made up itself to report an error.
+fn read_stream(stdout: &str) -> (Option<Value>, Option<u64>, String) {
+    let mut result = None;
+    let mut ids = std::collections::BTreeSet::new();
+    let mut errors = Vec::new();
+    for line in stdout.lines() {
+        let Ok(ev) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match ev["type"].as_str() {
+            Some("result") => result = Some(ev),
+            Some("assistant") => {
+                let m = &ev["message"];
+                if m["model"] == "<synthetic>" {
+                    for c in m["content"].as_array().into_iter().flatten() {
+                        if let Some(t) = c["text"].as_str() {
+                            errors.push(t.to_owned());
+                        }
+                    }
+                } else if let Some(id) = m["id"].as_str() {
+                    ids.insert(id.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    let requests = (!ids.is_empty()).then_some(ids.len() as u64);
+    (result, requests, errors.join(" | "))
+}
+
+/// The reason, when Claude Code's run ended because the API refused the
+/// request as invalid (HTTP 400). One that names `cache_control` is our
+/// marker not fitting Claude Code's own; any other is treated the same, in
+/// case that wording changes. A limit or a missing login is not one.
+fn invalid_request(stdout: &str, stderr: &str) -> Option<String> {
+    let (result, _, errors) = read_stream(stdout);
+    let raw = result?;
+    if raw["is_error"] != true {
+        return None;
+    }
+    let text = [
+        raw["result"].as_str().unwrap_or_default(),
+        errors.as_str(),
+        stderr.trim(),
+    ]
+    .into_iter()
+    .filter(|t| !t.is_empty())
+    .collect::<Vec<_>>()
+    .join(" | ");
+    if classify(&text).is_some() {
+        return None;
+    }
+    let invalid = raw["api_error_status"] == 400
+        || text.contains("API Error: 400")
+        || text.contains("cache_control");
+    invalid.then_some(text)
 }
 
 /// Run Claude Code, give it the prompt on stdin, and wait at most `timeout`.
@@ -465,9 +638,10 @@ fn read_result(
     request: Value,
     latency_ms: u64,
 ) -> AdapterReply {
-    let raw: Value = match serde_json::from_str(stdout.trim()) {
-        Ok(v) => v,
-        Err(_) => {
+    let (result, requests, errors) = read_stream(stdout);
+    let raw: Value = match result {
+        Some(v) => v,
+        None => {
             let text = if stdout.trim().is_empty() {
                 stderr
             } else {
@@ -484,6 +658,11 @@ fn read_result(
         }
     };
     let result_text = raw["result"].as_str().unwrap_or("").to_owned();
+    let result_text = if result_text.is_empty() {
+        errors
+    } else {
+        result_text
+    };
     if raw["is_error"] == true
         || raw["subtype"].as_str().is_some_and(|s| s != "success")
         || !success
@@ -542,6 +721,7 @@ fn read_result(
                 output_tokens: n("output_tokens"),
                 cache_read_tokens: n("cache_read_input_tokens"),
                 cache_write_tokens: n("cache_creation_input_tokens"),
+                model_requests: requests,
             },
             provider_request: request,
             provider_response: raw,
@@ -689,7 +869,12 @@ mod tests {
             );
         }
         assert_eq!(l.dir, PathBuf::from(r"C:\byleave-test\claude-code\work"));
-        assert_eq!(l.prompt, "Hello");
+        assert_eq!(l.blocks, ["Hello"]);
+        assert_eq!(l.mark, None);
+        // Each call is a fresh process that keeps no session (invariant 4).
+        for flag in ["--resume", "--continue", "--session-id"] {
+            assert!(!l.args.iter().any(|a| a == flag), "{flag}");
+        }
         // The schema goes in its `required` order.
         let schema = l.args.iter().position(|a| a == "--json-schema").unwrap();
         assert!(
@@ -900,5 +1085,267 @@ mod tests {
         };
         assert_eq!(error.kind, "transport");
         assert!(error.message.contains("--bogus"));
+    }
+
+    // -- D-87: blocks, one marker, the fallback, the count -----------------
+
+    fn split_call(content: &str, breaks: Vec<usize>) -> AdapterCall {
+        let mut c = call(json!({ "model": "m" }));
+        c.request.messages[0].content = content.into();
+        c.request.messages[0].breaks = breaks;
+        c
+    }
+
+    fn markers(prompt: &str) -> Vec<(usize, Value)> {
+        let line: Value = serde_json::from_str(prompt).unwrap();
+        assert_eq!(line["type"], "user");
+        line["message"]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.get("cache_control").is_some())
+            .map(|(i, b)| (i, b["cache_control"].clone()))
+            .collect()
+    }
+
+    /// Streamed output of a call Claude Code ended with an API refusal.
+    fn refused(message: &str) -> String {
+        [
+            json!({ "type": "assistant", "message": { "id": "synthetic-1",
+                "model": "<synthetic>", "content": [{ "type": "text", "text": message }] } }),
+            json!({ "type": "result", "subtype": "success", "is_error": true,
+                    "result": message, "usage": {}, "total_cost_usd": 0 }),
+        ]
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+    }
+
+    /// Streamed output of a call that answered, one `assistant` event per
+    /// identifier in `ids`.
+    fn answered(ids: &[&str]) -> String {
+        let mut lines: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                json!({ "type": "assistant", "message": { "id": id, "model": "claude-haiku-5-5",
+                    "content": [{ "type": "text", "text": "{}" }] } })
+                .to_string()
+            })
+            .collect();
+        lines.push(
+            json!({ "type": "result", "subtype": "success", "is_error": false,
+                    "result": "{\"summary\":\"ok\"}", "structured_output": { "summary": "ok" },
+                    "usage": { "input_tokens": 2, "output_tokens": 3 },
+                    "modelUsage": { "claude-haiku-5-5": {} } })
+            .to_string(),
+        );
+        lines.join("\n")
+    }
+
+    const MARKER_400: &str = "API Error: 400 messages.1.content.0.cache_control.ttl: a ttl='1h' \
+        cache_control block must not come after a ttl='5m' cache_control block";
+
+    /// Run `call_claude` with a stand-in that answers each attempt in turn,
+    /// and return the reply and the prompts it was sent.
+    fn stand_in(l: &Launch, answers: Vec<(bool, String)>) -> (AdapterReply, Vec<String>) {
+        let mut sent = Vec::new();
+        let mut answers = answers.into_iter();
+        let reply = call_claude(l, &mut |l: &Launch| {
+            sent.push(l.prompt.clone());
+            let (ok, out) = answers.next().expect("called more often than expected");
+            Ok((ok, out, String::new()))
+        });
+        (reply, sent)
+    }
+
+    #[test]
+    fn a_message_with_breaks_goes_as_blocks_with_one_marker_before_the_changing_part() {
+        let text = "STEADY|STEP-1|STEP-2|TAIL";
+        let l = launch(
+            &split_call(text, vec![7, 14, 21]),
+            &home(),
+            Path::new("s"),
+            "t",
+        )
+        .unwrap();
+        assert_eq!(l.blocks, ["STEADY|", "STEP-1|", "STEP-2|", "TAIL"]);
+        assert_eq!(l.blocks.concat(), text);
+        assert_eq!(
+            markers(&l.prompt),
+            [(2, json!({ "type": "ephemeral", "ttl": "1h" }))]
+        );
+        let at = l.args.iter().position(|a| a == "--input-format").unwrap();
+        assert_eq!(l.args[at + 1], "stream-json");
+        let at = l.args.iter().position(|a| a == "--output-format").unwrap();
+        assert_eq!(l.args[at + 1], "stream-json");
+
+        // No breaks: one block and no marker of ours.
+        let l = launch(&split_call(text, vec![]), &home(), Path::new("s"), "t").unwrap();
+        assert_eq!(l.blocks, [text]);
+        assert!(markers(&l.prompt).is_empty());
+        // A message that ends at its last break has no changing part after
+        // it: Claude Code's own marker is on that block, so none of ours.
+        let l = launch(&split_call("A|B", vec![2, 3]), &home(), Path::new("s"), "t").unwrap();
+        assert_eq!(l.blocks, ["A|", "B"]);
+        assert!(markers(&l.prompt).is_empty());
+    }
+
+    #[test]
+    fn a_marked_call_refused_for_its_marker_is_sent_once_more_unmarked() {
+        let l = launch(&split_call("S|T", vec![2]), &home(), Path::new("s"), "t").unwrap();
+        assert_eq!(l.mark, Some(0));
+        let (reply, sent) = stand_in(
+            &l,
+            vec![(false, refused(MARKER_400)), (true, answered(&["msg_1"]))],
+        );
+        assert_eq!(sent.len(), 2);
+        assert_eq!(markers(&sent[0]).len(), 1);
+        assert!(
+            markers(&sent[1]).is_empty(),
+            "the second attempt is unmarked"
+        );
+        let AdapterReply::Ok { exchange } = reply else {
+            panic!("not ok: {reply:?}");
+        };
+        // The reply is the second attempt's, and it says the marker was
+        // refused; the logged input is the one sent in the end.
+        let r = &exchange.provider_request;
+        assert_eq!(r["prompt"], sent[1]);
+        assert_eq!(r["marker"], "refused");
+        assert!(
+            r["first_attempt"]["refused"]
+                .as_str()
+                .unwrap()
+                .contains("cache_control")
+        );
+        assert_eq!(r["first_attempt"]["marked_block"], 0);
+        assert!(
+            r["first_attempt"].get("prompt").is_none(),
+            "the input is not stored twice"
+        );
+        assert_eq!(exchange.response.model_requests, Some(1));
+    }
+
+    #[test]
+    fn a_marked_call_refused_as_invalid_for_another_reason_is_sent_once_more_unmarked() {
+        let l = launch(&split_call("S|T", vec![2]), &home(), Path::new("s"), "t").unwrap();
+        let (reply, sent) = stand_in(
+            &l,
+            vec![
+                (
+                    false,
+                    refused("API Error: 400 messages.1: something else changed"),
+                ),
+                (true, answered(&["msg_1"])),
+            ],
+        );
+        assert_eq!(sent.len(), 2);
+        assert!(matches!(reply, AdapterReply::Ok { .. }), "{reply:?}");
+    }
+
+    #[test]
+    fn other_refusals_and_unmarked_calls_are_not_sent_again() {
+        // A marked call refused for a limit reaches the kernel as before.
+        let l = launch(&split_call("S|T", vec![2]), &home(), Path::new("s"), "t").unwrap();
+        let (reply, sent) = stand_in(
+            &l,
+            vec![(false, refused("You've hit your session limit · resets 3pm"))],
+        );
+        assert_eq!(sent.len(), 1);
+        let AdapterReply::Error { error } = reply else {
+            panic!("not an error");
+        };
+        assert_eq!(error.kind, "usage_limit");
+        // An unmarked call refused as invalid is not sent again.
+        let l = launch(&split_call("S", vec![]), &home(), Path::new("s"), "t").unwrap();
+        assert_eq!(l.mark, None);
+        let (reply, sent) = stand_in(&l, vec![(false, refused(MARKER_400))]);
+        assert_eq!(sent.len(), 1);
+        assert!(matches!(reply, AdapterReply::Error { .. }));
+    }
+
+    #[test]
+    fn the_model_requests_a_call_made_are_counted_by_message_identifier() {
+        let l = launch(&split_call("S", vec![]), &home(), Path::new("s"), "t").unwrap();
+        // Claude Code streams one request's reply as several events with
+        // one identifier: two identifiers are two requests.
+        let (reply, _) = stand_in(&l, vec![(true, answered(&["a", "a", "b"]))]);
+        let AdapterReply::Ok { exchange } = reply else {
+            panic!("not ok");
+        };
+        assert_eq!(exchange.response.model_requests, Some(2));
+        // No identifier in the output: the count is left out.
+        let (reply, _) = stand_in(&l, vec![(true, answered(&[]))]);
+        let AdapterReply::Ok { exchange } = reply else {
+            panic!("not ok");
+        };
+        assert_eq!(exchange.response.model_requests, None);
+        assert!(
+            !serde_json::to_string(&exchange.response)
+                .unwrap()
+                .contains("model_requests")
+        );
+    }
+
+    /// D-87 changes no message of the protocol in a way an older reader
+    /// would refuse: the count is an optional field.
+    #[test]
+    fn the_protocol_version_does_not_change() {
+        assert_eq!(PROTOCOL_VERSION, 1);
+    }
+
+    /// D-87's last criterion, against a real model: over three calls with a
+    /// growing history, the second and third read the history from the
+    /// cache and write only what is new. Run on request with the product
+    /// owner's budget (about 40k input tokens on Haiku 5.5): `cargo test -p
+    /// by-your-leave-model-claude-code -- --ignored history_is_read`. It
+    /// uses the stored token.
+    #[test]
+    #[ignore = "runs Claude Code on the subscription with the stored token"]
+    fn the_history_is_read_from_the_cache_on_later_calls() {
+        let tag = std::process::id();
+        let steady = format!(
+            "Run {tag}.\nGoal: write the notes.\n{}\n",
+            "A rule of style. ".repeat(600)
+        );
+        let step = |n: usize| {
+            format!(
+                "Step {n}: the tool returned:\n{}\n",
+                "data line. ".repeat(500)
+            )
+        };
+        let mut usage = Vec::new();
+        for n in 1..=3 {
+            let mut text = steady.clone();
+            let mut breaks = vec![text.len()];
+            for i in 1..n {
+                text.push_str(&step(i));
+                breaks.push(text.len());
+            }
+            text.push_str(&format!("Call {n}. Reply with b and a set to \"ok\".\n"));
+            let mut c = split_call(&text, breaks);
+            c.settings = json!({ "model": "claude-haiku-5-5" });
+            let AdapterReply::Ok { exchange } = run(&c) else {
+                panic!("call {n} failed");
+            };
+            assert!(exchange.provider_request.get("first_attempt").is_none());
+            usage.push((
+                exchange.response.cache_read_tokens,
+                exchange.response.cache_write_tokens,
+            ));
+        }
+        eprintln!("(read, written) per call: {usage:?}");
+        // From the second call, what the first wrote is read, and only the
+        // new step and the tail are written.
+        for n in 1..3 {
+            assert!(
+                usage[n].0 > usage[n - 1].0 + 1000,
+                "call {}: {usage:?}",
+                n + 1
+            );
+            assert!(usage[n].1 < usage[0].1, "call {}: {usage:?}", n + 1);
+        }
     }
 }

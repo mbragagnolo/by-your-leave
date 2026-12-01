@@ -165,6 +165,7 @@ fn parse_reply(status: u16, text: &str, body: Value, latency_ms: u64) -> Adapter
             .as_u64()
             .unwrap_or(0),
         cache_write_tokens: 0,
+        model_requests: None,
     };
     AdapterReply::Ok {
         exchange: Exchange {

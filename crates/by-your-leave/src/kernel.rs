@@ -3458,7 +3458,18 @@ impl Kernel {
         payload["model"] = json!(model);
         payload["request"] = json!(request_hash);
         payload["response"] = json!(response_hash);
-        self.append(kernel_event(&invoked, "model.called", payload))?;
+        // How many model requests the call made, where the adapter can tell
+        // (D-87): version 2. Otherwise version 1, as before.
+        let requests = match &reply {
+            AdapterReply::Ok { exchange } => exchange.response.model_requests,
+            AdapterReply::Error { .. } => None,
+        };
+        let mut called = kernel_event(&invoked, "model.called", payload);
+        if let Some(n) = requests {
+            called.payload["requests"] = json!(n);
+            called = called.schema_version(2);
+        }
+        self.append(called)?;
         let Some(live) = self.live.get_mut(&id) else {
             return Ok(());
         };
