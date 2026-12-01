@@ -1319,8 +1319,26 @@ fn a_failed_task_leaves_the_goal_open_and_asks_the_human() {
         q.contains("`intro`") && q.contains("Waiting for it: `book`"),
         "{q}"
     );
+    // The failure's reason quotes the role's rejections: it is quoted apart,
+    // and the kernel's question holds none of it (D-96).
+    assert!(!q.contains("was rejected"), "{q}");
+    assert_eq!(asked.schema_version, 4);
+    assert!(
+        asked.payload["quoted"][0]
+            .as_str()
+            .unwrap()
+            .contains("was rejected 3 times"),
+        "{}",
+        asked.payload
+    );
     let views = ok(k.handle_human(HumanRequest::Escalations));
     assert_eq!(views[0]["kind"], "task_failed");
+    assert!(
+        views[0]["quoted"][0]
+            .as_str()
+            .unwrap()
+            .contains("was rejected")
+    );
     assert_eq!(views[0]["options"], json!(["retry", "skip", "stop"]));
     let wrong = k.handle_human(HumanRequest::Answer {
         escalation: asked.id.to_string(),

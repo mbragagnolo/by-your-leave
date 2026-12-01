@@ -511,45 +511,12 @@ fn sign_as(
     )
 }
 
-/// What a device is about to sign, from the kernel's data (FR-AUTH-7).
+/// What a device is about to sign, from the kernel's data (FR-AUTH-7), as
+/// every front end shows it (D-91).
 #[cfg(windows)]
 fn print_prepared(view: &Value, statement: &str) {
-    let said: Value = serde_json::from_str(statement).unwrap_or_default();
-    println!(
-        "You are signing: {}",
-        said["operation"].as_str().unwrap_or("?")
-    );
-    if let Some(tool) = view["tool"].as_str() {
-        println!(
-            "  action:    `{tool}` (class {}) in pack `{}`",
-            view["class"],
-            view["pack"].as_str().unwrap_or("?")
-        );
-        println!(
-            "  arguments: {}",
-            serde_json::to_string_pretty(&view["arguments"]).unwrap_or_default()
-        );
-        println!(
-            "  role `{}`, goal {}; {} raw events behind it (byleave escalations --raw)",
-            view["role"].as_str().unwrap_or("?"),
-            view["goal"].as_str().unwrap_or("-"),
-            view["events"].as_array().map_or(0, Vec::len)
-        );
-    } else if let Some(q) = view["question"].as_str() {
-        println!("  {q}");
-    }
-    println!(
-        "  request:   {}",
-        serde_json::to_string(&said["request"]).unwrap_or_default()
-    );
-    println!(
-        "  subject:   {}",
-        serde_json::to_string(&said["subject"]).unwrap_or_default()
-    );
-    println!(
-        "  valid until {} (Unix ms)",
-        said["expires_ms"].as_i64().unwrap_or(0)
-    );
+    let parts = by_your_leave_approval::view(view, statement);
+    print!("{}", by_your_leave_approval::text(&parts));
 }
 
 /// `byleave device enrol`: make this machine's Windows Hello key for the
@@ -1472,6 +1439,18 @@ fn event_line(e: &Value) -> String {
 fn print_escalation(v: &EscalationView, raw: bool) {
     println!("escalation {} ({})", v.id, v.kind);
     println!("  {}", v.question);
+    // A question of the two quoting kinds logged before D-96 holds a role's
+    // words: labelled as in the view before signing.
+    if let Some(note) = by_your_leave_approval::question_note(&v.kind, &v.quoted) {
+        println!("  {note}");
+    }
+    // Another party's words the kernel quotes, apart from its own (D-96).
+    for q in &v.quoted {
+        println!(
+            "  quoted, a role's words and not the kernel's: {}",
+            by_your_leave_approval::escape_direction(&serde_json::to_string(q).unwrap_or_default())
+        );
+    }
     if let Some(tool) = &v.tool {
         println!("  tool: {tool}");
     }

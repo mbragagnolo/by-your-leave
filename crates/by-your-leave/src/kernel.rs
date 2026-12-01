@@ -1337,22 +1337,27 @@ impl Kernel {
              after it runs again."
                 .to_owned()
         };
+        // The reason quotes what the role's attempts were rejected for: it is
+        // quoted apart from the kernel's own question (D-96).
         let question = format!(
-            "Task `{}` ({}) failed: {} {waiting} Retry it (your note goes to the role), skip it \
-             (the tasks after it run without its work), or stop the goal?{rework}",
-            task.item,
-            task.role,
-            failed.payload["reason"]
-                .as_str()
-                .unwrap_or("no reason given")
+            "Task `{}` ({}) failed, for the reason quoted. {waiting} Retry it (your note goes to \
+             the role), skip it (the tasks after it run without its work), or stop the \
+             goal?{rework}",
+            task.item, task.role,
         );
+        let reason = failed.payload["reason"]
+            .as_str()
+            .unwrap_or("no reason given");
         let mut options: Vec<String> = ["retry", "skip", "stop"].map(str::to_owned).into();
         options.extend(before.iter().map(|i| format!("{REWORK}{i}")));
-        self.append(kernel_event(
-            failed,
-            "escalation.raised",
-            json!({ "question": question, "options": options }),
-        ))?;
+        self.append(
+            kernel_event(
+                failed,
+                "escalation.raised",
+                json!({ "question": question, "options": options, "quoted": [reason] }),
+            )
+            .schema_version(4),
+        )?;
         Ok(())
     }
 
@@ -3653,17 +3658,20 @@ impl Kernel {
             }
             return self.invoke_again(check, &author, goal);
         }
+        // The checker's reasons are its own words: quoted apart from the
+        // kernel's question (D-96).
         let question = format!(
-            "The work by `{author}` failed its check {failed} times. Last reasons: {}. \
-             Approve it as it is, or reject it?",
-            check.payload["reason"].as_str().unwrap_or("none given")
+            "The work by `{author}` failed its check {failed} times, for the reasons quoted. \
+             Approve it as it is, or reject it?"
         );
+        let reasons = check.payload["reason"].as_str().unwrap_or("none given");
         let mut new = NewEvent::new(
             "escalation.raised",
             check.scope.clone(),
             Actor::Kernel,
-            json!({ "question": question, "options": ["approve", "reject"] }),
+            json!({ "question": question, "options": ["approve", "reject"], "quoted": [reasons] }),
         )
+        .schema_version(4)
         .caused_by(check.id);
         new.goal = check.goal;
         self.append(new)?;
@@ -5584,6 +5592,12 @@ impl Kernel {
             events.push(e);
         }
         events.sort_by_key(|e| e.seq);
+        // The pack is the escalation's own scope; none for the kernel's.
+        let pack = events
+            .iter()
+            .find(|e| e.id == id)
+            .map(|e| e.scope.as_str().to_owned())
+            .filter(|s| s != Scope::Kernel.as_str());
         let events: Vec<Value> = events.iter().map(event_json).collect();
 
         if let Some(r) = self.state.reviews.get(&id) {
@@ -5599,8 +5613,10 @@ impl Kernel {
                     "review".into()
                 },
                 goal: r.goal.map(|g| g.goal_id.to_string()),
+                pack,
                 role: "kernel".into(),
                 question: r.question.clone(),
+                quoted: r.quoted.clone(),
                 options: r.options.clone(),
                 tool: None,
                 arguments: None,
@@ -5614,8 +5630,10 @@ impl Kernel {
                 id: id.to_string(),
                 kind: "question".into(),
                 goal: q.goal.map(|g| g.goal_id.to_string()),
+                pack,
                 role: q.role.clone(),
                 question: q.text.clone(),
+                quoted: vec![],
                 options: q.options.clone(),
                 tool: None,
                 arguments: None,
@@ -5639,7 +5657,9 @@ impl Kernel {
             id: id.to_string(),
             kind: "action".into(),
             goal: a.goal.map(|g| g.goal_id.to_string()),
+            pack,
             role: a.role.clone(),
+            quoted: vec![],
             question: format!(
                 "Role `{}` asks to use `{}` (class {}). Approve?",
                 a.role,

@@ -376,6 +376,8 @@ D-64 to D-69 cover this stage.
 
 #### First step. The approval view in one library (D-91, D-96, D-97)
 
+**Status:** built. Its exit criteria are tested in the library's own tests (`by-your-leave-approval`), `tests/m4_exit_criteria.rs` and `tests/m5_exit_criteria.rs` (the quoted words of a review and a failed task), and `tests/m1_exit_criteria.rs` (the new event version); the build for a target that is not Windows is CI's Linux job.
+
 **Background:**
 - Before a device signs, the front end shows what is about to be signed, from the kernel's data (FR-AUTH-7). Today only `byleave` builds that view, in its own code (B-90).
 - The dashboard, and later the phone, must show the same thing. A copy in each front end could drift from the others.
@@ -400,7 +402,7 @@ D-64 to D-69 cover this stage.
 - The escalation's view names the pack the escalation belongs to, so a front end can show it before any statement is prepared (FR-AUTH-7).
 - Arguments are shown as JSON, so a control character in an argument is shown escaped and cannot move the cursor or hide text in a terminal.
 - A character that changes the direction of text, in any part, is shown as its escape and has no effect on the order in which the text is displayed (D-97).
-- `byleave` shows what is about to be signed through the library, and its output before the Windows Hello prompt is the same as before the change, apart from the expiry, which is shown as a time with the number it came from, and the quoted words, which are now a part of their own.
+- `byleave` shows what is about to be signed through the library, and its output before the Windows Hello prompt is the same as before the change, apart from three things: the expiry, which is shown as a time with the number it came from; the quoted words, which are now a part of their own; and the raw events, which are named and not only counted.
 - The library depends on the protocol crate and not on the kernel, and it builds for a target that is not Windows.
 - The protocol version does not change.
 
