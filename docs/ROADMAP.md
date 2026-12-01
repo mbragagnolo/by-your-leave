@@ -233,7 +233,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## The Claude Code adapter reads a role's history from the cache (D-87)
 
-**Status:** confirmed by the product owner on 2026-12-01 as D-87, after a spike (`docs/spikes/P-44-claude-code-cache.md`). Not built. Its place in the order has not been set by the product owner; the architecture session suggests after earlier results (D-81), which ends the long-running work.
+**Status:** confirmed by the product owner on 2026-12-01 as D-87, after a spike (`docs/spikes/P-44-claude-code-cache.md`). Not built. It is built straight after earlier results (D-81), which ends the long-running work: the product owner set that order the same day.
 
 **Background:**
 - The adapter starts headless Claude Code once for each call and gave it the whole input as one text. The cache then served the system prompt alone, and the whole input was written to it again on every call.
@@ -250,11 +250,13 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 - A message with `breaks` reaches Claude Code as blocks split there, with one marker of ours, of a one-hour lifetime, on the last block before the changing part. A message with no `breaks` carries no marker of ours.
 - Each call is still a fresh process that keeps no session.
 - A marked call that the API refuses with a message naming `cache_control` is sent once more unmarked. The second attempt's reply is the call's reply, and it says the marker was refused.
-- A marked call refused with any other message is sent once more unmarked in the same way.
+- A marked call that the API refuses as an invalid request with any other message is sent once more unmarked in the same way.
+- A marked call refused for another cause, a usage limit or a missing login among them, is not sent again by the adapter, and reaches the kernel as it does today.
+- After a fallback, the logged model call shows the input that was sent in the end, the unmarked one, and that a first attempt was refused.
 - An unmarked call that is refused is not sent again by the adapter.
 - The reply carries the number of model requests the call made, and the logged model call shows it. When Claude Code's output does not give it, the field is left out.
 - The protocol version does not change.
-- Run on request, against a real model: over three calls with a growing history, the second and third read the history from the cache, and each writes only what is new.
+- Run on request, with the product owner's budget, against a real model: over three calls with a growing history, the second and third read the history from the cache, and each writes only what is new.
 
 **Not part of it:** a session kept by Claude Code between calls (invariant 4); finding out why Claude Code makes a second request inside a call, which the count will show first; a second marker of ours.
 
