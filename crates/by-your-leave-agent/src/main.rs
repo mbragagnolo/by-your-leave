@@ -203,6 +203,12 @@ fn user_prompt(context: &Context) -> (String, Vec<usize>) {
         );
         for g in &context.goals_before {
             out.push_str(&format!("<result>\n{}\n</result>\n", pretty(g)));
+            if g["expired"] == true {
+                out.push_str(
+                    "That goal's result has expired under the retention policy and cannot \
+                     be given.\n",
+                );
+            }
         }
         out.push('\n');
     }

@@ -2658,14 +2658,21 @@ impl Kernel {
         {
             return Ok(());
         }
-        // The goals never submitted: each comes after one that failed.
+        // The goals never submitted: each comes after one that failed. Each
+        // is named by its `id`, or its number in the list, and its pack, so
+        // two goals for one pack can be told apart.
         let not_started: Vec<String> = routed.payload["goals"]
             .as_array()
             .into_iter()
             .flatten()
             .enumerate()
             .filter(|(n, _)| !r.items.contains_key(n))
-            .map(|(_, g)| format!("`{}`", g["pack"].as_str().unwrap_or_default()))
+            .map(|(n, g)| {
+                let name = g["id"]
+                    .as_str()
+                    .map_or_else(|| format!("number {}", n + 1), |id| format!("`{id}`"));
+                format!("goal {name} (`{}`)", g["pack"].as_str().unwrap_or_default())
+            })
             .collect();
         let mut outcomes = Vec::new();
         let mut failed = Vec::new();
@@ -3223,13 +3230,22 @@ impl Kernel {
             let Some(before) = r.items.get(&n) else {
                 continue;
             };
-            let work = self.goal_result(*before)?.and_then(|(_, o)| o);
-            out.push(json!({
+            let mut entry = json!({
                 "id": id,
                 "pack": p["pack"],
                 "description": p["description"],
-                "work": work,
-            }));
+            });
+            // A result that expired under retention (D-60) is reported as
+            // expired, not as no work, as for an earlier goal (D-81).
+            if self.goal_output_expired(*before)? {
+                entry["expired"] = json!(true);
+            } else {
+                entry["work"] = self
+                    .goal_result(*before)?
+                    .and_then(|(_, o)| o)
+                    .unwrap_or(Value::Null);
+            }
+            out.push(entry);
         }
         Ok(out)
     }
@@ -5616,6 +5632,27 @@ impl Kernel {
             _ => None,
         };
         Ok(Some((g.status.clone(), output)))
+    }
+
+    /// Whether a goal handed in work whose content has since expired under
+    /// retention (D-60).
+    fn goal_output_expired(&self, goal: GoalId) -> Result<bool, KernelError> {
+        let work = match self.state.goals.get(&goal).map(|g| &g.status) {
+            Some(
+                GoalStatus::Produced { work }
+                | GoalStatus::Completed {
+                    work: Some(work), ..
+                },
+            ) => *work,
+            _ => return Ok(false),
+        };
+        let Some(e) = self.log.get(work)? else {
+            return Ok(false);
+        };
+        match e.payload["output"].as_str() {
+            Some(h) => Ok(self.log.blob_expired(h)?),
+            None => Ok(false),
+        }
     }
 
     /// A goal's result as the human channel gives it: its view, whether it

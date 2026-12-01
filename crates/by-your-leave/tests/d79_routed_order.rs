@@ -370,7 +370,8 @@ fn a_goal_after_one_that_failed_never_starts_and_the_request_fails() {
         { "when_contains": ORCH, "text": route(json!([
             { "id": "note", "pack": "notes", "description": "Write the invitation" },
             { "pack": "errands", "description": "Plan the shopping", "after": ["note"] },
-            { "pack": "errands", "description": "Book the hall" }
+            { "pack": "errands", "description": "Book the hall" },
+            { "id": "cake", "pack": "notes", "description": "Order the cake", "after": ["note"] }
         ])) },
         // The note's work never has its summary: its goal fails.
         { "when_contains": NOTES, "text": work(json!({ "text": "no summary" })) },
@@ -402,8 +403,15 @@ fn a_goal_after_one_that_failed_never_starts_and_the_request_fails() {
         detail.contains("a goal routed for it failed: `notes`"),
         "{detail}"
     );
-    assert!(detail.contains("not started"), "{detail}");
-    assert!(detail.contains("`errands`"), "{detail}");
+    // Each goal that never ran is named, by its id or its number in the
+    // list, with its pack: two goals for `errands` are told apart.
+    assert!(
+        detail.contains(
+            "not started, as each comes after one that did not complete: \
+             goal number 2 (`errands`), goal `cake` (`notes`)"
+        ),
+        "{detail}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -442,5 +450,125 @@ fn a_routing_with_no_order_submits_every_goal_at_once() {
         assert!(s.payload.get("item").is_none());
         assert!(position(&ev, s.id) < first_work);
     }
+    assert_eq!(result(&mut k, request)["goal"]["status"], "completed");
+}
+
+// ---------------------------------------------------------------------------
+// A result that expired under retention (D-60) is reported as expired.
+// ---------------------------------------------------------------------------
+
+/// The errands goal waits for the human on an action. Meanwhile the note's
+/// goal, finished, has its content expired. When the errands role is invoked
+/// again it is told the note's result has expired, and not given an empty
+/// result in its place.
+#[test]
+fn a_result_that_expired_before_a_later_goal_ran_again_is_reported_as_expired() {
+    let dir = tempfile::tempdir().unwrap();
+    let rules = json!([
+        { "when_contains": ORCH, "text": route(ordered()) },
+        { "when_contains": NOTES, "text": work(json!({
+            "summary": "invitation written", "text": "INVITATION-TEXT-7" })) },
+        { "when_contains": "PUB-DONE", "text": work(json!({ "summary": "a list" })) },
+        { "when_contains": ERRANDS, "text": json!({
+            "action": { "tool": "t.publish", "arguments": {} } }).to_string() }
+    ]);
+    write_file(
+        &dir.path().join("tools").join("scripted").join("tool.json"),
+        &json!({
+            "format": 1, "adapter": "scripted", "version": "1",
+            "command": bin("byleave-tool-scripted"),
+            "tools": [{
+                "name": "t.publish", "description": "a test tool",
+                "input_schema": { "type": "object" }, "class": 2,
+                "class_from_arguments": false, "undo": null, "undo_window_s": null,
+                "cost_estimate_micros": 0, "simulator": false
+            }]
+        })
+        .to_string(),
+    );
+    let cfg = setup(
+        dir.path(),
+        rules,
+        json!({
+            "tool_dirs": ["tools"],
+            "tool_settings": { "scripted": { "results": {
+                "t.publish": { "text": "PUB-DONE" }
+            } } }
+        }),
+    );
+    // The errands role may use the tool, which waits for the human.
+    write_file(
+        &dir.path().join("packs").join("errands").join("pack.json"),
+        &json!({
+            "format": 1, "name": "errands", "version": "1.0.0",
+            "description": "Plans errands and finds free time slots.",
+            "roles": [{
+                "name": "writer", "subscribes": ["goal.submitted"], "model": "m",
+                "instructions": ERRANDS, "tools": ["t.publish"],
+                "output_schema": { "type": "object", "required": ["summary"] }
+            }]
+        })
+        .to_string(),
+    );
+    let mut k = open(dir.path(), &cfg);
+    let request = submit(&mut k, "Get ready for the party on Saturday");
+    k.run_until_idle().unwrap();
+
+    // The errands goal waits on its action; the note's goal is finished.
+    let waiting = ok(k.handle_human(HumanRequest::Escalations));
+    let waiting = waiting.as_array().unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    let ev = k.log().read_all().unwrap();
+    let note_goal = of_type(&ev, "goal.submitted")
+        .into_iter()
+        .find(|e| e.scope.as_str() == "notes")
+        .unwrap()
+        .goal
+        .unwrap()
+        .goal_id;
+    let note_work = ev
+        .iter()
+        .find(|e| e.event_type == "work.produced" && e.goal.is_some_and(|g| g.goal_id == note_goal))
+        .unwrap();
+    let note_output = note_work.payload["output"].as_str().unwrap().to_owned();
+
+    // Everything finished expires at once.
+    ok(k.handle_human(HumanRequest::SetPolicy {
+        key: "retention.days".into(),
+        value: json!(0),
+        pack: None,
+        global: true,
+    }));
+    assert!(k.log().blob_expired(&note_output).unwrap());
+
+    ok(k.handle_human(HumanRequest::Answer {
+        escalation: waiting[0]["id"].as_str().unwrap().to_owned(),
+        answer: "approve".into(),
+        note: None,
+    }));
+    k.run_until_idle().unwrap();
+
+    // The errands role's call after the expiry was told the note's result
+    // expired, and was not given it.
+    let ev = k.log().read_all().unwrap();
+    let shop_goal = of_type(&ev, "goal.submitted")
+        .into_iter()
+        .find(|e| e.scope.as_str() == "errands")
+        .unwrap()
+        .goal
+        .unwrap()
+        .goal_id;
+    let last_call = ev
+        .iter()
+        .rfind(|e| e.event_type == "model.called" && e.goal.is_some_and(|g| g.goal_id == shop_goal))
+        .unwrap();
+    let sent = request_text(&k, last_call);
+    assert!(sent.contains("PUB-DONE"), "{sent}");
+    assert!(sent.contains("Write the party invitation"), "{sent}");
+    assert!(
+        sent.contains("has expired under the retention policy"),
+        "{sent}"
+    );
+    assert!(!sent.contains("INVITATION-TEXT-7"), "{sent}");
     assert_eq!(result(&mut k, request)["goal"]["status"], "completed");
 }
