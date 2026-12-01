@@ -231,6 +231,33 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 **Not part of it:** fetching or installing anything, which a pack's tools do; an image per project for one adapter; a supply kept in a volume, which a supply of thousands of small files may need (D-83).
 
+## The Claude Code adapter reads a role's history from the cache (D-87)
+
+**Status:** confirmed by the product owner on 2026-12-01 as D-87, after a spike (`docs/spikes/P-44-claude-code-cache.md`). Not built. Its place in the order has not been set by the product owner; the architecture session suggests after earlier results (D-81), which ends the long-running work.
+
+**Background:**
+- The adapter starts headless Claude Code once for each call and gave it the whole input as one text. The cache then served the system prompt alone, and the whole input was written to it again on every call.
+- The agent already lays a role's input out with the steady part first and marks where it ends (`breaks`, B-73). Only the Anthropic adapter used the marks.
+- The spike showed that one marker of the adapter's own, with a one-hour lifetime, before the changing part, has the whole history read from the cache from the second call on. Blocks with no marker changed nothing.
+- Where Claude Code puts markers of its own is not documented. A marker of ours that does not fit them is refused, and every call fails.
+
+**Build:**
+- the input given to Claude Code as content blocks, split at the message's `breaks`, with a one-hour cache marker on the last block before the changing part;
+- on a refusal of a marked call, the same call sent once more with no marker of ours, and the reply saying so;
+- the number of model requests a call made, reported with the usage as an optional field and logged.
+
+**Exit criteria**
+- A message with `breaks` reaches Claude Code as blocks split there, with one marker of ours, of a one-hour lifetime, on the last block before the changing part. A message with no `breaks` carries no marker of ours.
+- Each call is still a fresh process that keeps no session.
+- A marked call that the API refuses with a message naming `cache_control` is sent once more unmarked. The second attempt's reply is the call's reply, and it says the marker was refused.
+- A marked call refused with any other message is sent once more unmarked in the same way.
+- An unmarked call that is refused is not sent again by the adapter.
+- The reply carries the number of model requests the call made, and the logged model call shows it. When Claude Code's output does not give it, the field is left out.
+- The protocol version does not change.
+- Run on request, against a real model: over three calls with a growing history, the second and third read the history from the cache, and each writes only what is new.
+
+**Not part of it:** a session kept by Claude Code between calls (invariant 4); finding out why Claude Code makes a second request inside a call, which the count will show first; a second marker of ours.
+
 ## Chat track
 
 The stages of `CHAT_REQUIREMENTS.md` section 7. The product owner put stage A before M8 on 2026-11-27, and stage B after it. A stage follows the same rules as a milestone: its exit criteria become tests first.
