@@ -265,7 +265,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## A repeated skill load is refused (D-88)
 
-**Status:** confirmed by the product owner on 2026-12-01 as D-88. Not built. Its place in the order is not set by the product owner: it is small, and the architecture and coding sessions agree to build it after the Claude Code adapter's cache (D-87).
+**Status:** confirmed by the product owner on 2026-12-01 as D-88, and built after the Claude Code adapter's cache (D-87), as the architecture and coding sessions agreed. Its exit criteria are tested in `tests/m8_exit_criteria.rs`, beside the learner's.
 
 **Background:**
 - A role asks for a skill, and the kernel gives it the skill's text on every later invocation of that role on that thread (D-41).

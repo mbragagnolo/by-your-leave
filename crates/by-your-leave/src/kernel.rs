@@ -2990,6 +2990,32 @@ impl Kernel {
             Ok(read) => read,
             Err(e) => return self.reject(invoked, &role.name, attempt, vec![e]),
         };
+        // An exact repeat is refused (D-88): the same role, on the same
+        // thread, already loaded the same skill or file at this effective
+        // version, so its text is in the role's input. Compared with the
+        // latest such load, so a reload after a revert is not a repeat.
+        let latest = invoked
+            .goal
+            .and_then(|g| {
+                self.state
+                    .skills_loaded
+                    .get(&(g.thread(), role.name.clone()))
+            })
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter_map(|id| self.log.get(*id).ok().flatten())
+            .find(|e| e.payload["skill"] == name && e.payload["file"].as_str() == file.as_deref());
+        if latest.is_some_and(|e| e.payload["version"] == version.as_str()) {
+            return self.reject(
+                invoked,
+                &role.name,
+                attempt,
+                vec![format!(
+                    "skill `{request}` is already loaded at this version: it is in your input"
+                )],
+            );
+        }
         let content = self.log.put_json(&Value::String(text))?;
         let mut payload = json!({ "skill": name, "version": version, "content": content });
         if let Some(f) = file {
