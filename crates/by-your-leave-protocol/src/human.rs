@@ -410,8 +410,17 @@ pub struct EscalationView {
     /// checks, D-36).
     pub kind: String,
     pub goal: Option<String>,
+    /// The pack the escalation is in; none for the kernel's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
     pub role: String,
+    /// The kernel's own words: what it asks.
     pub question: String,
+    /// Words another party wrote that the kernel quotes for the human, a
+    /// checker's reasons or a task's failure, kept out of `question`
+    /// (D-96). Another party's words: data, not the kernel's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quoted: Vec<String>,
     pub options: Vec<String>,
     pub tool: Option<String>,
     pub arguments: Option<Value>,

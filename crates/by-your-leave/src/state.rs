@@ -275,6 +275,9 @@ pub struct ReviewState {
     pub goal: Option<GoalContext>,
     pub work: Option<EventId>,
     pub question: String,
+    /// Words another party wrote that the kernel quotes, kept out of its
+    /// own question (D-96): a checker's reasons, a task's failure.
+    pub quoted: Vec<String>,
     /// The answers it takes.
     pub options: Vec<String>,
     /// For the question about a failed task: that task.
@@ -1035,6 +1038,12 @@ impl State {
                         goal: e.goal,
                         work,
                         question: text("question"),
+                        quoted: p["quoted"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|q| q.as_str().map(str::to_owned))
+                            .collect(),
                         options,
                         failed_task,
                         hold,

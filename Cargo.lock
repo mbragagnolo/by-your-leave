@@ -131,6 +131,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "by-your-leave-approval"
+version = "0.16.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+]
+
+[[package]]
 name = "by-your-leave-handler-scripted"
 version = "0.16.0"
 dependencies = [
@@ -234,6 +242,7 @@ name = "byleave"
 version = "0.16.0"
 dependencies = [
  "by-your-leave",
+ "by-your-leave-approval",
  "serde",
  "serde_json",
 ]

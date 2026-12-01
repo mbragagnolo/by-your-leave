@@ -344,6 +344,7 @@ An agent with a route to the log's storage breaks auditability whatever its inst
   - what it decides, as an event's identifier and content hash, or for a policy change the old and new value;
   - the device, an expiry, and a single-use challenge;
   - the head of the log (B-90).
+- The front end shows what is about to be signed, from the kernel's view and statement, through one library that every front end uses, `by-your-leave-approval` (D-91): ordered, labelled parts and plain text made from them, with arguments as JSON and every character that changes the direction of text escaped (D-97). Words the kernel quotes from another party, a checker's reasons or a task's failure, come in their own field of the escalation (`quoted`, `escalation.raised` version 4) and are a part of their own, labelled as a role's words and in none of the parts that name what is decided (D-96); a question of those two kinds logged before version 4 is labelled as holding a role's words.
 - The device signs the statement after its own prompt: Windows Hello, on the desktop.
 - The kernel checks four things: the signature, that the challenge is unspent and unexpired, that the device is still enrolled, and that nothing the statement names has changed. Then it runs the operation it prepared, never one sent with the signature.
 - The event that records the decision holds the signature, and `verify` checks every one against the keys enrolled in the log.

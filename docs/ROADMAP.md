@@ -359,11 +359,148 @@ D-64 to D-69 cover this stage.
 
 **Requirements:** FR-AUTH-2 to FR-AUTH-8, FR-DEV-1, FR-DEV-2, FR-DEV-5 to FR-DEV-7
 
+### Stage C. Private dashboard and phone chat
+
+**Status:** next. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. Not built. It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's build list and exit criteria are written when its open points are settled with the product owner.
+
+**Background:**
+- The human channel is a pipe that only the owner's account can open, and every front end is a separate client of it (D-32). The dashboard's server is one more client, running as the owner, as `byleave` does (D-95). The kernel gains no listener on the network (D-25) and no third channel.
+- Every view the dashboard needs has a read on the human channel today: status, escalations with their raw events, a goal's tree, result and events, search of the log, the trace of an event's causes and effects, and the subscription to new events.
+- A port has no access rule as the pipe has. The agent sandbox and the tool sandbox cannot reach a port on this computer, and tests prove it. The chat's client account, any other local account and a page open in the owner's browser can. So the server checks for itself that a request comes from the owner's browser (D-95).
+- Signing does not change. A decision made on a page is handed over to `byleave`, which gets the statement from the kernel, shows the kernel's view and asks for Windows Hello (D-94). The server sends no decision.
+- This repository ships plain pages that prove each function. A distribution serves pages of its own from the same server (D-93).
+
+**What it looks like:** the owner runs `byleave` to open the dashboard, and the browser shows the goals, the open roots and their spend, and a card for an action a role asked for. The owner reads the card and chooses to approve. A window of `byleave` shows what the kernel says is about to be signed, Windows Hello asks for the PIN, and the card turns to approved without a reload. Later the owner types a request in the chat view; the chatbot answers and submits a goal in its own name, and when that goal needs an approval the kernel's card appears in the conversation, set apart from the chatbot's words.
+
+**Requirements:** FR-ENC-1 to FR-ENC-5, FR-OWN-1 to FR-OWN-6, FR-BOT-1 to FR-BOT-3, NFR-CHAT-1, NFR-CHAT-2, NFR-CHAT-4
+
+#### First step. The approval view in one library (D-91, D-96, D-97)
+
+**Status:** built. Its exit criteria are tested in the library's own tests (`by-your-leave-approval`), `tests/m4_exit_criteria.rs` and `tests/m5_exit_criteria.rs` (the quoted words of a review and a failed task), and `tests/m1_exit_criteria.rs` (the new event version); the build for a target that is not Windows is CI's Linux job.
+
+**Background:**
+- Before a device signs, the front end shows what is about to be signed, from the kernel's data (FR-AUTH-7). Today only `byleave` builds that view, in its own code (B-90).
+- The dashboard, and later the phone, must show the same thing. A copy in each front end could drift from the others.
+- For two kinds of decision, a piece of work that failed its check and a task that failed, the kernel's question quotes the checker's or the role's words inside its own sentence. A front end cannot tell the two apart (D-96).
+
+**Build:**
+- a library crate that takes what the kernel's `prepare` returns, the view and the statement, and gives the approval view as ordered, labelled parts and as plain text made from those parts;
+- a new version of `escalation.raised` with an optional field for the words the kernel quotes, the two writers putting those words there and not in the question, and the same optional field in the escalation's view (D-96);
+- the pack as an optional field in the escalation's view, where today only the prepared view names it;
+- the library drawing the quoted words as a part of their own, labelled as a role's words, and escaping the characters that change the direction of text (D-97);
+- `byleave` showing what is about to be signed through that library.
+
+**Exit criteria**
+- For a prepared approval of an action, the library's view holds the operation, the tool, its class, the pack, the arguments, the role, the goal, the identifiers of the raw events behind the proposal, the request, the subject and the expiry (FR-AUTH-7).
+- For a prepared decision that is not an action, a policy change or a release of the kill switch among them, the view holds what `byleave` shows today: the operation, the question where there is one, the request, the subject and the expiry.
+- The plain text is made from the parts: every part is in it, in the parts' order. A front end that draws the parts and one that prints the text show the same content.
+- The same input gives the same view. The library reads no file, no clock, no environment variable and no network.
+- A piece of work fails its check, and a task fails. In each escalation the kernel's question holds no word a role wrote, and the checker's or the rejection's reasons are in the field for quoted words (D-96).
+- The library shows quoted words in a part of their own, labelled as a role's words. They are in none of the parts that name what is decided, and changing them changes none of those parts (FR-AUTH-7).
+- For an escalation of those two kinds logged before the new version, which has no such field, the library labels the whole question as holding a role's words.
+- A role's reasoning and a chatbot's summary are no input to the library.
+- The escalation's view names the pack the escalation belongs to, so a front end can show it before any statement is prepared (FR-AUTH-7).
+- Arguments are shown as JSON, so a control character in an argument is shown escaped and cannot move the cursor or hide text in a terminal.
+- A character that changes the direction of text, in any part, is shown as its escape and has no effect on the order in which the text is displayed (D-97).
+- `byleave` shows what is about to be signed through the library, and its output before the Windows Hello prompt is the same as before the change, apart from three things: the expiry, which is shown as a time with the number it came from; the quoted words, which are now a part of their own; and the raw events, which are named and not only counted.
+- The library depends on the protocol crate and not on the kernel, and it builds for a target that is not Windows.
+- The protocol version does not change.
+
+**Not part of it:** signed statements a person can read, the other half of P-29, which stays proposed; drawing the view as a web page, which is part 1's; any change to the statement or to what is signed.
+
+#### Part 1. The dashboard on the desktop, read-only (D-93, D-95)
+
+**Build:**
+- the dashboard's server: a program of its own, a client of the human channel, which listens on this computer's loopback address, offers the kernel's reads over HTTP and serves the pages as files;
+- `byleave` starting it and opening the browser with a secret that works once;
+- the server keeping one subscription to the kernel's events and passing changes to an open page over a connection the page keeps open;
+- plain pages: goals and their status, a goal's tree, the open roots and their spend, pending escalations as cards, use against limits, the state of the kill switch, and the log with search and the trace of an event;
+- a setting that names another folder of pages to serve (D-93).
+
+**Exit criteria**
+- The server is a process of its own. The kernel's process opens no listener on the network (D-25) and depends on no HTTP crate.
+- The server listens on the loopback address only. A connection to the machine's other addresses is not accepted (FR-ENC-4).
+- A request with no secret, or a wrong one, is refused, for the pages' data and for every operation. The link `byleave` opens works once: a second use of it is refused.
+- A request that a page of another site makes from the owner's browser is refused, though the browser adds what it holds for the server. A request whose `Host` is not the server's own address is refused.
+- A manual check, recorded: from the chat's client account, a request to the server is refused.
+- The dashboard shows each goal with its status, its parent and its root; each open root with the goals under it and its spend against its budgets; each pending escalation; the day's use against the limits of the kernel, each pack and each client; and the state of the kill switch (FR-OWN-4).
+- A goal's tree is walked from the dashboard, and from any event shown the page reaches its causes and its effects (FR-OWN-4).
+- A pending escalation is drawn as a card from its kind and its fields, the tool, the class, the pack and the options among them, not from its prose. In part 1 the card offers no action.
+- Text that a model or the environment wrote, in a result, an argument or an event, is shown as text. Markup in it is not interpreted, and it cannot draw a card.
+- An escalation raised, and a goal's change of status, appear on an open page with no reload. The server holds one subscription to the kernel and the page one connection to the server: neither asks again on a timer (invariant 11).
+- In part 1 the server offers no operation that changes anything in the kernel.
+- When the kernel stops, the open page says that it is not connected, and shows nothing as current.
+- While it is not connected, the server tries the kernel again only when a page asks: when a page is loaded, or when the owner chooses to reconnect. Neither the server nor the plain pages try on a timer.
+- With the setting naming another folder, the server serves those pages. Its operations and its refusals are the same.
+
+**Not part of it:** any action from a page (part 2); the chat (part 3); a listener beyond this computer (part 4).
+
+#### Part 2. Actions from the dashboard (D-94)
+
+**Build:**
+- entering a goal directly, filing one under an open root, cancelling a goal, and engaging the kill switch, from the pages;
+- the hand-over to `byleave` of an escalation's answer and of the release of the kill switch: the page asks its server, and the server starts `byleave` in a window of its own on the owner's desktop, where it shows the kernel's view through the library and signs (D-94);
+- the cards offering their options.
+
+**Exit criteria**
+- A goal entered on a page is recorded with the human as its actor (FR-OWN-5). Filed under an open root, it is shown under that root.
+- The kill switch is engaged from a page. Releasing it is a decision: it is handed over to `byleave` and, with a device enrolled, needs a signature (FR-AUTH-9).
+- The owner approves an action from its card. The page sends its server the escalation's identifier and the answer; the server starts `byleave`, which asks the kernel to prepare the statement, shows the kernel's view, and asks for Windows Hello; the kernel logs the signed approval; and the card shows it from the kernel's events (FR-OWN-6, FR-AUTH-6).
+- The server's route that starts `byleave` accepts the identifier of a pending escalation with an answer among that escalation's options, or the release of the kill switch, and nothing else: no note, no command and no path. Anything else is refused and starts nothing.
+- The data folder `byleave` is started with is the server's own, from its configuration. What the page sent reaches `byleave` as arguments and passes through no command interpreter.
+- The server starts `byleave` and sends no decision itself: the request the kernel acts on comes from `byleave`, after the Windows Hello prompt.
+- The server has no route that sends an operation D-65 lists. A test goes through the list.
+- A page changed to show another action on a card changes neither what `byleave` shows nor what is signed (FR-AUTH-7).
+- A hand-over that is abandoned, by closing the window or refusing the Windows Hello prompt, approves nothing, and the card stays pending (NFR-CHAT-4).
+- With no device enrolled, a decision still goes through `byleave`, which sends it as it does today.
+- A manual check, recorded: an action is approved from the dashboard with the Windows Hello prompt.
+
+**Not part of it:** signing in the browser; a decision made on a phone (stage F); a note with an answer; a policy change, a knowledge update, a pack or a device decided from a page, which stay at the command line until the product owner says when they come to the dashboard.
+
+#### Part 3. The chatbot and the chat view (D-90)
+
+**Build:**
+- the chatbot in the installation's configuration, a model binding and instructions, hosted by the kernel in the agent sandbox;
+- a human-channel operation that says something to the chatbot, and events for the owner's message and the chatbot's reply;
+- the chatbot's requests passing the filter a model client's pass (D-57), with a budget and a rate limit of its own;
+- its context assembled from the logged conversation, the oldest turns left out when it would pass the model's limit;
+- the chat view: the owner's messages, the chatbot's replies as text, and the kernel's cards in the same stream.
+
+**Exit criteria**
+- A message typed on a page is logged as the human's. The chatbot is invoked on that event, its reply is logged and shown, and the model call behind it is a `model.called` like any other (FR-OWN-2).
+- The chatbot's model is changed by configuration alone (FR-BOT-1).
+- The chatbot submits a goal. The goal's actor is the chatbot, not the human, and it counts against the chatbot's own budget and rate limit; past them, the request is refused and the refusal logged (FR-AUTH-10, FR-MCP-4).
+- The chatbot is a client under a name kept for it, with no new kind of actor in the event envelope (D-90). An installation cannot name a model client by that name.
+- The chatbot asks for an operation outside those of D-57, an approval, a policy change and a release of the kill switch among them. Each is refused and logged, as for a model client (FR-BOT-2, FR-AUTH-1). It can engage the kill switch (FR-AUTH-9).
+- The chatbot runs in the agent sandbox: it has no route to the log, the policy store, a tool or a credential.
+- A conversation longer than the bound model's limit still works. The input stays within the limit, the oldest turns are absent from it and present in the log, and no model call builds the context (FR-BOT-3).
+- A second browser session shows the same conversation (FR-OWN-1).
+- The chatbot writes text that imitates a card. It is shown as the chatbot's text. A card comes only from a kernel event (FR-OWN-3).
+- An escalation raised during a conversation appears in the stream as the kernel's card. What the chatbot says about it is shown as the chatbot's, beside the card and never in it (FR-AUTH-7).
+- Content from the environment that reaches the chatbot, in a goal's result, is marked as untrusted data (invariant 10).
+- The dashboard and the documentation say which model the chatbot uses and whether its provider can read the conversation (FR-ENC-5).
+- The MCP server and its tests are unchanged (D-51).
+
+**Open before part 3:** whether the chatbot speaks when a goal it submitted finishes, or the kernel's card alone says so.
+
+**Not part of it:** a local chatbot and replay to compare models (stage E); results of a sensitive pack kept from a hosted chatbot (stage E).
+
+#### Part 4. The private network and the phone
+
+**Build, in outline:** the server listening on the private network's address; a phone's browser admitted as the owner's; the pages on a phone, with chat, status, kill-switch engagement and approvals shown read-only (D-92); the kernel's machine set up to stay on (NFR-CHAT-1).
+
+**Open before part 4**, each for the product owner:
+- the private network's product (P-17, still proposed);
+- how a phone's browser is admitted, and how it is removed;
+- whether the server runs under an account of its own once the port is open to the network (D-95);
+- how the kernel comes back after a restart of the machine with nobody signed in (NFR-CHAT-1).
+
+**Not part of stage C:** notifications (stage D); sensitive packs and a local chatbot (stage E); a signing key on the phone (stage F).
+
 ### Later stages
 
 | Stage | Content | Requirements |
 |---|---|---|
-| C. Private dashboard and phone chat | Private network, encrypted transport, a chatbot on the kernel's side, kernel cards, direct goal entry. | FR-ENC-1 to FR-ENC-5, FR-OWN-1 to FR-OWN-6, FR-BOT-1 to FR-BOT-3, NFR-CHAT-1, NFR-CHAT-2, NFR-CHAT-4 |
 | D. Notifications | Self-hosted, content-free notifications. Rules for unanswered escalations. | FR-NTF-1 to FR-NTF-5 |
 | E. Sensitive packs and a local chatbot | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
 | F. Approvals on the phone | A signing key on the phone, enrolled from the desktop, with revocation. | FR-DEV-3, FR-DEV-4, FR-OWN-6 in full |

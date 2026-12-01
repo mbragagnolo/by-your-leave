@@ -414,6 +414,10 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             json!({ "description": "d", "under": uuid, "project": "p", "simulate": false }),
         ),
         (
+            ("escalation.raised", 4),
+            json!({ "question": "q", "options": ["approve", "reject"], "quoted": ["their words"] }),
+        ),
+        (
             ("model.called", 2),
             json!({ "model": "m", "model_version": "v", "request": hash, "response": hash,
                     "input_tokens": 1, "output_tokens": 1, "cost_micros": 0, "latency_ms": 1,

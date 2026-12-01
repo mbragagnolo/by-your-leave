@@ -4,6 +4,7 @@ members = [
     "crates/by-your-leave",
     "crates/byleave",
     "crates/by-your-leave-protocol",
+    "crates/by-your-leave-approval",
     "crates/by-your-leave-agent",
     "crates/by-your-leave-probe",
     "crates/by-your-leave-model-scripted",
@@ -29,4 +30,5 @@ publish = false
 [workspace.dependencies]
 by-your-leave = { path = "crates/by-your-leave", version = "0.16.0" }
 by-your-leave-protocol = { path = "crates/by-your-leave-protocol", version = "0.16.0" }
+by-your-leave-approval = { path = "crates/by-your-leave-approval", version = "0.16.0" }
 by-your-leave-probe = { path = "crates/by-your-leave-probe", version = "0.16.0" }

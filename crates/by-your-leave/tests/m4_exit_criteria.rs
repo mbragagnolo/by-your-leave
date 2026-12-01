@@ -607,11 +607,9 @@ fn work_that_keeps_failing_its_check_goes_to_the_human() {
     let waiting: Vec<EscalationView> =
         serde_json::from_value(ok(k.handle_human(HumanRequest::Escalations))).unwrap();
     assert_eq!(waiting.len(), 2);
-    assert!(
-        waiting
-            .iter()
-            .all(|v| v.kind == "review" && v.question.contains("still wrong"))
-    );
+    assert!(waiting.iter().all(|v| v.kind == "review"
+        && !v.question.contains("still wrong")
+        && v.quoted.iter().any(|q| q.contains("still wrong"))));
     for (view, answer) in waiting.iter().zip(["approve", "reject"]) {
         ok(k.handle_human(HumanRequest::Answer {
             escalation: view.id.clone(),
