@@ -339,20 +339,8 @@ fn a_role_that_never_returns_times_out_with_no_polling() {
     );
 
     let ev = goal_events(&k, goal);
-    assert_eq!(
-        types(&ev),
-        [
-            "goal.submitted",
-            "role.invoked",
-            "model.called",
-            "timer.fired",
-            "task.timed_out",
-            "role.output_rejected",
-            "role.invoked",
-            "model.called",
-            "work.produced"
-        ]
-    );
+    let seen = types(&ev);
+    assert!(timed_out_in_order(&seen), "{seen:?}");
     // The timeout is a timer from the clock: set with the invocation, fired
     // by the clock, and the timeout names that timer.
     let set = ev.iter().find(|e| e.event_type == "timer.set").unwrap();
@@ -369,6 +357,72 @@ fn a_role_that_never_returns_times_out_with_no_polling() {
     // Nothing polled: the one wake-up from outside is the clock's timer.
     assert_eq!(k.metrics().snapshot().2, 1);
     assert!(matches!(status(&k, goal), GoalStatus::Produced { .. }));
+}
+
+/// The events of a goal whose first attempt never answers, in order: the
+/// first attempt is ended by its timer and the retry hands in work. Whether
+/// the first attempt's model request was logged before the deadline is the
+/// machine's speed, not what is proved, so that one `model.called` may be
+/// there or not (D-98); every other event must be, exactly.
+fn timed_out_in_order(seen: &[&str]) -> bool {
+    const AFTER: [&str; 6] = [
+        "timer.fired",
+        "task.timed_out",
+        "role.output_rejected",
+        "role.invoked",
+        "model.called",
+        "work.produced",
+    ];
+    let rest = match seen {
+        ["goal.submitted", "role.invoked", "model.called", rest @ ..] => rest,
+        ["goal.submitted", "role.invoked", rest @ ..] => rest,
+        _ => return false,
+    };
+    rest == AFTER
+}
+
+/// D-98: the order check holds with the first attempt's `model.called`
+/// present and with it absent, and with nothing else.
+#[test]
+fn the_timeout_order_does_not_depend_on_the_machines_speed() {
+    let full = [
+        "goal.submitted",
+        "role.invoked",
+        "model.called",
+        "timer.fired",
+        "task.timed_out",
+        "role.output_rejected",
+        "role.invoked",
+        "model.called",
+        "work.produced",
+    ];
+    assert!(timed_out_in_order(&full));
+    let without: Vec<&str> = full
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != 2)
+        .map(|(_, t)| *t)
+        .collect();
+    assert!(timed_out_in_order(&without));
+    // Any other event missing, or two out of order, fails it.
+    for base in [&full[..], &without[..]] {
+        for i in 0..base.len() {
+            let mut missing = base.to_vec();
+            let gone = missing.remove(i);
+            let only_first_call = base.len() == full.len() && i == 2;
+            if !only_first_call {
+                assert!(!timed_out_in_order(&missing), "{gone} missing passed");
+            }
+        }
+        for i in 0..base.len() - 1 {
+            if base[i] == base[i + 1] {
+                continue;
+            }
+            let mut swapped = base.to_vec();
+            swapped.swap(i, i + 1);
+            assert!(!timed_out_in_order(&swapped), "{swapped:?} passed");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

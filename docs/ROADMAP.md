@@ -578,9 +578,10 @@ Hardened mode, planned as step 5, was postponed by the product owner on 2026-11-
 Recorded, not scheduled. Each needs the product owner's confirmation before it is planned.
 
 - (a) **Done** (D-77): adapters are fully trusted code, and each declares its network destinations, recorded and not enforced (P-28). Enforcing them is P-35.
-- (b) A client library crate that renders the canonical approval view, with signed statements a person can read (P-29).
+- (b) **Confirmed in part** (D-91): the client library crate that renders the canonical approval view is stage C's first step. Still proposed: signed statements a person can read (P-29).
 - (c) **Done** (D-78): a pack author's guide, `docs/PACKS.md` (P-30).
-- (d) Chat stage C, as in the chat track above. It still waits on Q-18, Q-20, P-17 and P-18.
+- (d) **Confirmed** (D-89 to D-97): chat stage C, as in the chat track above. Its part 4 still waits on P-17 and three other points.
+- (e) **Built** (D-98), the order check in `timed_out_in_order` and its own test in `tests/m4_exit_criteria.rs`: the test of a role that never returns made independent of the runner's speed. Its exit criterion: with the first attempt's `model.called` present, and with it absent, the test passes; with any other event missing or out of order, it fails.
 
 **Exit criteria:** each is a row of `DECISIONS.md`.
 
