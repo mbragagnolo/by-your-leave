@@ -87,6 +87,26 @@ This reading assumes, and the spike could not check, that the result's usage add
 
 About 450k input tokens in all and about 0.045 USD at the API's prices, within what the product owner approved (330k, then 220k more for the clean rerun). How a subscription's limits count a cache write against a read is not known, and the product owner cannot see it either. That decides how much the saving is worth on a subscription.
 
+## After the build
+
+D-87 was built on 2026-12-01. The same day, the private distribution ran a trial on it: Sonnet 5.5 at medium effort, 9 calls over three goals, each goal one thread. No call had its marker refused, and the provider's usage matched the adapter's figures exactly. Every call had 2 tokens of fresh input.
+
+| Goal | Call | Input | Read | Written |
+|---|---|---|---|---|
+| A review | 1 | 4,920 | 4,918 | 0 |
+| | 2 | 10,457 | 10,455 | 0 |
+| | 3 | 19,632 | 10,018 | 9,612 |
+| | 4 | 21,772 | 19,190 | 2,580 |
+| A correction | 1 | 5,607 | 5,605 | 0 |
+| | 2 | 11,250 | 11,248 | 0 |
+| | 3 | 12,320 | 10,811 | 1,507 |
+| An overdue task | 1 | 5,567 | 5,565 | 0 |
+| | 2 | 11,230 | 11,228 | 0 |
+
+- **What it shows:** in the later calls of the review and the correction, each call read about the previous call's input from the cache and wrote only the new step (a tool's output, then a check's answer), as in the spike's marked run.
+- **What it does not show:** a cold start. The first two calls of each goal wrote nothing because an earlier run of the same trial, less than an hour before, had cached the same prefixes: the same goal text and the same project. So no row is a first call on an empty cache.
+- **Model requests:** the count D-87 logs was 1 on all 9 calls. On these roles and this sample, Claude Code made no second request inside a call. That neither confirms nor rules out the earlier inference of a likely second request in 68 of 73 Sonnet calls: that rested on the assumption that the result's usage adds up across a call's requests, and nine calls on other roles did not reproduce it. The count, now logged on every call, will settle it in ordinary work.
+
 ## Running it again
 
 `python -I P-44-claude-code-cache.py --dry-run --out <folder>` prints what each call would send. A real run spends money and needs the product owner's approved budget: `--run --out <folder> --tag <new tag> --model <model> --calls 6 --modes one,blocks,marked`. A run of six calls in each of the three ways sends about 330k input tokens. Give every run a new tag.
