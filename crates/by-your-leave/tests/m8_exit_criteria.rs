@@ -1029,6 +1029,82 @@ fn retention_expires_old_content_but_keeps_every_event_and_the_chain() {
     drop(k);
 }
 
+/// Retention also runs daily, on a timer from the clock (D-60, invariant
+/// 11), with no change of the period: content last used after the period
+/// was set expires at the next daily run. The test delivers the due timer as
+/// the clock does, since the clock keeps real time.
+#[test]
+fn retention_runs_again_each_day_on_its_timer() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(
+        dir.path(),
+        json!([{
+            "name": "writer", "subscribes": ["goal.submitted"], "model": "w",
+            "instructions": WRITER,
+            "output_schema": { "type": "object", "required": ["summary"] }
+        }]),
+        json!({ "w": model("scripted-w", json!([
+            { "text": work(json!({ "summary": "a note" })) }
+        ])) }),
+        json!({}),
+    );
+    let mut k = open(dir.path(), &cfg);
+    ok(k.handle_human(HumanRequest::SetPolicy {
+        key: "retention.days".into(),
+        value: json!(0),
+        pack: None,
+        global: true,
+    }));
+    let ev = events(&k);
+    let first = of_type(&ev, "retention.applied");
+    assert_eq!(first.len(), 1);
+    // The run set the next one, a day on.
+    let next: Vec<&Event> = of_type(&ev, "timer.set")
+        .into_iter()
+        .filter(|e| e.payload["purpose"] == "retention.next")
+        .collect();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].caused_by, Some(first[0].id));
+    let day = next[0].payload["fires_at_ms"].as_i64().unwrap() - first[0].time_ms;
+    assert!((86_399_000..=86_401_000).contains(&day), "{day}");
+
+    // A goal finishes after the period was set; its content is not expired
+    // until a run comes.
+    let goal = submit(&mut k, "Write a note");
+    k.run_until_idle().unwrap();
+    assert_eq!(status_of(&mut k, goal), "produced");
+    let output = of_type(&goal_events(&k, goal), "work.produced")[0].payload["output"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!k.log().blob_expired(&output).unwrap());
+
+    // The day passes: the clock delivers the timer.
+    let tx = k.commands();
+    tx.send(by_your_leave::kernel::Command::TimerDue { timer: next[0].id })
+        .unwrap();
+    tx.send(by_your_leave::kernel::Command::Shutdown).unwrap();
+    k.serve(|_| false).unwrap();
+
+    let ev = events(&k);
+    let fired: Vec<&Event> = of_type(&ev, "timer.fired")
+        .into_iter()
+        .filter(|e| e.payload["timer_id"] == next[0].payload["timer_id"])
+        .collect();
+    assert_eq!(fired.len(), 1);
+    let applied = of_type(&ev, "retention.applied");
+    assert_eq!(applied.len(), 2, "no daily run");
+    assert_eq!(applied[1].caused_by, Some(fired[0].id));
+    assert!(k.log().blob_expired(&output).unwrap());
+    // And the run after it is set.
+    let later: Vec<&Event> = of_type(&ev, "timer.set")
+        .into_iter()
+        .filter(|e| e.payload["purpose"] == "retention.next")
+        .collect();
+    assert_eq!(later.len(), 2);
+    assert_eq!(later[1].caused_by, Some(applied[1].id));
+}
+
 // ---------------------------------------------------------------------------
 // Findings from the first real-model run (B-89).
 // ---------------------------------------------------------------------------
