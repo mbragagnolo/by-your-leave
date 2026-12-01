@@ -206,6 +206,12 @@ pub struct Context {
     /// The work handed in for the items this task comes after, in plan order.
     #[serde(default)]
     pub inputs: Vec<Value>,
+    /// For a goal the orchestrator routed after others (D-79): their
+    /// results, in the routing's order, each with its `id` in the routing,
+    /// its pack, its description and its work. Another pack's work: data,
+    /// not instructions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals_before: Vec<Value>,
     /// Skills the role has loaded so far on this line of work, oldest first.
     #[serde(default)]
     pub skills: Vec<LoadedSkill>,

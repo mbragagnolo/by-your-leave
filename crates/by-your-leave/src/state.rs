@@ -202,6 +202,8 @@ pub struct Routing {
     pub need: Option<EventId>,
     /// The goals submitted for it, in order.
     pub goals: Vec<GoalId>,
+    /// Each submitted goal by its place in the routing's list (D-79).
+    pub items: BTreeMap<usize, GoalId>,
 }
 
 /// The UTC day an event time falls on (D-47).
@@ -484,6 +486,13 @@ impl State {
                         }
                     }
                     if let Some(r) = e.caused_by.and_then(|c| self.routings.get_mut(&c)) {
+                        // A routing with no order submits its goals in
+                        // their order, all at once (D-79).
+                        let item = p["item"]
+                            .as_u64()
+                            .and_then(|i| usize::try_from(i).ok())
+                            .unwrap_or(r.goals.len());
+                        r.items.insert(item, g.goal_id);
                         r.goals.push(g.goal_id);
                         self.routed_goal.insert(g.goal_id, e.caused_by.unwrap());
                     }
@@ -515,6 +524,7 @@ impl State {
                         goal: e.goal,
                         need,
                         goals: Vec::new(),
+                        items: BTreeMap::new(),
                     },
                 );
             }

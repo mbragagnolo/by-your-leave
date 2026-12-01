@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/goals.routed/2",
+  "title": "goals.routed",
+  "description": "The orchestrator's proposal (D-46): goals, each for one pack, for a goal submitted to no pack or for a need. A proposal like any role output; the kernel then submits each goal itself. An empty list means no pack can take it. Version 2 (D-79): a goal may have an `id`, and `after` names the goals of the same list it comes after; the kernel submits it once they have all completed, and its roles are given their results. A goal with no `after` is submitted at once.",
+  "type": "object",
+  "properties": {
+    "goals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "pack": { "type": "string", "minLength": 1 },
+          "description": { "type": "string", "minLength": 1 },
+          "project": { "type": "string", "minLength": 1 },
+          "after": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 },
+            "uniqueItems": true
+          }
+        },
+        "required": ["pack", "description"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "goals"
+  ],
+  "additionalProperties": false
+}

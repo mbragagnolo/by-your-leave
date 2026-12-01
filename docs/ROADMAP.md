@@ -156,7 +156,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## Long-running work under one root goal (D-79 to D-82)
 
-**Status:** in progress, in three releases. The first, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Next, after the supply folder for sandboxed tools (D-83, the section below): order between routed goals (D-79), then earlier results (D-81). Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
+**Status:** in progress, in three releases. The first, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Order between routed goals (D-79) is built: its exit criteria are tested in `tests/d79_routed_order.rs`. Next: earlier results (D-81). Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
 
 **Background:**
 - Today nothing groups goals into one piece of work the kernel tracks:
@@ -172,10 +172,11 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 **What it looks like:** the human opens a root, "Lanternfall", with a budget. A request filed under it goes to the orchestrator, which routes a goal for the game pack and one for the content pack `after` it. Weeks later a new chat session reads `status`, finds the root open and files the next goal under it; that goal's roles are listed the earlier goals and ask for the results they need. The human closes the root after the launch, and reopens it, signed, with a new budget, to build an expansion.
 
 **Build:**
-- `id` and `after` in `goals.routed`, and the kernel submitting each goal when the goals it comes after have completed, with their results (D-79);
+- `id` and `after` in `goals.routed`, and the kernel submitting each goal when the goals it comes after have completed, with their results (D-79), each cut at a fixed size and marked as cut (D-86);
 - open roots: opening, filing a goal under one, closing and reopening, with their events and the root's own budgets (D-80);
 - `under` in the MCP server's `submit_goal`, and the client channel's refusal for a root the client did not submit (D-80);
-- the list of earlier goals under a root in a role's context, and the `goal_result` proposal (D-81);
+- the list of earlier goals under a root in a role's context, and the `goal_result` proposal (D-81), which also serves the goals a routed goal comes after (D-86);
+- retention keeping a goal's result while a goal that comes after it is unfinished (D-86);
 - projects named by path in the configuration (D-82);
 - open roots, their goals and their spend in `byleave status`.
 
@@ -183,6 +184,8 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 - The orchestrator routes two goals for two packs, the second `after` the first. The second's `goal.submitted` follows the first's `goal.completed`, and its roles are given the first's result.
 - A `goals.routed` whose `after` names an unknown id, or forms a cycle, is rejected as any role's invalid output is.
 - A goal after one that failed is never submitted, and the request fails.
+- A result longer than the cut reaches the later goal's roles cut and marked as cut. A shorter one reaches them whole (D-86).
+- With a retention period set, the result of a finished goal is not expired while a goal that comes after it is unfinished, and it can expire once that goal has finished (D-86).
 - An open root stays open when every goal under it has finished, and across a restart of the kernel.
 - An open root belongs to no pack and wakes no role. A goal filed under it with no pack goes to the orchestrator.
 - A goal filed under an open root is shown under it in `status` and counts against its budgets. When they run out, the work is held for the human, though every goal is within its pack's limits.
@@ -194,6 +197,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 - Reopening is refused to a model client. With a device enrolled, an unsigned reopening is refused. A reopening sets the root's budgets, and its spend from before the closing still counts in its total.
 - After a reopening, a new goal's roles are listed the goals from before the closing.
 - A role asks for an earlier goal's result and is invoked again with it. The request is logged before that invocation, and a result whose payload has expired is reported as expired.
+- A role of a routed goal that is under no open root asks for the whole result of a goal it comes after, and is invoked again with it (D-86).
 - The list of earlier goals is built with no model call.
 - A project the configuration names by path, outside the `projects` folder, is worked in as one inside it.
 - `byleave status` shows each open root, the goals under it and its spend against its budgets.

@@ -27,6 +27,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("goal.submitted", 4),
     ("goal.submitted", 5),
     ("goal.submitted", 6),
+    ("goal.submitted", 7),
     ("goal.completed", 1),
     ("goal.failed", 1),
     ("goal.cancelled", 1),
@@ -43,6 +44,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("task.resumed", 2),
     ("task.timed_out", 1),
     ("goals.routed", 1),
+    ("goals.routed", 2),
     // Roles
     ("role.invoked", 1),
     ("role.output_rejected", 1),
