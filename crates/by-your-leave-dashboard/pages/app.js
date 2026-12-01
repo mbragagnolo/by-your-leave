@@ -1,0 +1,412 @@
+// The dashboard's plain pages (stage C part 1, D-93).
+//
+// Rules this file keeps, which the server's tests check:
+// - Every text from the kernel is set as text (`textContent`, text nodes):
+//   no markup from a result, an argument or an event is ever interpreted,
+//   and nothing but the kernel's fields draws a card.
+// - Nothing runs on a timer. The page reads one stream of changes from its
+//   server and asks for the status when a change arrives; when the stream
+//   ends it says so and waits for the owner to reconnect.
+'use strict';
+
+const SESSION = 'byleave-session';
+
+// The session comes once, in the fragment of the link's redirect. It is
+// kept for the other pages of this address, and the fragment is cleared.
+function takeSession() {
+  const m = /^#session=([0-9a-f]+)$/.exec(location.hash);
+  if (m) {
+    localStorage.setItem(SESSION, m[1]);
+    history.replaceState(null, '', location.pathname);
+  }
+  return localStorage.getItem(SESSION);
+}
+
+const session = takeSession();
+
+// -- drawing ---------------------------------------------------------------
+
+// The characters that change the direction of text, shown as escapes, as
+// the approval library does (D-97).
+const DIRECTION = /[؜‎‏‪-‮⁦-⁩]/g;
+function plain(v) {
+  if (v === null || v === undefined) return '';
+  const s = typeof v === 'string' ? v : JSON.stringify(v);
+  return s.replace(DIRECTION, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+}
+
+// An element with text children only. `attrs` sets classes and handlers;
+// no attribute takes the kernel's text.
+function el(tag, attrs, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'type' || k === 'name' || k === 'placeholder' || k === 'colspan') e.setAttribute(k, v);
+  }
+  for (const c of children.flat()) {
+    if (c instanceof Node) e.append(c);
+    else e.append(document.createTextNode(plain(c)));
+  }
+  return e;
+}
+
+// Text a model or the environment wrote: isolated from what is around it.
+function text(v, tag = 'span') {
+  return el(tag, { class: 'text' }, plain(v));
+}
+
+function short(id) {
+  return id ? String(id).slice(0, 8) : '';
+}
+
+function goalLink(id) {
+  if (!id) return el('span', { class: 'muted' }, '—');
+  return el('button', { class: 'link id', type: 'button', onclick: () => go('goal', id) }, short(id));
+}
+
+function eventLink(id, label) {
+  return el('button', { class: 'link id', type: 'button', onclick: () => go('event', id) }, label || short(id));
+}
+
+function dollars(micros) {
+  return '$' + (Number(micros || 0) / 1e6).toFixed(2);
+}
+
+function limit(used, max, fmt = String) {
+  return max === null || max === undefined ? `${fmt(used)} (no limit)` : `${fmt(used)} of ${fmt(max)}`;
+}
+
+function table(headings, rows) {
+  return el('table', {},
+    el('thead', {}, el('tr', {}, headings.map((h) => el('th', {}, h)))),
+    el('tbody', {}, rows.length ? rows : [el('tr', {}, el('td', { colspan: String(headings.length), class: 'muted' }, 'None.'))]));
+}
+
+// -- the server ------------------------------------------------------------
+
+async function api(path, options = {}) {
+  const r = await fetch(path, {
+    ...options,
+    cache: 'no-store',
+    headers: { Authorization: 'Bearer ' + session },
+  });
+  const body = await r.json().catch(() => ({ error: r.statusText }));
+  if (!r.ok) {
+    const e = new Error(body.error || r.statusText);
+    e.status = r.status;
+    throw e;
+  }
+  return body;
+}
+
+let connected = false;
+
+function setConnection(state, reason) {
+  connected = state === 'connected';
+  const box = document.getElementById('connection');
+  box.className = connected ? 'connected' : 'disconnected';
+  box.replaceChildren(connected ? 'Connected to the kernel' : 'Not connected');
+  if (!connected) showDisconnected(state, reason);
+}
+
+function showDisconnected(state, reason) {
+  const main = document.getElementById('main');
+  const why = state === 'server'
+    ? 'The dashboard\'s server is not answering.'
+    : 'The kernel is not connected.';
+  main.replaceChildren(el('div', { class: 'notice' },
+    el('p', {}, why, ' Nothing on this page is current.'),
+    reason ? el('p', { class: 'muted' }, text(reason)) : '',
+    el('button', { type: 'button', onclick: reconnect }, 'Reconnect')));
+}
+
+async function reconnect() {
+  if (streaming) {
+    try { await api('/api/reconnect', { method: 'POST' }); } catch (e) { /* shown by the stream */ }
+  } else {
+    openStream();
+  }
+}
+
+// One stream of changes from the server. A change asks for the view again;
+// a burst of changes asks once more after the read under way.
+let streaming = false;
+
+async function openStream() {
+  streaming = true;
+  try {
+    const r = await fetch('/api/events', { cache: 'no-store', headers: { Authorization: 'Bearer ' + session } });
+    if (!r.ok) {
+      const body = await r.json().catch(() => ({}));
+      throw new Error(body.error || r.statusText);
+    }
+    const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      let end;
+      while ((end = buffer.indexOf('\n\n')) >= 0) {
+        onFrame(buffer.slice(0, end));
+        buffer = buffer.slice(end + 2);
+      }
+    }
+    streaming = false;
+    setConnection('server', null);
+  } catch (e) {
+    streaming = false;
+    setConnection('server', e.message);
+  }
+}
+
+function onFrame(frame) {
+  let name = 'message';
+  let data = '';
+  for (const line of frame.split('\n')) {
+    if (line.startsWith('event: ')) name = line.slice(7);
+    else if (line.startsWith('data: ')) data += line.slice(6);
+  }
+  const value = data ? JSON.parse(data) : {};
+  if (name === 'connected') {
+    setConnection('connected');
+    render();
+  } else if (name === 'disconnected') {
+    setConnection('kernel', value.reason);
+  } else if (name === 'log') {
+    changed(value);
+  }
+}
+
+const listeners = new Set();
+function changed(summary) {
+  for (const l of listeners) l(summary);
+  if (route.view === 'overview' || route.view === 'goal') refresh();
+}
+
+let reading = false;
+let again = false;
+async function refresh() {
+  if (!connected) return;
+  if (reading) { again = true; return; }
+  reading = true;
+  try {
+    await draw();
+  } finally {
+    reading = false;
+    if (again) { again = false; refresh(); }
+  }
+}
+
+// -- views -----------------------------------------------------------------
+
+let route = { view: 'overview', id: null };
+
+function go(view, id) {
+  route = { view, id: id || null };
+  listeners.clear();
+  render();
+}
+
+function render() {
+  if (!connected) return;
+  refresh();
+}
+
+async function draw() {
+  const main = document.getElementById('main');
+  try {
+    let view;
+    if (route.view === 'goal') view = await goalView(route.id);
+    else if (route.view === 'event') view = await traceView(route.id);
+    else if (route.view === 'log') view = logView();
+    else view = await overview();
+    if (connected) main.replaceChildren(view);
+  } catch (e) {
+    if (e.status === 503) return; // the stream says the kernel has gone
+    main.replaceChildren(el('div', { class: 'notice' }, text(e.message)));
+  }
+}
+
+async function overview() {
+  const s = await api('/api/status');
+  return el('div', {},
+    killSwitch(s.kill_switch),
+    el('section', {}, el('h2', {}, 'Escalations waiting for you'),
+      s.escalations.length
+        ? el('div', { class: 'cards' }, s.escalations.map(card))
+        : el('p', { class: 'muted' }, 'None.')),
+    el('section', {}, el('h2', {}, 'Goals'), goalsTable(s.goals)),
+    el('section', {}, el('h2', {}, 'Open roots'), rootsTable(s.open_roots || [], s.goals)),
+    el('section', {}, el('h2', {}, 'Use today (UTC)'), daysTable(s.days || [])));
+}
+
+function killSwitch(reason) {
+  return el('section', {}, el('h2', {}, 'Kill switch'),
+    reason
+      ? el('p', { class: 'kill engaged' }, 'Engaged: ', text(reason))
+      : el('p', { class: 'kill' }, 'Not engaged.'));
+}
+
+function goalsTable(goals) {
+  return table(['Goal', 'Pack', 'Description', 'Status', 'Parent', 'Root', 'Filed under'],
+    goals.map((g) => el('tr', {},
+      el('td', {}, goalLink(g.id)),
+      el('td', {}, text(g.pack)),
+      el('td', {}, text(g.description)),
+      el('td', {}, text(g.status), g.detail ? el('div', { class: 'muted' }, text(g.detail)) : ''),
+      el('td', {}, goalLink(g.parent)),
+      el('td', {}, goalLink(g.root)),
+      el('td', {}, goalLink(g.under)))));
+}
+
+function rootsTable(roots, goals) {
+  const status = new Map(goals.map((g) => [g.id, g.status]));
+  return table(['Root', 'Description', 'State', 'Opened by', 'Goals under it', 'Spend', 'Model calls', 'Actions'],
+    roots.filter((r) => r.open).map((r) => el('tr', {},
+      el('td', {}, goalLink(r.id)),
+      el('td', {}, text(r.description)),
+      el('td', {}, r.open ? 'open' : 'closed'),
+      el('td', {}, r.client ? text('client ' + r.client) : 'the owner'),
+      el('td', {}, r.goals.length
+        ? el('ul', {}, r.goals.map((g) => el('li', {}, goalLink(g), ' ', text(status.get(g) || ''))))
+        : el('span', { class: 'muted' }, 'none')),
+      el('td', {}, limit(r.used_spend_micros, r.budget_spend_micros, dollars)),
+      el('td', {}, limit(r.used_model_calls, r.budget_model_calls)),
+      el('td', {}, limit(r.used_actions, r.budget_actions)))));
+}
+
+function daysTable(days) {
+  const scope = (s) => s === 'kernel' ? 'the installation' : s.startsWith('client:') ? 'client ' + s.slice(7) : 'pack ' + s;
+  return table(['Scope', 'Spend', 'Model calls', 'Actions'],
+    days.map((d) => el('tr', {},
+      el('td', {}, text(scope(d.scope))),
+      el('td', {}, limit(d.used_spend_micros, d.spend_micros, dollars)),
+      el('td', {}, limit(d.used_model_calls, d.model_calls)),
+      el('td', {}, limit(d.used_actions, d.actions)))));
+}
+
+// A pending escalation, drawn from its kind and its fields. In part 1 it
+// offers no action: its options are listed, not offered.
+const KINDS = { action: 'An action waits for your approval', question: 'A role asks you', review: 'Work failed its checks', task_failed: 'A task failed' };
+const QUOTING = ['review', 'task_failed'];
+
+function card(e) {
+  const rows = [];
+  const row = (label, value) => rows.push(el('dt', {}, label), el('dd', {}, value));
+  if (e.tool) row('Tool', text(e.tool));
+  if (e.class !== null && e.class !== undefined) row('Class', String(e.class));
+  row('Pack', e.pack ? text(e.pack) : el('span', { class: 'muted' }, 'the kernel'));
+  row('Role', text(e.role));
+  row('Goal', goalLink(e.goal));
+  if (e.options && e.options.length) row('Options', text(e.options.join(' · ')));
+  if (e.arguments !== null && e.arguments !== undefined) row('Arguments', text(JSON.stringify(e.arguments, null, 2), 'pre'));
+  if (e.basis) row('Basis', text(e.basis));
+  const quoted = e.quoted || [];
+  const oldQuoting = !quoted.length && QUOTING.includes(e.kind);
+  return el('article', { class: 'card' },
+    el('h3', {}, KINDS[e.kind] || ('Escalation: ' + plain(e.kind))),
+    el('p', {}, el('span', { class: 'muted' }, 'The kernel asks: '), text(e.question)),
+    oldQuoting ? el('p', { class: 'quoted-label' }, 'This question was logged before the kernel quoted a role\'s words apart: it holds words a role wrote.') : '',
+    quoted.length
+      ? el('div', { class: 'quoted' }, el('div', { class: 'quoted-label' }, 'A role\'s words, quoted'), quoted.map((q) => text(q, 'p')))
+      : '',
+    el('dl', {}, rows),
+    el('p', { class: 'muted' }, 'Answer it with ', el('code', {}, 'byleave answer'), '. ', eventLink(e.id, 'Trace')));
+}
+
+async function goalView(id) {
+  const tree = await api('/api/tree?goal=' + encodeURIComponent(id));
+  const log = await api('/api/search?limit=200&goal=' + encodeURIComponent(id));
+  return el('div', { class: 'tree' },
+    el('h2', {}, 'Goal ', el('span', { class: 'id' }, plain(id))),
+    goalNode(tree),
+    el('h2', {}, 'Its events, and those of the goals beneath it'),
+    eventsTable(log.events),
+    log.more ? el('p', { class: 'muted' }, 'More events: search the log for this goal.') : '');
+}
+
+function goalNode(node) {
+  const g = node.goal || {};
+  return el('ul', {}, el('li', {},
+    goalLink(g.id), ' ', text(g.status), ' ', text(g.description),
+    node.tasks.length
+      ? el('ul', {}, node.tasks.map((t) => el('li', {},
+        'task ', text(t.item ?? ''), ' (', text(t.role), '): ', text(t.status), ' — ', text(t.brief),
+        el('span', { class: 'muted' }, ` ${t.events} events`))))
+      : '',
+    node.goals.map(goalNode)));
+}
+
+function eventsTable(events) {
+  return table(['Seq', 'Type', 'Actor', 'Goal', 'Payload'],
+    events.map((e) => el('tr', {},
+      el('td', {}, eventLink(e.id, String(e.seq))),
+      el('td', {}, text(e.event_type)),
+      el('td', {}, text(e.actor)),
+      el('td', {}, goalLink(e.goal && e.goal.goal_id)),
+      el('td', {}, text(JSON.stringify(e.payload), 'pre')))));
+}
+
+async function traceView(id) {
+  const t = await api('/api/trace?event=' + encodeURIComponent(id));
+  const effect = (node) => el('li', {},
+    eventLink(node.event.id, String(node.event.seq)), ' ', text(node.event.event_type),
+    node.effects.length ? el('ul', {}, node.effects.map(effect)) : '');
+  return el('div', { class: 'tree' },
+    el('h2', {}, 'Event ', text(t.event.event_type), ' ', el('span', { class: 'id' }, plain(t.event.id))),
+    eventsTable([t.event]),
+    el('h2', {}, 'Its causes, oldest first'),
+    t.causes.length ? el('ol', {}, t.causes.map((c) => el('li', {}, eventLink(c.id, String(c.seq)), ' ', text(c.event_type)))) : el('p', { class: 'muted' }, 'None: it is a first event.'),
+    el('h2', {}, 'What it caused'),
+    t.effects.length ? el('ul', {}, t.effects.map(effect)) : el('p', { class: 'muted' }, 'Nothing.'),
+    t.complete ? '' : el('p', { class: 'muted' }, 'Only part of what it caused is shown.'));
+}
+
+// The log, searched by type, goal and text. New events are counted while
+// the page is open; the search runs when the owner asks.
+function logView() {
+  const results = el('div', {});
+  const fresh = el('p', { class: 'muted' });
+  let count = 0;
+  listeners.add(() => { count += 1; fresh.replaceChildren(`${count} new events since this search.`); });
+  const field = (name, placeholder) => el('input', { name, placeholder });
+  const type = field('type', 'type, e.g. action.*');
+  const goal = field('goal', 'goal id');
+  const words = field('text', 'text');
+  async function search(after) {
+    const q = new URLSearchParams({ limit: '100' });
+    if (type.value) q.set('type', type.value);
+    if (goal.value) q.set('goal', goal.value);
+    if (words.value) q.set('text', words.value);
+    if (after) q.set('after', String(after));
+    try {
+      const r = await api('/api/search?' + q);
+      count = 0;
+      fresh.replaceChildren();
+      const last = r.events.length ? r.events[r.events.length - 1].seq : null;
+      results.replaceChildren(eventsTable(r.events),
+        r.more ? el('button', { type: 'button', onclick: () => search(last) }, 'Next') : '');
+    } catch (e) {
+      results.replaceChildren(el('div', { class: 'notice' }, text(e.message)));
+    }
+  }
+  const form = el('form', { class: 'search', onsubmit: (ev) => { ev.preventDefault(); search(); } },
+    type, goal, words, el('button', { type: 'submit' }, 'Search'));
+  search();
+  return el('div', {}, el('h2', {}, 'Log'), form, fresh, results);
+}
+
+// -- start -----------------------------------------------------------------
+
+document.getElementById('nav-overview').addEventListener('click', () => go('overview'));
+document.getElementById('nav-log').addEventListener('click', () => go('log'));
+
+if (!session) {
+  document.getElementById('connection').replaceChildren('No session');
+  document.getElementById('main').replaceChildren(el('div', { class: 'notice' },
+    el('p', {}, 'This page has no session. Open the dashboard with ', el('code', {}, 'byleave dashboard'), '.')));
+} else {
+  openStream();
+}

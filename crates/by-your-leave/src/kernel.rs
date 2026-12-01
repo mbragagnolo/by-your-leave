@@ -5509,6 +5509,7 @@ impl Kernel {
             tool_sandbox: self.tool_box.view(),
             adapters: self.adapter_views(),
             open_roots: self.open_root_views(),
+            last_seq: self.state.last_seq,
         })
     }
 

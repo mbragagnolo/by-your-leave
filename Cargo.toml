@@ -15,6 +15,7 @@ members = [
     "crates/by-your-leave-tool-scripted",
     "crates/by-your-leave-handler-scripted",
     "crates/by-your-leave-mcp",
+    "crates/by-your-leave-dashboard",
     "crates/by-your-leave-migrate",
 ]
 

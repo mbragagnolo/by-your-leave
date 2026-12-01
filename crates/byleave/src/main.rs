@@ -82,6 +82,13 @@
 //!     Windows Hello asks you to confirm.
 //! byleave withdraw --data DIR ACTION --reason TEXT
 //!     Withdraw the approval of a class 3 action still in its delay.
+//!
+//! The dashboard (stage C part 1, D-95):
+//! byleave dashboard --data DIR [--pages DIR] [--no-browser]
+//!     Start the dashboard's server, a program of its own on this computer's
+//!     loopback address, and open the browser with a link that works once.
+//!     --pages serves another folder of pages (D-93); --no-browser prints
+//!     the link instead. It reads; in this part nothing on it decides.
 //! ```
 
 use by_your_leave::config::Config;
@@ -110,6 +117,7 @@ fn main() -> ExitCode {
             | "knowledge" | "replay" | "replays" | "device" | "withdraw"),
         ) => client(cmd, rest),
         Some("verify") => verify(rest),
+        Some("dashboard") => dashboard(rest),
         _ => Err(USAGE.into()),
     };
     match result {
@@ -161,11 +169,14 @@ const USAGE: &str = "usage:
       terminal run as administrator. Once one is enrolled, every command that
       decides something is signed with Windows Hello.
   byleave withdraw --data DIR ACTION --reason TEXT
-      Withdraw the approval of a class 3 action still in its delay.";
+      Withdraw the approval of a class 3 action still in its delay.
+  byleave dashboard --data DIR [--pages DIR] [--no-browser]
+      Open the dashboard in your browser: what the kernel is doing, read-only.";
 
 /// Flags that take a value.
-const VALUED: [&str; 17] = [
+const VALUED: [&str; 18] = [
     "--under",
+    "--pages",
     "--spend-micros",
     "--model-calls",
     "--actions",
@@ -1223,6 +1234,71 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
 
 /// `byleave verify`: through the kernel when it runs, else from the log
 /// itself, read only, so a log the kernel refuses can still be checked.
+/// Start the dashboard's server beside this program, read the link it
+/// prints, and open the browser on it (D-95). The server runs until this
+/// command is stopped.
+fn dashboard(args: &[String]) -> Result<(), String> {
+    use std::io::BufRead;
+    use std::process::{Command, Stdio};
+    let data = data_dir(args)?;
+    let exe = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name(format!("byleave-dashboard{}", std::env::consts::EXE_SUFFIX));
+    let mut cmd = Command::new(&exe);
+    cmd.arg("--data").arg(&data).arg("--with-parent");
+    if let Some(pages) = flag(args, "--pages") {
+        cmd.arg("--pages").arg(pages);
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("start the dashboard's server {}: {e}", exe.display()))?;
+    // Held until this command exits: the server stops when it closes.
+    let _parent = child.stdin.take();
+    let mut link = String::new();
+    std::io::BufReader::new(child.stdout.take().expect("piped"))
+        .read_line(&mut link)
+        .map_err(|e| format!("read from the dashboard's server: {e}"))?;
+    let link = link.trim();
+    if !link.starts_with("http://127.0.0.1:") {
+        let status = child.wait().map_err(|e| e.to_string())?;
+        return Err(format!("the dashboard's server did not start ({status})"));
+    }
+    if has(args, "--no-browser") {
+        println!("{link}");
+    } else {
+        open_browser(link)?;
+        let address = link.split("/?").next().unwrap_or(link);
+        println!(
+            "The dashboard is open in your browser, at {address}/. The link works once.              Stop it with Ctrl+C."
+        );
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("the dashboard's server stopped ({status})"))
+    }
+}
+
+/// Open `link` in the default browser. The link goes as one argument to a
+/// program that opens addresses, through no command interpreter.
+fn open_browser(link: &str) -> Result<(), String> {
+    let (program, args): (&str, Vec<&str>) = if cfg!(windows) {
+        ("rundll32.exe", vec!["url.dll,FileProtocolHandler", link])
+    } else if cfg!(target_os = "macos") {
+        ("open", vec![link])
+    } else {
+        ("xdg-open", vec![link])
+    };
+    std::process::Command::new(program)
+        .args(args)
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("open the browser with {program}: {e}"))
+}
+
 fn verify(args: &[String]) -> Result<(), String> {
     let data = data_dir(args)?;
     let report = match ask(&data, HumanRequest::Verify) {
