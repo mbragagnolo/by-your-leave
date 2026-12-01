@@ -611,8 +611,9 @@ fn default_max_goal_depth() -> u32 {
     3
 }
 
-/// The orchestrator's work: goals, each for one pack (D-46). Which packs
-/// exist is checked by the kernel, which knows what is loaded.
+/// The orchestrator's work: goals, each for one pack (D-46), in an order
+/// if `after` gives one (D-79). Which packs exist, and that `after` names
+/// other goals of the list with no cycle, is checked by the kernel.
 pub fn routing_schema() -> Value {
     serde_json::json!({
         "type": "object",
@@ -622,9 +623,15 @@ pub fn routing_schema() -> Value {
                 "items": {
                     "type": "object",
                     "properties": {
+                        "id": { "type": "string", "minLength": 1 },
                         "pack": { "type": "string", "minLength": 1 },
                         "description": { "type": "string", "minLength": 1 },
-                        "project": { "type": "string", "minLength": 1 }
+                        "project": { "type": "string", "minLength": 1 },
+                        "after": {
+                            "type": "array",
+                            "items": { "type": "string", "minLength": 1 },
+                            "uniqueItems": true
+                        }
                     },
                     "required": ["pack", "description"],
                     "additionalProperties": false

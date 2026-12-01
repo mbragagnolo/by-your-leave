@@ -156,7 +156,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## Long-running work under one root goal (D-79 to D-82)
 
-**Status:** in progress, in three releases. The first, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Next, after the supply folder for sandboxed tools (D-83, the section below): order between routed goals (D-79), then earlier results (D-81). Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
+**Status:** in progress, in three releases. The first, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Order between routed goals (D-79) is built: its exit criteria are tested in `tests/d79_routed_order.rs`. Next: earlier results (D-81). Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
 
 **Background:**
 - Today nothing groups goals into one piece of work the kernel tracks:

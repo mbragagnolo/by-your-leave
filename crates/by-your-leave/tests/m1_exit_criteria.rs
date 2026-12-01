@@ -410,6 +410,17 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             json!({ "description": "d", "under": uuid, "project": "p", "simulate": false }),
         ),
         (
+            ("goal.submitted", 7),
+            json!({ "description": "d", "parent": uuid, "depth": 1, "item": 0 }),
+        ),
+        (
+            ("goals.routed", 2),
+            json!({ "goals": [
+                { "id": "a", "pack": "p", "description": "d" },
+                { "pack": "q", "description": "e", "after": ["a"] }
+            ] }),
+        ),
+        (
             ("policy.changed", 3),
             json!({ "key": "budget.actions", "old": 40, "new": 50, "goal": uuid }),
         ),

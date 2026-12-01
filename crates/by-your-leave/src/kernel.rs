@@ -1790,7 +1790,7 @@ impl Kernel {
                     Some(need) => s.needs.get(&need).is_none_or(|n| n.resumed.is_some()),
                     None => r.goal.is_some_and(|g| self.goal_finished(g.goal_id)),
                 });
-                settled || r.is_some_and(|r| n > 0 && r.goals.len() >= n)
+                settled || (r.is_some() && n > 0 && self.ready_items(event).is_empty())
             }
             Hook::Settle => {
                 let Some(goal) = event.goal.map(|g| g.goal_id) else {
@@ -2351,7 +2351,9 @@ impl Kernel {
             Ok(Proposal::Work(output)) => match validate(&role.work_schema(), &output) {
                 Ok(()) if role.routes => match self.route_errors(&output) {
                     errors if errors.is_empty() => {
-                        self.append(role_event(&invoked, actor, "goals.routed", output))?;
+                        self.append(
+                            role_event(&invoked, actor, "goals.routed", output).schema_version(2),
+                        )?;
                         Ok(())
                     }
                     errors => self.reject(&invoked, &role.name, attempt, errors),
@@ -2417,10 +2419,22 @@ impl Kernel {
     }
 
     /// What the schema cannot say about a routing: each goal is for a pack
-    /// that is loaded, and names a plain project if any (D-46).
+    /// that is loaded, and names a plain project if any (D-46); the ids are
+    /// unique, and `after` names other goals of the list with no cycle
+    /// (D-79).
     fn route_errors(&self, routing: &Value) -> Vec<String> {
         let mut errors = Vec::new();
-        for g in routing["goals"].as_array().into_iter().flatten() {
+        let goals = routing["goals"].as_array().cloned().unwrap_or_default();
+        let mut ids = HashSet::new();
+        for g in &goals {
+            if let Some(id) = g["id"].as_str()
+                && !ids.insert(id)
+            {
+                errors.push(format!("goal `{id}` appears twice"));
+            }
+        }
+        errors.extend(order_errors(&goals, "goal"));
+        for g in &goals {
             let pack = g["pack"].as_str().unwrap_or_default();
             if self.pack_named(Some(pack)).is_err() {
                 errors.push(format!(
@@ -2517,13 +2531,71 @@ impl Kernel {
                 }
             };
         }
-        for g in proposals.iter().skip(r.goals.len()) {
+        self.submit_ready(routed)
+    }
+
+    /// The goals of a routing that may be submitted now (D-79), in its
+    /// order: not submitted yet, and each goal they come after completed.
+    fn ready_items(&self, routed: &Event) -> Vec<usize> {
+        let Some(r) = self.state.routings.get(&routed.id) else {
+            return vec![];
+        };
+        let goals = routed.payload["goals"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let index: HashMap<&str, usize> = goals
+            .iter()
+            .enumerate()
+            .filter_map(|(n, g)| g["id"].as_str().map(|id| (id, n)))
+            .collect();
+        (0..goals.len())
+            .filter(|n| {
+                !r.items.contains_key(n)
+                    && after_of(&goals[*n]).iter().all(|a| {
+                        index
+                            .get(a)
+                            .and_then(|m| r.items.get(m))
+                            .is_some_and(|g| self.goal_completed(*g))
+                    })
+            })
+            .collect()
+    }
+
+    /// A goal that finished and did not fail.
+    fn goal_completed(&self, goal: GoalId) -> bool {
+        self.goal_finished(goal)
+            && !matches!(
+                self.state.goals.get(&goal).map(|g| &g.status),
+                Some(GoalStatus::Failed { .. })
+            )
+    }
+
+    /// Submit each goal of a routing that is ready (D-79), to its pack,
+    /// with its parent and depth. In a routing that orders its goals, each
+    /// names its place in the routing's list (`goal.submitted` version 7).
+    fn submit_ready(&mut self, routed: &Event) -> Result<(), KernelError> {
+        let Some(ctx) = self.state.routings.get(&routed.id).and_then(|r| r.goal) else {
+            return Ok(());
+        };
+        let proposals = routed.payload["goals"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let ordered = proposals.iter().any(|g| !after_of(g).is_empty());
+        let parent = self.state.goals.get(&ctx.goal_id).cloned();
+        let depth = parent.as_ref().map_or(0, |g| g.depth) + 1;
+        for n in self.ready_items(routed) {
+            let g = &proposals[n];
             let pack = g["pack"].as_str().unwrap_or_default();
             let mut payload = json!({
                 "description": g["description"],
                 "parent": ctx.goal_id.to_string(),
                 "depth": depth,
             });
+            if ordered {
+                payload["item"] = json!(n);
+            }
             let project = g["project"]
                 .as_str()
                 .map(str::to_owned)
@@ -2541,7 +2613,7 @@ impl Kernel {
                     Actor::Orchestrator,
                     payload,
                 )
-                .schema_version(3)
+                .schema_version(if ordered { 7 } else { 3 })
                 .in_goal(ctx.root_goal_id, GoalId::new())
                 .caused_by(routed.id),
             )?;
@@ -2562,9 +2634,11 @@ impl Kernel {
         }
     }
 
-    /// A goal the orchestrator submitted has finished. Once every goal of
-    /// its routing has, resume the need with their outcomes, or finish the
-    /// goal they were for: completed if each of them is (D-46, D-48).
+    /// A goal the orchestrator submitted has finished. The goals that come
+    /// after it, if it completed, are submitted once ready (D-79). Once
+    /// every goal of its routing has finished and no more can start, resume
+    /// the need with their outcomes, or finish the goal they were for:
+    /// completed if each goal was submitted and completed (D-46, D-48).
     fn settle(&mut self, finished: &Event) -> Result<(), KernelError> {
         let Some(goal) = finished.goal.map(|g| g.goal_id) else {
             return Ok(());
@@ -2572,15 +2646,27 @@ impl Kernel {
         let Some(rid) = self.state.routed_goal.get(&goal).copied() else {
             return Ok(());
         };
-        let r = self.state.routings[&rid].clone();
-        let proposed = self
-            .log
-            .get(rid)?
-            .and_then(|e| e.payload["goals"].as_array().map(|a| a.len()))
-            .unwrap_or(0);
-        if r.goals.len() < proposed || !r.goals.iter().all(|g| self.goal_finished(*g)) {
+        if self.routing_settled(&self.state.routings[&rid]) {
             return Ok(());
         }
+        let Some(routed) = self.log.get(rid)? else {
+            return Ok(());
+        };
+        self.submit_ready(&routed)?;
+        let r = self.state.routings[&rid].clone();
+        if !self.ready_items(&routed).is_empty() || !r.goals.iter().all(|g| self.goal_finished(*g))
+        {
+            return Ok(());
+        }
+        // The goals never submitted: each comes after one that failed.
+        let not_started: Vec<String> = routed.payload["goals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(n, _)| !r.items.contains_key(n))
+            .map(|(_, g)| format!("`{}`", g["pack"].as_str().unwrap_or_default()))
+            .collect();
         let mut outcomes = Vec::new();
         let mut failed = Vec::new();
         for g in &r.goals {
@@ -2605,8 +2691,17 @@ impl Kernel {
                 "summary": summary,
             }));
         }
-        let met = failed.is_empty();
-        let reason = (!met).then(|| format!("a goal routed for it failed: {}", failed.join("; ")));
+        let met = failed.is_empty() && not_started.is_empty();
+        let reason = (!met).then(|| {
+            let mut why = format!("a goal routed for it failed: {}", failed.join("; "));
+            if !not_started.is_empty() {
+                why.push_str(&format!(
+                    "; not started, as each comes after one that did not complete: {}",
+                    not_started.join(", ")
+                ));
+            }
+            why
+        });
         match r.need {
             Some(need) => self.resume_need(need, finished, met, outcomes, reason),
             None => {
@@ -3033,6 +3128,11 @@ impl Kernel {
         } else {
             self.plan_context(inv.goal)?
         };
+        let goals_before = if role.routes {
+            vec![]
+        } else {
+            self.goals_before(inv.goal)?
+        };
         let mut skills = Vec::new();
         let loaded = inv
             .goal
@@ -3077,8 +3177,61 @@ impl Kernel {
             task,
             plan,
             inputs,
+            goals_before,
             skills,
         })
+    }
+
+    /// For a goal the orchestrator routed after others (D-79): their
+    /// results, in the routing's order, each with its `id` in the routing,
+    /// its pack, its description and its work. Names only, no identifiers
+    /// (FR-ROLE-2).
+    fn goals_before(
+        &self,
+        goal: Option<crate::log::GoalContext>,
+    ) -> Result<Vec<Value>, KernelError> {
+        let s = &self.state;
+        let Some(g) = goal else { return Ok(vec![]) };
+        let Some(rid) = s.routed_goal.get(&g.goal_id) else {
+            return Ok(vec![]);
+        };
+        let Some(r) = s.routings.get(rid) else {
+            return Ok(vec![]);
+        };
+        let Some(mine) = r
+            .items
+            .iter()
+            .find(|(_, id)| **id == g.goal_id)
+            .map(|(n, _)| *n)
+        else {
+            return Ok(vec![]);
+        };
+        let Some(routed) = self.log.get(*rid)? else {
+            return Ok(vec![]);
+        };
+        let goals = routed.payload["goals"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let after = goals.get(mine).map(after_of).unwrap_or_default();
+        let mut out = Vec::new();
+        for (n, p) in goals.iter().enumerate() {
+            let Some(id) = p["id"].as_str() else { continue };
+            if !after.contains(&id) {
+                continue;
+            }
+            let Some(before) = r.items.get(&n) else {
+                continue;
+            };
+            let work = self.goal_result(*before)?.and_then(|(_, o)| o);
+            out.push(json!({
+                "id": id,
+                "pack": p["pack"],
+                "description": p["description"],
+                "work": work,
+            }));
+        }
+        Ok(out)
     }
 
     /// For an invocation in a planned goal: its task's item, the whole plan
@@ -3575,50 +3728,7 @@ impl Kernel {
                 Some(_) => {}
             }
         }
-        let after = |i: &Value| -> Vec<String> {
-            i["after"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let mut refs_ok = true;
-        for i in &items {
-            let id = i["id"].as_str().unwrap_or_default();
-            for a in after(i) {
-                if a == id || !names.contains(a.as_str()) {
-                    refs_ok = false;
-                    errors.push(format!(
-                        "item `{id}` comes after `{a}`, which is not another item"
-                    ));
-                }
-            }
-        }
-        if refs_ok {
-            // Take items whose dependencies are done until none is left; if
-            // some never become ready, they form a cycle.
-            let mut done: HashSet<String> = HashSet::new();
-            loop {
-                let ready: Vec<String> = items
-                    .iter()
-                    .filter(|i| {
-                        let id = i["id"].as_str().unwrap_or_default();
-                        !done.contains(id) && after(i).iter().all(|a| done.contains(a))
-                    })
-                    .map(|i| i["id"].as_str().unwrap_or_default().to_owned())
-                    .collect();
-                if ready.is_empty() {
-                    break;
-                }
-                done.extend(ready);
-            }
-            if done.len() < items.len() {
-                errors.push("the items' `after` lists form a cycle".into());
-            }
-        }
+        errors.extend(order_errors(&items, "item"));
         errors
     }
 
@@ -5374,7 +5484,11 @@ impl Kernel {
              it. `project` is optional: it names the project (a versioned folder of files) \
              the goal works in. A goal that leaves it out works in the project of the request \
              or need it was routed for, or in none if that has none; name a project wherever \
-             a goal needs its own, or a different one.\nPacks:\n",
+             a goal needs its own, or a different one. When a goal needs another's result, \
+             give that one an `id` and list it in the later goal's `after`: the later goal \
+             starts once every goal it comes after has completed, and is given their \
+             results; it never starts if one of them fails. Goals with no `after` start at \
+             once, side by side.\nPacks:\n",
         );
         for p in self.config.user_packs() {
             out.push_str(&format!(
@@ -5766,6 +5880,63 @@ fn kernel_event(cause: &Event, event_type: &str, payload: Value) -> NewEvent {
 }
 
 /// A role's accepted proposal, caused by its invocation.
+/// The ids an entry's `after` names: a plan's item (D-43) or a routing's
+/// goal (D-79).
+fn after_of(entry: &Value) -> Vec<&str> {
+    entry["after"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// What is wrong with the `after` lists of a plan's items or a routing's
+/// goals (D-43, D-79): each names another entry's `id`, and they form no
+/// cycle. `noun` names an entry in the messages.
+fn order_errors(entries: &[Value], noun: &str) -> Vec<String> {
+    let index: HashMap<&str, usize> = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(n, e)| e["id"].as_str().map(|id| (id, n)))
+        .collect();
+    let label = |n: usize| {
+        entries[n]["id"]
+            .as_str()
+            .map_or_else(|| format!("number {}", n + 1), |id| format!("`{id}`"))
+    };
+    let mut errors = Vec::new();
+    for (n, e) in entries.iter().enumerate() {
+        for a in after_of(e) {
+            if index.get(a).is_none_or(|&m| m == n) {
+                errors.push(format!(
+                    "{noun} {} comes after `{a}`, which is not another {noun}",
+                    label(n)
+                ));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        return errors;
+    }
+    // Take entries whose dependencies are done until none is left; if some
+    // never become ready, they form a cycle.
+    let mut done = vec![false; entries.len()];
+    loop {
+        let ready: Vec<usize> = (0..entries.len())
+            .filter(|&n| !done[n] && after_of(&entries[n]).iter().all(|a| done[index[a]]))
+            .collect();
+        if ready.is_empty() {
+            break;
+        }
+        for n in ready {
+            done[n] = true;
+        }
+    }
+    if done.contains(&false) {
+        errors.push(format!("the {noun}s' `after` lists form a cycle"));
+    }
+    errors
+}
+
 fn role_event(invoked: &Event, actor: Actor, event_type: &str, payload: Value) -> NewEvent {
     let mut new =
         NewEvent::new(event_type, invoked.scope.clone(), actor, payload).caused_by(invoked.id);

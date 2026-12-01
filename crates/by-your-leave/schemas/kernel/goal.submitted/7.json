@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/goal.submitted/7",
+  "title": "goal.submitted",
+  "description": "A goal the orchestrator submitted from a routing that orders its goals (D-79). As version 3, and `item` is its place in the routing's list of goals, from 0: the goals it comes after are the ones that list's `after` names.",
+  "type": "object",
+  "properties": {
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "simulate": {
+      "type": "boolean"
+    },
+    "parent": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "depth": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "item": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "required": [
+    "description",
+    "parent",
+    "depth",
+    "item"
+  ],
+  "additionalProperties": false
+}
