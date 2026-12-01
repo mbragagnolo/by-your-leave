@@ -48,7 +48,7 @@ By Your Leave runs on Windows 11 for now (D-26). You need Rust, stable, and, onl
    target\release\byleave.exe verify --data .\data
    ```
 
-`examples\` holds configurations for a real model (`anthropic.json`, which reads its key from the Windows credential store), a local model (`local.json`), the workspace tool (`workspace.json`), two packs on one kernel (`two-packs.json`) and the orchestrator (`orchestrated.json`). While a kernel runs, `byleave status`, `escalations`, `answer`, `kill` and the other commands talk to it; `byleave` with no arguments lists them. To chat with it from Claude Code, and to sign approvals with Windows Hello, see [`docs/CHAT_SETUP.md`](docs/CHAT_SETUP.md).
+`examples\` holds configurations for a real model (`anthropic.json`, which reads its key from the Windows credential store), a local model (`local.json`), the workspace tool (`workspace.json`), two packs on one kernel (`two-packs.json`) and the orchestrator (`orchestrated.json`). While a kernel runs, `byleave status`, `escalations`, `answer`, `kill` and the other commands talk to it; `byleave` with no arguments lists them. `byleave dashboard --data DIR` opens a read-only dashboard in your browser: the goals, the open roots and their spend, the escalations waiting for you, the day's use, the kill switch and the log. To chat with it from Claude Code, and to sign approvals with Windows Hello, see [`docs/CHAT_SETUP.md`](docs/CHAT_SETUP.md).
 
 ## Install from crates.io
 
@@ -58,7 +58,7 @@ Instead of building from a clone, you can install the programs with Cargo:
 cargo install byleave by-your-leave-agent by-your-leave-model-scripted
 ```
 
-Add the adapters you use: `by-your-leave-model-anthropic`, `by-your-leave-model-chat`, `by-your-leave-model-claude-code`, `by-your-leave-tool-workspace` and `by-your-leave-mcp`. The kernel looks for the agent and the adapters in the folder `byleave` runs from, so install them all to the same place, Cargo's `bin` folder by default. The example configurations and packs come with the repository, not with the crates.
+Add the adapters you use: `by-your-leave-model-anthropic`, `by-your-leave-model-chat`, `by-your-leave-model-claude-code`, `by-your-leave-tool-workspace` and `by-your-leave-mcp`, and `by-your-leave-dashboard` for `byleave dashboard`. The kernel looks for the agent and the adapters in the folder `byleave` runs from, so install them all to the same place, Cargo's `bin` folder by default. The example configurations and packs come with the repository, not with the crates.
 
 ## Known limitations
 

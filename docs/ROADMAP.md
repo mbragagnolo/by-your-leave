@@ -361,7 +361,7 @@ D-64 to D-69 cover this stage.
 
 ### Stage C. Private dashboard and phone chat
 
-**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 to 4 are not built: they build toward 0.17.0, as the product owner set when v0.16.0 was tagged (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's build list and exit criteria are written when its open points are settled with the product owner.
+**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Part 1 is built (B-108); parts 2 to 4 are not. Parts 1 to 4 build toward 0.17.0, as the product owner set when v0.16.0 was tagged (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's build list and exit criteria are written when its open points are settled with the product owner.
 
 **Background:**
 - The human channel is a pipe that only the owner's account can open, and every front end is a separate client of it (D-32). The dashboard's server is one more client, running as the owner, as `byleave` does (D-95). The kernel gains no listener on the network (D-25) and no third channel.
@@ -409,6 +409,8 @@ D-64 to D-69 cover this stage.
 **Not part of it:** signed statements a person can read, the other half of P-29, which stays proposed; drawing the view as a web page, which is part 1's; any change to the statement or to what is signed.
 
 #### Part 1. The dashboard on the desktop, read-only (D-93, D-95)
+
+**Status:** built, toward 0.17.0 (B-108). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part1_exit_criteria.rs`, against a stand-in kernel on every platform, and in `tests/chat_c1_dashboard.rs`, against the real kernel on Windows. The pages as a real browser draws them are checked by an ignored test in the same file, run on request, since CI installs no browser. Not done yet: the manual check from the chat's client account.
 
 **Build:**
 - the dashboard's server: a program of its own, a client of the human channel, which listens on this computer's loopback address, offers the kernel's reads over HTTP and serves the pages as files;
