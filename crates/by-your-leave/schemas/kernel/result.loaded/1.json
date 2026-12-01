@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/result.loaded/1",
+  "title": "result.loaded",
+  "description": "A role asked for the whole result of an earlier goal (D-81, D-86), named by the handle it was given, and the result was loaded into its line of work. `content` is the hash of the work it was given; `expired` says the work's content had expired under retention (D-60), and then there is no `content`.",
+  "type": "object",
+  "properties": {
+    "goal": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "handle": {
+      "type": "string",
+      "minLength": 1
+    },
+    "content": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "expired": {
+      "const": true
+    }
+  },
+  "required": [
+    "goal",
+    "handle"
+  ],
+  "oneOf": [
+    { "required": ["content"] },
+    { "required": ["expired"] }
+  ],
+  "additionalProperties": false
+}

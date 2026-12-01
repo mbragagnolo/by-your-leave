@@ -156,7 +156,7 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 ## Long-running work under one root goal (D-79 to D-82)
 
-**Status:** in progress, in three releases. The first, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Order between routed goals (D-79) is built: its exit criteria are tested in `tests/d79_routed_order.rs`. Next: earlier results (D-81). Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
+**Status:** in progress, in three releases. The first, open roots (D-80) and projects named by path (D-82), is built (v0.15.0): its exit criteria are tested in `tests/d80_open_roots.rs` and `tests/d82_projects_by_path.rs`, and a sandboxed tool in a project named by path in `tests/k1_sandboxed_tools.rs`. Order between routed goals (D-79) is built: its exit criteria are tested in `tests/d79_routed_order.rs`. Earlier results (D-81, with D-86 point 2) is built: its exit criteria are tested in `tests/d81_earlier_results.rs`. Next: the Claude Code adapter's cache (D-87). Confirmed by the product owner on 2026-11-30 as D-79 to D-82, with Q-31 to Q-35 answered the same day, and put first the same day, ahead of the chat track's later stages and the hardening backlog, so that the private distribution can carry long pieces of work on it. Its exit criteria become tests first, as a milestone's do.
 
 **Background:**
 - Today nothing groups goals into one piece of work the kernel tracks:
@@ -199,6 +199,9 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 - A role asks for an earlier goal's result and is invoked again with it. The request is logged before that invocation, and a result whose payload has expired is reported as expired.
 - A role of a routed goal that is under no open root asks for the whole result of a goal it comes after, and is invoked again with it (D-86).
 - The list of earlier goals is built with no model call.
+- The goals the orchestrator routed for an earlier request are listed under it, each with a handle of its own, and can be asked for. Asking for the request itself, which handed in no work of its own, is rejected with a reason that names its routed goals.
+- A request for a goal the role was not given, for one that failed, or for a result already loaded on the same line of work is rejected as invalid output, with the reason, and nothing is loaded.
+- An input that loading results carries past the protocol's 8 MiB line fails the invocation with a reason that names its size and the limit, before the agent is sent it; nothing hangs.
 - A project the configuration names by path, outside the `projects` folder, is worked in as one inside it.
 - `byleave status` shows each open root, the goals under it and its spend against its budgets.
 - A clone of a repository the owner works in, placed in the `projects` folder, is worked in with no change to the kernel, and the owner's repository pulls the kernel's commits from it.

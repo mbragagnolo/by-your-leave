@@ -86,6 +86,10 @@ pub struct State {
     pub approvals: BTreeMap<(GoalId, String), Vec<i64>>,
     /// Skills loaded per thread and role, in order: their `skill.loaded`.
     pub skills_loaded: BTreeMap<(Uuid, String), Vec<EventId>>,
+    /// Earlier goals' results loaded into a line of work (D-81, D-86), by
+    /// their `result.loaded`: the handle asked for and the goal it names.
+    /// Each is also a step of its thread.
+    pub results_loaded: BTreeMap<EventId, (String, GoalId)>,
     /// Needs (D-48), by their `task.blocked`.
     pub needs: BTreeMap<EventId, NeedState>,
     /// The orchestrator's routings (D-46), by their `goals.routed`.
@@ -1281,6 +1285,21 @@ impl State {
                 for d in self.days_of(e) {
                     d.model_calls += calls;
                     d.spend_micros += cost;
+                }
+            }
+            "result.loaded" => {
+                let Some(c) = e.caused_by else { return };
+                let Some(inv) = self.invocations.get_mut(&c) else {
+                    return;
+                };
+                inv.outcome = Some(Outcome::Accepted { event: e.id });
+                let Some(goal) = p["goal"].as_str().and_then(|g| g.parse().ok()) else {
+                    return;
+                };
+                let handle = text("handle");
+                self.results_loaded.insert(e.id, (handle, goal));
+                if let Some(g) = e.goal {
+                    self.steps.entry(g.thread()).or_default().push(e.id);
                 }
             }
             "skill.loaded" => {

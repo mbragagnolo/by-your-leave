@@ -58,6 +58,7 @@ use crate::tools::Registry;
 
 mod authority;
 mod console;
+mod earlier;
 mod learner;
 mod open_roots;
 mod replay;
@@ -479,6 +480,7 @@ impl Kernel {
             ("task.completed", Hook::Progress),
             ("work.produced", Hook::Criteria),
             ("skill.loaded", Hook::Skill),
+            ("result.loaded", Hook::Skill),
             ("action.executed", Hook::UndoWindow),
             ("task.failed", Hook::TaskFailed),
             ("task.blocked", Hook::Route),
@@ -2199,6 +2201,25 @@ impl Kernel {
             },
             context,
         };
+        // The input must fit the protocol's line, or the agent cannot read
+        // it (B-101): loading earlier results can carry it past (D-81). Said
+        // plainly, rather than as an agent that ended with nothing.
+        let size = serde_json::to_string(&invoke).map_or(0, |s| s.len());
+        if size > crate::protocol::MAX_LINE_BYTES {
+            if let Some(k) = agent.killer() {
+                k.kill();
+            }
+            return self.reject(
+                invoked,
+                &role.name,
+                inv.attempt,
+                vec![format!(
+                    "the role's input is {size} bytes, past the protocol's limit of {} bytes for \
+                     one message, so the agent cannot read it",
+                    crate::protocol::MAX_LINE_BYTES
+                )],
+            );
+        }
         // The exact input, so the invocation can be replayed (FR-AUD-1).
         // Started again after a crash with the same input, it is not logged
         // twice; with another, the log says so.
@@ -2389,6 +2410,7 @@ impl Kernel {
                 Ok(())
             }
             Ok(Proposal::Skill(request)) => self.load_skill(&invoked, &role, attempt, &request),
+            Ok(Proposal::GoalResult(handle)) => self.load_result(&invoked, &role, attempt, &handle),
             Ok(Proposal::Need(text)) if self.may_need(&role) => {
                 self.append(role_event(
                     &invoked,
@@ -3106,6 +3128,8 @@ impl Kernel {
                     passed: c.passed,
                     reasons: c.reasons.clone(),
                 });
+            } else if let Some(step) = self.result_step(id)? {
+                history.push(step);
             } else if let Some(n) = self.state.needs.get(&id) {
                 let resumed = n.resumed.as_ref();
                 history.push(Step::Need {
@@ -3135,10 +3159,13 @@ impl Kernel {
         } else {
             self.plan_context(inv.goal)?
         };
-        let goals_before = if role.routes {
-            vec![]
+        let (goals_before, earlier_goals) = if role.routes {
+            (vec![], vec![])
         } else {
-            self.goals_before(inv.goal)?
+            (
+                self.goals_before(inv.goal)?,
+                self.earlier_goals_context(inv.goal)?,
+            )
         };
         let mut skills = Vec::new();
         let loaded = inv
@@ -3185,64 +3212,36 @@ impl Kernel {
             plan,
             inputs,
             goals_before,
+            earlier_goals,
             skills,
         })
     }
 
     /// For a goal the orchestrator routed after others (D-79): their
     /// results, in the routing's order, each with its `id` in the routing,
-    /// its pack, its description and its work. Names only, no identifiers
+    /// its handle to ask for the whole result with (D-86), its pack, its
+    /// description and its work. Names and handles only, no identifiers
     /// (FR-ROLE-2).
     fn goals_before(
         &self,
         goal: Option<crate::log::GoalContext>,
     ) -> Result<Vec<Value>, KernelError> {
-        let s = &self.state;
-        let Some(g) = goal else { return Ok(vec![]) };
-        let Some(rid) = s.routed_goal.get(&g.goal_id) else {
-            return Ok(vec![]);
-        };
-        let Some(r) = s.routings.get(rid) else {
-            return Ok(vec![]);
-        };
-        let Some(mine) = r
-            .items
-            .iter()
-            .find(|(_, id)| **id == g.goal_id)
-            .map(|(n, _)| *n)
-        else {
-            return Ok(vec![]);
-        };
-        let Some(routed) = self.log.get(*rid)? else {
-            return Ok(vec![]);
-        };
-        let goals = routed.payload["goals"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        let after = goals.get(mine).map(after_of).unwrap_or_default();
         let mut out = Vec::new();
-        for (n, p) in goals.iter().enumerate() {
-            let Some(id) = p["id"].as_str() else { continue };
-            if !after.contains(&id) {
-                continue;
-            }
-            let Some(before) = r.items.get(&n) else {
-                continue;
-            };
+        for (handle, before, p) in self.predecessors(goal)? {
             let mut entry = json!({
-                "id": id,
+                "id": p["id"],
+                "handle": handle,
                 "pack": p["pack"],
                 "description": p["description"],
             });
             // A result that expired under retention (D-60) is reported as
             // expired, not as no work, as for an earlier goal (D-81). A
             // long one is cut, and the cut is marked (D-86).
-            if self.goal_output_expired(*before)? {
+            if self.goal_output_expired(before)? {
                 entry["expired"] = json!(true);
             } else {
                 let work = self
-                    .goal_result(*before)?
+                    .goal_result(before)?
                     .and_then(|(_, o)| o)
                     .unwrap_or(Value::Null);
                 let text = work.to_string();
