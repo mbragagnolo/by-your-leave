@@ -14,7 +14,8 @@
 //! (exit with no reply), or give a `stop_reason` other than `end_turn`. An
 //! `error` rule may name its `error_kind` (default `http_status`). A rule
 //! with `pad` has each `{PAD}` in its text replaced by that many `x`, for a
-//! long reply without a long configuration.
+//! long reply without a long configuration, and one with `requests` reports
+//! that many model requests made inside the call (D-87).
 
 use by_your_leave_protocol::{
     AdapterCall, AdapterError, AdapterReply, Exchange, ModelResponse, check_protocol,
@@ -95,6 +96,7 @@ fn answer(call: &AdapterCall) -> AdapterReply {
         model_version: format!("{model}-1"),
         cache_read_tokens: 0,
         cache_write_tokens: 0,
+        model_requests: rule["requests"].as_u64(),
     };
     AdapterReply::Ok {
         exchange: Exchange {

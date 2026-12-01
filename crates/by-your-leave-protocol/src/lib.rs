@@ -83,6 +83,11 @@ pub struct ModelResponse {
     pub cache_read_tokens: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cache_write_tokens: u64,
+    /// How many model requests the call made, where the adapter can tell:
+    /// a program such as Claude Code may make more than one inside one call
+    /// (D-87). Left out when not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_requests: Option<u64>,
 }
 
 fn is_zero(n: &u64) -> bool {
