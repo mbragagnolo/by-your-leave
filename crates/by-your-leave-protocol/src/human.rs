@@ -133,6 +133,12 @@ pub enum HumanRequest {
     EngageKillSwitch {
         reason: String,
     },
+    /// Say something to the chatbot (D-90). The kernel logs it as the
+    /// human's `chat.said` and invokes the chatbot on it. Only the human
+    /// says; a model client cannot.
+    Say {
+        text: String,
+    },
     ReleaseKillSwitch {
         reason: String,
     },
@@ -306,6 +312,29 @@ pub struct StatusView {
     /// front end subscribes after it to hear only what comes next.
     #[serde(default)]
     pub last_seq: u64,
+    /// The chatbot, when the installation has one (D-90): what it runs on
+    /// and who can read the conversation (FR-ENC-5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatbot: Option<ChatbotView>,
+}
+
+/// The chatbot's binding as the owner is told of it (FR-ENC-5, D-99).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatbotView {
+    /// The model the binding names, or `handler` for a deterministic
+    /// program in its place.
+    pub model: String,
+    /// The model adapter, if a model is bound.
+    pub adapter: Option<String>,
+    /// Where the conversation goes: the adapter's declared network (D-77).
+    /// `[]`: nowhere; `None`: not declared.
+    pub network: Option<Vec<String>>,
+    /// Whether anyone beyond this machine can read the conversation: true
+    /// when the adapter declares a destination off this machine, or
+    /// declares none at all.
+    pub leaves_machine: bool,
+    /// The same, in a sentence for the owner.
+    pub reader: String,
 }
 
 /// An open root's own budgets (D-80). A value left out is not set by this

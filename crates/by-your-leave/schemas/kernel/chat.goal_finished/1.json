@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/chat.goal_finished/1",
+  "title": "chat.goal_finished",
+  "description": "A goal the chatbot submitted has finished (D-100). It wakes the chatbot, which is given the outcome, the result marked as untrusted data.",
+  "type": "object",
+  "properties": {
+    "goal": {
+      "type": "string",
+      "minLength": 1
+    },
+    "outcome": {
+      "enum": [
+        "completed",
+        "failed"
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "goal",
+    "outcome"
+  ],
+  "additionalProperties": false
+}

@@ -588,10 +588,20 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
             Ok(b) => handover(shared, &b),
             Err(a) => a,
         },
+        (Post, "/api/say") => match body(&mut request) {
+            Ok(b) => act(
+                shared,
+                fields(&b, &["text"], &["text"]).map(|f| HumanRequest::Say {
+                    text: f.get("text"),
+                }),
+            ),
+            Err(a) => a,
+        },
         (
             _,
             "/api/events" | "/api/reconnect" | "/api/status" | "/api/tree" | "/api/trace"
-            | "/api/search" | "/api/goals" | "/api/cancel" | "/api/kill" | "/api/handover",
+            | "/api/search" | "/api/goals" | "/api/cancel" | "/api/kill" | "/api/handover"
+            | "/api/say",
         ) => refuse(405, "not with that method"),
         _ => refuse(404, "no such route"),
     };
@@ -816,6 +826,7 @@ pub fn may_send(request: &HumanRequest) -> bool {
             | HumanRequest::FileGoal { .. }
             | HumanRequest::CancelGoal { .. }
             | HumanRequest::EngageKillSwitch { .. }
+            | HumanRequest::Say { .. }
     )
 }
 

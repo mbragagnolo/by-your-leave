@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/chat.replied/1",
+  "title": "chat.replied",
+  "description": "The chatbot's reply to the owner (D-90), and the requests it made of the kernel. Its actor is the chatbot's role: what it says is its own, never a card (FR-OWN-3).",
+  "type": "object",
+  "properties": {
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "requests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "op"
+        ]
+      }
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "additionalProperties": false
+}

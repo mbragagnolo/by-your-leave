@@ -231,6 +231,7 @@ async function draw() {
     else if (route.view === 'new') view = await newGoalView();
     else if (route.view === 'kill') view = killView();
     else if (route.view === 'cancel') view = cancelView(route.id);
+    else if (route.view === 'chat') view = await chatView();
     else view = await overview();
     if (connected) main.replaceChildren(view);
   } catch (e) {
@@ -538,9 +539,128 @@ function reasonForm(title, about, label, send, done) {
     result);
 }
 
+// -- the chat (D-90) -------------------------------------------------------
+//
+// The conversation is read from the log, so every page shows the same one
+// (FR-OWN-1). What the owner and the chatbot say is drawn as text, in a
+// bubble; a card is drawn only from the kernel's own events, and the
+// escalations waiting are the kernel's cards, from the status (FR-OWN-3).
+// Nothing the chatbot writes is ever drawn as a card or a button.
+
+const CHAT_PAGE = 1000;
+
+async function chatView() {
+  listeners.clear();
+  const s = await api('/api/status');
+  const stream = el('div', { class: 'chat' });
+  const waiting = el('div', {});
+  let last = 0;
+  // One read at a time; a change during a read asks for one more after it.
+  let busy = false;
+  let pending = false;
+  async function more() {
+    if (busy) { pending = true; return; }
+    busy = true;
+    try {
+      for (;;) {
+        const r = await api('/api/search?type=chat.*&limit=' + CHAT_PAGE + '&after=' + last);
+        for (const e of r.events) {
+          stream.append(turn(e));
+          last = e.seq;
+        }
+        if (!r.more) break;
+      }
+    } finally {
+      busy = false;
+      if (pending) { pending = false; more().catch(() => {}); }
+    }
+  }
+  async function cards() {
+    const now = await api('/api/status');
+    waiting.replaceChildren(now.escalations.length
+      ? el('section', {}, el('h2', {}, 'Waiting for you'),
+        el('div', { class: 'cards' }, now.escalations.map(card)))
+      : '');
+  }
+  await more();
+  await cards();
+  listeners.add((change) => {
+    const t = String(change.type || '');
+    if (t.startsWith('chat.')) more().catch(() => {});
+    if (t.startsWith('escalation.') || t.startsWith('action.')) cards().catch(() => {});
+  });
+  const words = el('textarea', { name: 'text', placeholder: s.chatbot ? 'Say something to the chatbot' : 'This installation has no chatbot' });
+  const result = el('div', {});
+  async function send(ev) {
+    ev.preventDefault();
+    const t = words.value.trim();
+    if (!t) return;
+    try {
+      await api('/api/say', { method: 'POST', body: { text: t } });
+      words.value = '';
+      result.replaceChildren();
+    } catch (e) {
+      result.replaceChildren(el('div', { class: 'notice' }, text(e.message)));
+    }
+  }
+  return el('div', {},
+    el('h2', {}, 'Chat'),
+    chatbotLine(s.chatbot),
+    stream,
+    waiting,
+    el('form', { class: 'act', onsubmit: send }, words,
+      el('p', {}, el('button', { type: 'submit' }, 'Send'))),
+    result);
+}
+
+// Which model the chatbot uses, and who can read the conversation
+// (FR-ENC-5): the kernel's statement, as text.
+function chatbotLine(c) {
+  if (!c) return el('p', { class: 'muted' }, 'This installation has no chatbot.');
+  return el('p', { class: c.leaves_machine ? 'reader leaves' : 'reader' },
+    'The chatbot runs on ', text(c.model), c.adapter ? [' through ', text(c.adapter)] : '', '. ', text(c.reader));
+}
+
+// One `chat.*` event of the log, drawn by its type.
+function turn(e) {
+  const p = e.payload || {};
+  switch (e.event_type) {
+    case 'chat.said':
+      return el('div', { class: 'bubble owner' }, el('div', { class: 'who' }, 'You'), text(p.text, 'div'));
+    case 'chat.replied':
+      return el('div', { class: 'bubble bot' }, el('div', { class: 'who' }, 'The chatbot'), text(p.text, 'div'),
+        (p.requests || []).length
+          ? el('div', { class: 'muted' }, 'It asked the kernel for: ', text(p.requests.map((r) => r.op).join(', ')))
+          : '');
+    case 'chat.handled':
+      return kernelCard('What the kernel did with the chatbot\'s requests', el('ul', {},
+        (p.results || []).map((r) => el('li', {}, text(r.op), ': ',
+          r.error !== undefined ? el('span', { class: 'refused' }, 'refused or failed: ', text(r.error))
+            : r.result && r.result.goal ? ['goal ', goalLink(r.result.goal)]
+              : 'done'))), e);
+    case 'chat.goal_finished':
+      return kernelCard('A goal the chatbot submitted has ' + (p.outcome === 'failed' ? 'failed' : 'completed'),
+        el('p', {}, 'Goal ', goalLink(p.goal), p.reason ? [': ', text(p.reason)] : ''), e);
+    case 'chat.refused':
+      return kernelCard('The chatbot took no turn', el('p', {}, text(p.reason)), e);
+    case 'chat.failed':
+      return kernelCard('The chatbot could not reply', el('p', {}, text(p.reason)), e);
+    default:
+      return el('div', { class: 'muted' }, text(e.event_type));
+  }
+}
+
+// A card from one of the kernel's events: never from a model's text.
+function kernelCard(title, body, e) {
+  return el('article', { class: 'card kernel' },
+    el('h3', {}, 'From the kernel: ', title), body,
+    el('p', { class: 'muted' }, eventLink(e.id, 'Trace')));
+}
+
 // -- start -----------------------------------------------------------------
 
 document.getElementById('nav-overview').addEventListener('click', () => { said = null; go('overview'); });
+document.getElementById('nav-chat').addEventListener('click', () => go('chat'));
 document.getElementById('nav-new').addEventListener('click', () => go('new'));
 document.getElementById('nav-log').addEventListener('click', () => go('log'));
 

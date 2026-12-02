@@ -181,7 +181,17 @@ pub fn bearer(token: &str) -> (&'static str, String) {
 
 /// Start a server on `kernel` and open its link: the session token.
 pub fn started(kernel: Arc<Stand>, options: Options) -> (Dashboard, String) {
-    let d = Dashboard::start(kernel, options).unwrap();
+    let d = Dashboard::start(kernel.clone(), options).unwrap();
+    // The server reads the status and subscribes on a thread of its own:
+    // until it has, a test counting what reached the kernel would race it.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while kernel.subscriptions() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server did not subscribe"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let path = d.link.split_once(&d.addr.to_string()).unwrap().1.to_owned();
     let r = get(d.addr, &path, &[]);
     assert_eq!(r.status, 303, "{}", r.body);
