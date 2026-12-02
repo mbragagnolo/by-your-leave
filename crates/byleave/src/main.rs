@@ -83,12 +83,16 @@
 //! byleave withdraw --data DIR ACTION --reason TEXT
 //!     Withdraw the approval of a class 3 action still in its delay.
 //!
-//! The dashboard (stage C part 1, D-95):
+//! The dashboard (stage C, D-93 to D-95):
 //! byleave dashboard --data DIR [--pages DIR] [--no-browser]
 //!     Start the dashboard's server, a program of its own on this computer's
 //!     loopback address, and open the browser with a link that works once.
 //!     --pages serves another folder of pages (D-93); --no-browser prints
-//!     the link instead. It reads; in this part nothing on it decides.
+//!     the link instead. On its pages you enter, file and cancel goals and
+//!     engage the kill switch. A decision made there, an escalation's answer
+//!     or the release of the kill switch, opens `byleave` in a window of its
+//!     own (`byleave answer` or `byleave release` with `--window`), which
+//!     shows the kernel's view and signs as on the command line (D-94).
 //! ```
 
 use by_your_leave::config::Config;
@@ -106,6 +110,13 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Started by the dashboard's server for a decision (D-94), in a console
+    // window of its own: it takes that window's console, and waits for the
+    // owner to read the outcome before the window closes.
+    let window = has(&args, "--window");
+    if window {
+        take_console();
+    }
     let rest = args.get(1..).unwrap_or_default();
     let result = match args.first().map(String::as_str) {
         Some("sandbox") => sandbox_cmd(rest),
@@ -120,14 +131,62 @@ fn main() -> ExitCode {
         Some("dashboard") => dashboard(rest),
         _ => Err(USAGE.into()),
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
+    let ok = match result {
+        Ok(()) => true,
         Err(e) => {
             eprintln!("{e}");
-            ExitCode::FAILURE
+            false
+        }
+    };
+    if window {
+        println!();
+        println!("Press Enter to close this window.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Use this process's own console window for input and output. The server
+/// that started it gives it no handles of its own (its own are pipes), so
+/// the window's console is opened by name.
+#[cfg(windows)]
+fn take_console() {
+    use std::ffi::c_void;
+    use std::os::windows::io::IntoRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetStdHandle(which: u32, handle: *mut c_void) -> i32;
+    }
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    let open = |name: &str| {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(name)
+            .ok()
+            .map(IntoRawHandle::into_raw_handle)
+    };
+    // SAFETY: each handle was just opened and is handed to the process for
+    // good; nothing else closes it.
+    unsafe {
+        if let Some(out) = open("CONOUT$") {
+            SetStdHandle(STD_OUTPUT_HANDLE, out);
+            SetStdHandle(STD_ERROR_HANDLE, out);
+        }
+        if let Some(input) = open("CONIN$") {
+            SetStdHandle(STD_INPUT_HANDLE, input);
         }
     }
 }
+
+#[cfg(not(windows))]
+fn take_console() {}
 
 const USAGE: &str = "usage:
   byleave sandbox install | remove | remove-old
@@ -171,7 +230,8 @@ const USAGE: &str = "usage:
   byleave withdraw --data DIR ACTION --reason TEXT
       Withdraw the approval of a class 3 action still in its delay.
   byleave dashboard --data DIR [--pages DIR] [--no-browser]
-      Open the dashboard in your browser: what the kernel is doing, read-only.";
+      Open the dashboard in your browser. A decision made on it opens byleave
+      in a window of its own, to show what is decided and sign it.";
 
 /// Flags that take a value.
 const VALUED: [&str; 18] = [
@@ -1271,7 +1331,7 @@ fn dashboard(args: &[String]) -> Result<(), String> {
         open_browser(link)?;
         let address = link.split("/?").next().unwrap_or(link);
         println!(
-            "The dashboard is open in your browser, at {address}/. The link works once.              Stop it with Ctrl+C."
+            "The dashboard is open in your browser, at {address}/. The link works once. \n             Stop it with Ctrl+C."
         );
     }
     let status = child.wait().map_err(|e| e.to_string())?;

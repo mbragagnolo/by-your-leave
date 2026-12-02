@@ -1,4 +1,4 @@
-//! `byleave-dashboard`: the dashboard's server (stage C part 1, D-95).
+//! `byleave-dashboard`: the dashboard's server (stage C, D-95).
 //! `byleave dashboard` starts it and opens the browser; it is not usually
 //! run by hand.
 //!
@@ -10,9 +10,10 @@
 //! `byleave` that started it exits.
 //!
 //! It prints one line, the link to open, with the secret that works once,
-//! and serves until it is stopped.
+//! and serves until it is stopped. A decision made on a page is handed to the
+//! `byleave` beside it, for the same data folder (D-94).
 
-use by_your_leave_dashboard::{Dashboard, Options, PipeKernel};
+use by_your_leave_dashboard::{ByleaveLauncher, Dashboard, Options, PipeKernel};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -58,6 +59,14 @@ fn run(args: Vec<String>) -> Result<(), String> {
     {
         return Err(format!("no folder of pages at {}", pages.display()));
     }
+    // The data folder `byleave` is started with is the server's own (D-94).
+    let byleave = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name(format!("byleave{}", std::env::consts::EXE_SUFFIX));
+    options.launcher = Some(Arc::new(ByleaveLauncher {
+        exe: byleave,
+        data: data.clone(),
+    }));
     let dashboard = Dashboard::start(Arc::new(PipeKernel { data }), options)?;
     // Started by `byleave dashboard`, it stops with it: `byleave` holds the
     // other end of its input, which closes when `byleave` exits.

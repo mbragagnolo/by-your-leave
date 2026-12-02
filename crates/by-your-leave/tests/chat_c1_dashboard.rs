@@ -425,17 +425,21 @@ fn the_pages_draw_the_kernel_s_data_in_a_real_browser() {
     assert!(!page.contains("<b>note"), "{page}");
     assert!(page.contains("An action waits for your approval"), "{page}");
     assert!(page.contains("t.publish"), "{page}");
-    assert!(page.contains("approve · reject"), "{page}");
     assert!(
         page.contains("&lt;img src=x onerror=alert(1)&gt;"),
         "{page}"
     );
     assert!(!page.contains("<img"), "{page}");
-    // The card offers no action in part 1.
+    // The card offers its options (part 2): choosing one opens `byleave`.
     assert!(
-        !page.contains(">Approve<") && !page.contains(">approve<"),
+        page.contains(">approve</button>") && page.contains(">reject</button>"),
         "{page}"
     );
+    assert!(
+        page.contains("A choice opens byleave in a window of its own"),
+        "{page}"
+    );
+    assert!(page.contains(">Engage…</button>"), "{page}");
 
     // A second browser session has no session: the link has been used.
     let again = drawn(&browser, link.trim());
