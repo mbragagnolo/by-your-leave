@@ -171,7 +171,7 @@ In stage A, the chat's own turns are not in the log either. Claude Code calls it
 | B. Signed approvals on the desktop | Device key on the desktop, enrolment at the kernel's machine, signed approvals and policy changes needing physical presence, signatures in the log. Class 3 actions may escalate again, to a signed approval. | FR-AUTH-2 to FR-AUTH-8, FR-DEV-1, FR-DEV-2, FR-DEV-5 to FR-DEV-7 |
 | C. Private dashboard and phone chat | Private network, encrypted transport, dashboard and chat on desktop and phone, kernel cards, direct goal entry. The phone has chat, status and kill-switch engagement, and shows approvals read-only. | FR-ENC-1 to FR-ENC-5, FR-OWN-1 to FR-OWN-6, FR-BOT-1 to FR-BOT-3, NFR-CHAT-1, NFR-CHAT-2, NFR-CHAT-4 |
 | D. Notifications | Self-hosted, content-free notifications to the phone. Rules for unanswered escalations. | FR-NTF-1 to FR-NTF-5 |
-| E. Sensitive packs and a local chatbot | Sensitive marking, local-only binding, results as cards, replay to compare models, switch the chatbot to a local model if one is good enough (the owner chose `qwen2.5:7b` for stage C: D-99). | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
+| E. Sensitive packs and local-only bindings | Sensitive marking, local-only binding, results as cards, replay to compare models. A distribution moves its chatbot to a local model by configuration when it judges one good enough (D-99). | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
 | F. Approvals on the phone | A signing key on the phone, enrolled from the desktop, with revocation. | FR-DEV-3, FR-DEV-4, FR-OWN-6 in full |
 | G. Rented server, if wanted | Kernel moved, with sensitive packs and local models left at home. | NFR-CHAT-3 |
 
@@ -185,16 +185,7 @@ Kept in `DECISIONS.md` as Q-20 to Q-29 (CQ-1 to CQ-10 in the discussion). Q-26 (
 
 ## 10. Hardware and model notes
 
-Recorded on 2026-11-27. This area changes quickly, so verify before relying on it.
-
-- **Owner's machine:** a GPU with 8 GB of video memory.
-- **What fits:** models of roughly 8 to 9 billion parameters at 4-bit quantisation, fully in video memory. One guide lists Qwen 3.5 9B at about 5.6 GB with roughly 46K tokens of context left.
-- **Suitable for:** the chatbot and orchestrator (routing, summarising, structured calls) and light roles in sensitive packs. The owner chose `qwen2.5:7b` (4-bit, 4.7 GB, 32K context) for both on 2026-12-02 (D-99).
-- **Not suitable for:** a role that writes code, which should stay on a hosted model.
-- **Stay inside video memory.** Models that spill into system memory will load but run too slowly for chat.
-- **One model at a time.** A local doer and a different local checker would swap on every step. Local image generation and the operating system's display compete for the same 8 GB.
-- **Speed is unknown.** No measured figures were found for this card.
-- **Source quality:** the model shortlist comes from aggregator sites. Treat it as leads to test with replay (FR-BOT-4).
+Moved out of this repository (D-99). Which model a chatbot or orchestrator binds, on which hardware, and when a local model is good enough are a distribution's choices. What the kernel provides: any binding works for both, a binding states its model's context limit, and stage E's replay compares models.
 
 ## 11. Risks
 

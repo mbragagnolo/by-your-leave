@@ -462,10 +462,10 @@ D-64 to D-69 cover this stage.
 #### Part 3. The chatbot and the chat view (D-90)
 
 **Build:**
-- the chatbot in the installation's configuration, a model binding and instructions, hosted by the kernel in the agent sandbox; the binding the owner uses is `qwen2.5:7b` on Ollama (D-99);
+- the chatbot in the installation's configuration, a model binding and instructions, hosted by the kernel in the agent sandbox; any binding, a local model's included (D-99);
 - a human-channel operation that says something to the chatbot, and events for the owner's message and the chatbot's reply;
 - the chatbot's requests passing the filter a model client's pass (D-57), with a budget and a rate limit of its own;
-- its context assembled from the logged conversation, the oldest turns left out when it would pass the model's limit;
+- its context assembled from the logged conversation, the oldest turns left out when it would pass the context limit the binding states (D-99);
 - the chat view: the owner's messages, the chatbot's replies as text, and the kernel's cards in the same stream.
 
 **Exit criteria**
@@ -480,12 +480,12 @@ D-64 to D-69 cover this stage.
 - The chatbot writes text that imitates a card. It is shown as the chatbot's text. A card comes only from a kernel event (FR-OWN-3).
 - An escalation raised during a conversation appears in the stream as the kernel's card. What the chatbot says about it is shown as the chatbot's, beside the card and never in it (FR-AUTH-7).
 - Content from the environment that reaches the chatbot, in a goal's result, is marked as untrusted data (invariant 10).
-- The dashboard and the documentation say which model the chatbot uses and whether its provider can read the conversation (FR-ENC-5).
+- The dashboard shows which model the chatbot's binding names and whether its provider can read the conversation; the documentation says where to see it (FR-ENC-5, D-99).
 - The MCP server and its tests are unchanged (D-51).
 
 **Open before part 3:** whether the chatbot speaks when a goal it submitted finishes, or the kernel's card alone says so.
 
-**Not part of it:** replay to compare models (stage E); results of a sensitive pack kept from a hosted chatbot (stage E). The chatbot is local from the start (D-99).
+**Not part of it:** replay to compare models (stage E); results of a sensitive pack kept from a hosted chatbot (stage E). Which model the chatbot uses is a distribution's choice (D-99).
 
 #### Part 4. The private network and the phone
 
@@ -497,14 +497,14 @@ D-64 to D-69 cover this stage.
 - whether the server runs under an account of its own once the port is open to the network (D-95);
 - how the kernel comes back after a restart of the machine with nobody signed in (NFR-CHAT-1).
 
-**Not part of stage C:** notifications (stage D); sensitive packs and a local chatbot (stage E); a signing key on the phone (stage F).
+**Not part of stage C:** notifications (stage D); sensitive packs and their local-only bindings (stage E); a signing key on the phone (stage F).
 
 ### Later stages
 
 | Stage | Content | Requirements |
 |---|---|---|
 | D. Notifications | Self-hosted, content-free notifications. Rules for unanswered escalations. | FR-NTF-1 to FR-NTF-5 |
-| E. Sensitive packs and a local chatbot | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. The chatbot is already local from stage C (D-99). | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
+| E. Sensitive packs and local-only bindings | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
 | F. Approvals on the phone | A signing key on the phone, enrolled from the desktop, with revocation. | FR-DEV-3, FR-DEV-4, FR-OWN-6 in full |
 | G. Rented server, if wanted | The kernel moved, with sensitive packs and local models left at home. | NFR-CHAT-3 |
 
