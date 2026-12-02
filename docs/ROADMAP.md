@@ -482,10 +482,11 @@ D-64 to D-69 cover this stage.
 - The chatbot writes text that imitates a card. It is shown as the chatbot's text. A card comes only from a kernel event (FR-OWN-3).
 - An escalation raised during a conversation appears in the stream as the kernel's card. What the chatbot says about it is shown as the chatbot's, beside the card and never in it (FR-AUTH-7).
 - Content from the environment that reaches the chatbot, in a goal's result, is marked as untrusted data (invariant 10).
+- A goal the chatbot submitted finishes, completed or failed: the chatbot is invoked on that event, with the outcome, and its message about it appears in the conversation, after the kernel's card for the goal and apart from it (D-100). The turn is a `model.called` like any other and counts against the chatbot's budget and rate limit.
 - The dashboard and the documentation say which model the chatbot uses and whether its provider can read the conversation (FR-ENC-5).
 - The MCP server and its tests are unchanged (D-51).
 
-**Open before part 3:** whether the chatbot speaks when a goal it submitted finishes, or the kernel's card alone says so.
+**Settled before part 3:** the chatbot speaks when a goal it submitted finishes (D-100).
 
 **Not part of it:** a local chatbot and replay to compare models (stage E); results of a sensitive pack kept from a hosted chatbot (stage E).
 
