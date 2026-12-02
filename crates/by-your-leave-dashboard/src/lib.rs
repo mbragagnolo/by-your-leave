@@ -13,9 +13,17 @@
 //!   browser send anything that counts. A request whose `Host` is not the
 //!   server's own address, whose `Origin` is another, or that the browser
 //!   marks as coming from another site, is refused all the same.
-//! - **What it offers.** Only reads: the status, the escalations, a goal's
-//!   tree, a search of the log and the trace of an event (FR-OWN-4). In part
-//!   1 nothing it sends the kernel changes anything there.
+//! - **What it offers.** The kernel's reads: the status, the escalations, a
+//!   goal's tree, a search of the log and the trace of an event (FR-OWN-4).
+//!   Of what changes something, only what decides nothing (D-65, part 2):
+//!   entering a goal, filing one under an open root, cancelling a goal and
+//!   engaging the kill switch.
+//! - **Decisions.** An escalation's answer and the release of the kill
+//!   switch are handed over to `byleave` (D-94): the server checks that the
+//!   page asked for an option of a pending escalation, or for the release of
+//!   an engaged switch, and starts `byleave` in a window of its own, with
+//!   the server's own data folder. `byleave` asks the kernel, shows the
+//!   kernel's view and signs. The server sends no decision itself.
 //! - **Changes.** The server holds one subscription to the kernel's events
 //!   and passes a summary of each to every open page, on a connection the
 //!   page keeps open. Neither asks again on a timer (invariant 11). When the
@@ -27,7 +35,8 @@
 
 use by_your_leave_protocol::human::{HumanRequest, HumanResponse};
 use serde_json::{Value, json};
-use std::io::Write;
+use std::ffi::OsString;
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -70,12 +79,92 @@ impl Kernel for PipeKernel {
 }
 
 /// The server's settings.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Options {
     /// A folder of pages to serve instead of the built-in ones (D-93).
     pub pages: Option<PathBuf>,
     /// The port on the loopback address; 0 for any free one.
     pub port: u16,
+    /// What starts `byleave` for a decision (D-94). Without one, a decision
+    /// is refused and starts nothing.
+    pub launcher: Option<Arc<dyn Launcher>>,
+}
+
+/// What a page may hand over to `byleave` (D-94): what is decided, and
+/// nothing else. No note, no command, no path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Handover {
+    /// Answer a pending escalation with one of its options.
+    Answer { escalation: String, answer: String },
+    /// Release the kill switch.
+    Release,
+}
+
+/// Starts `byleave` for a hand-over. The real one is [`ByleaveLauncher`];
+/// tests use a stand-in.
+pub trait Launcher: Send + Sync + 'static {
+    fn launch(&self, handover: &Handover) -> Result<(), String>;
+}
+
+/// The reason `byleave` gives the kernel for a release from the dashboard.
+/// Fixed: nothing the page sends becomes text in the log through it.
+pub const RELEASE_REASON: &str = "released from the dashboard";
+
+/// `byleave` on this computer, for the server's own data folder.
+pub struct ByleaveLauncher {
+    /// The `byleave` program.
+    pub exe: PathBuf,
+    /// The data folder the server was started with.
+    pub data: PathBuf,
+}
+
+impl ByleaveLauncher {
+    /// The arguments `byleave` is started with: each one its own, with no
+    /// command interpreter between. `--window` has it take the new window's
+    /// console and wait for the owner before it closes.
+    pub fn args(&self, handover: &Handover) -> Vec<OsString> {
+        let mut args: Vec<OsString> = match handover {
+            Handover::Answer { escalation, answer } => vec![
+                "answer".into(),
+                "--data".into(),
+                self.data.clone().into(),
+                escalation.into(),
+                answer.into(),
+            ],
+            Handover::Release => vec![
+                "release".into(),
+                "--data".into(),
+                self.data.clone().into(),
+                "--reason".into(),
+                RELEASE_REASON.into(),
+            ],
+        };
+        args.push("--window".into());
+        args
+    }
+}
+
+impl Launcher for ByleaveLauncher {
+    fn launch(&self, handover: &Handover) -> Result<(), String> {
+        use std::process::{Command, Stdio};
+        let mut command = Command::new(&self.exe);
+        command
+            .args(self.args(handover))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // A console window of its own on the owner's desktop.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+            command.creation_flags(CREATE_NEW_CONSOLE);
+        }
+        command
+            .spawn()
+            .map(drop)
+            .map_err(|e| format!("start {}: {e}", self.exe.display()))
+    }
 }
 
 /// A running dashboard server.
@@ -107,6 +196,7 @@ impl Dashboard {
             once: Mutex::new(Some(once)),
             session: Mutex::new(None),
             pages: options.pages,
+            launcher: options.launcher,
         });
         let server = Arc::new(server);
         let accept = {
@@ -160,6 +250,7 @@ struct Shared {
     /// The session token the link gave, once it has been used.
     session: Mutex<Option<String>>,
     pages: Option<PathBuf>,
+    launcher: Option<Arc<dyn Launcher>>,
 }
 
 // -- the one subscription --------------------------------------------------
@@ -412,7 +503,7 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn handle(shared: &Shared, request: tiny_http::Request) {
+fn handle(shared: &Shared, mut request: tiny_http::Request) {
     if let Some(why) = foreign(shared, &request) {
         let _ = request.respond(refuse(403, why));
         return;
@@ -468,14 +559,205 @@ fn handle(shared: &Shared, request: tiny_http::Request) {
                 },
             )
         }
+        (Post, "/api/goals") => match body(&mut request) {
+            Ok(b) => act(shared, goal_request(&b)),
+            Err(a) => a,
+        },
+        (Post, "/api/cancel") => match body(&mut request) {
+            Ok(b) => act(
+                shared,
+                fields(&b, &["goal", "reason"], &["goal", "reason"]).map(|f| {
+                    HumanRequest::CancelGoal {
+                        goal: f.get("goal"),
+                        reason: f.get("reason"),
+                    }
+                }),
+            ),
+            Err(a) => a,
+        },
+        (Post, "/api/kill") => match body(&mut request) {
+            Ok(b) => act(
+                shared,
+                fields(&b, &["reason"], &["reason"]).map(|f| HumanRequest::EngageKillSwitch {
+                    reason: f.get("reason"),
+                }),
+            ),
+            Err(a) => a,
+        },
+        (Post, "/api/handover") => match body(&mut request) {
+            Ok(b) => handover(shared, &b),
+            Err(a) => a,
+        },
         (
             _,
             "/api/events" | "/api/reconnect" | "/api/status" | "/api/tree" | "/api/trace"
-            | "/api/search",
-        ) => refuse(405, "in part 1 the dashboard only reads"),
+            | "/api/search" | "/api/goals" | "/api/cancel" | "/api/kill" | "/api/handover",
+        ) => refuse(405, "not with that method"),
         _ => refuse(404, "no such route"),
     };
     let _ = request.respond(reply);
+}
+
+/// The most a page sends in one request.
+const BODY_LIMIT: u64 = 16 * 1024;
+
+/// A request's body: one JSON object, of a bounded size.
+fn body(request: &mut tiny_http::Request) -> Result<Value, Answer> {
+    let mut raw = Vec::new();
+    request
+        .as_reader()
+        .take(BODY_LIMIT + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| refuse(400, &format!("read the request: {e}")))?;
+    if raw.len() as u64 > BODY_LIMIT {
+        return Err(refuse(413, "the request is too large"));
+    }
+    match serde_json::from_slice::<Value>(&raw) {
+        Ok(v) if v.is_object() => Ok(v),
+        _ => Err(refuse(400, "the request is one JSON object")),
+    }
+}
+
+/// The fields of a body: strings, among those `allowed`, with the
+/// `required` ones present and not empty.
+struct Fields(serde_json::Map<String, Value>);
+
+impl Fields {
+    fn get(&self, name: &str) -> String {
+        self.0[name].as_str().unwrap_or_default().to_owned()
+    }
+
+    fn maybe(&self, name: &str) -> Option<String> {
+        self.0
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+}
+
+fn fields(body: &Value, allowed: &[&str], required: &[&str]) -> Result<Fields, String> {
+    let map = body.as_object().cloned().unwrap_or_default();
+    if let Some(k) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        return Err(format!("`{k}` is not a field of this request"));
+    }
+    if let Some((k, _)) = map.iter().find(|(_, v)| !v.is_string() && !v.is_null()) {
+        return Err(format!("`{k}` is text"));
+    }
+    if let Some(k) = required.iter().find(|k| {
+        map.get(**k)
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+    }) {
+        return Err(format!("`{k}` is needed"));
+    }
+    Ok(Fields(map))
+}
+
+/// A goal entered on a page: submitted, or filed under an open root. The
+/// human channel records the human as its actor (FR-OWN-5).
+fn goal_request(body: &Value) -> Result<HumanRequest, String> {
+    let f = fields(
+        body,
+        &["description", "pack", "project", "under"],
+        &["description"],
+    )?;
+    Ok(match f.maybe("under") {
+        Some(under) => HumanRequest::FileGoal {
+            under,
+            description: f.get("description"),
+            project: f.maybe("project"),
+            simulate: false,
+            pack: f.maybe("pack"),
+        },
+        None => HumanRequest::SubmitGoal {
+            description: f.get("description"),
+            project: f.maybe("project"),
+            simulate: false,
+            pack: f.maybe("pack"),
+        },
+    })
+}
+
+/// Send the kernel a change the page asked for, one that decides nothing.
+fn act(shared: &Shared, request: Result<HumanRequest, String>) -> Answer {
+    match request {
+        Ok(r) => ask_kernel(shared, r),
+        Err(why) => refuse(400, &why),
+    }
+}
+
+/// A decision, handed over to `byleave` (D-94). Only the identifier of a
+/// pending escalation with one of its options, or the release of an engaged
+/// kill switch: anything else is refused and starts nothing.
+fn handover(shared: &Shared, body: &Value) -> Answer {
+    const WHAT: &str = "a decision is an escalation's identifier and one of its options, or \
+                        `{\"release\": true}`, and nothing else";
+    let map = body.as_object().cloned().unwrap_or_default();
+    let wanted = if map.len() == 1 && map.get("release") == Some(&Value::Bool(true)) {
+        Handover::Release
+    } else {
+        match fields(body, &["escalation", "answer"], &["escalation", "answer"]) {
+            Ok(f) => Handover::Answer {
+                escalation: f.get("escalation"),
+                answer: f.get("answer"),
+            },
+            Err(why) => return refuse(400, &format!("{why}: {WHAT}")),
+        }
+    };
+    let Some(launcher) = &shared.launcher else {
+        return refuse(501, "this server has no `byleave` to hand a decision to");
+    };
+    // What is pending now, from the kernel.
+    let status = match shared.kernel.request(HumanRequest::Status) {
+        Ok(HumanResponse::Ok { result }) => result,
+        Ok(HumanResponse::Error { message }) => return refuse(502, &message),
+        Ok(HumanResponse::Event { .. }) => {
+            return refuse(502, "the kernel sent an event for a status");
+        }
+        Err(e) => {
+            shared.hub.ask();
+            return json_answer(503, &json!({ "error": e, "connected": false }));
+        }
+    };
+    match &wanted {
+        Handover::Answer { escalation, answer } => {
+            let pending = status["escalations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|e| e["id"].as_str() == Some(escalation.as_str()));
+            let Some(pending) = pending else {
+                return refuse(409, "no escalation of that identifier is waiting");
+            };
+            let options: Vec<&str> = pending["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if !options.contains(&answer.as_str()) {
+                return refuse(400, "that is not one of the escalation's options");
+            }
+            // It goes to `byleave` as an argument of its own; one that reads
+            // as a flag would not be taken as the answer.
+            if answer.starts_with('-') {
+                return refuse(
+                    400,
+                    "an option that starts with `-` is answered with `byleave answer`",
+                );
+            }
+        }
+        Handover::Release => {
+            if status["kill_switch"].is_null() {
+                return refuse(409, "the kill switch is not engaged");
+            }
+        }
+    }
+    match launcher.launch(&wanted) {
+        Ok(()) => json_answer(202, &json!({ "handed_over": true })),
+        Err(e) => refuse(500, &e),
+    }
 }
 
 /// The link `byleave` opened: its secret works once. The page is sent to
@@ -500,9 +782,13 @@ fn open_link(shared: &Shared, url: &str) -> Answer {
     }
 }
 
-/// Send the kernel a read and pass its answer on.
 fn read(shared: &Shared, request: HumanRequest) -> Answer {
-    debug_assert!(is_read(&request));
+    ask_kernel(shared, request)
+}
+
+/// Send the kernel a request and pass its answer on.
+fn ask_kernel(shared: &Shared, request: HumanRequest) -> Answer {
+    debug_assert!(may_send(&request));
     match shared.kernel.request(request) {
         Ok(HumanResponse::Ok { result }) => json_answer(200, &result),
         Ok(HumanResponse::Error { message }) => refuse(400, &message),
@@ -515,8 +801,10 @@ fn read(shared: &Shared, request: HumanRequest) -> Answer {
     }
 }
 
-/// The requests the server sends the kernel: reads only, in part 1.
-pub fn is_read(request: &HumanRequest) -> bool {
+/// The requests the server sends the kernel: its reads, and the changes
+/// that decide nothing (D-65). None of the operations D-65 has signed is
+/// among them; those are `byleave`'s (D-94).
+pub fn may_send(request: &HumanRequest) -> bool {
     matches!(
         request,
         HumanRequest::Status
@@ -524,6 +812,10 @@ pub fn is_read(request: &HumanRequest) -> bool {
             | HumanRequest::Trace { .. }
             | HumanRequest::SearchLog { .. }
             | HumanRequest::Subscribe { .. }
+            | HumanRequest::SubmitGoal { .. }
+            | HumanRequest::FileGoal { .. }
+            | HumanRequest::CancelGoal { .. }
+            | HumanRequest::EngageKillSwitch { .. }
     )
 }
 

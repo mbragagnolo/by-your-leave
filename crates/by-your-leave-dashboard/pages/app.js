@@ -1,4 +1,4 @@
-// The dashboard's plain pages (stage C part 1, D-93).
+// The dashboard's plain pages (stage C, D-93, D-94).
 //
 // Rules this file keeps, which the server's tests check:
 // - Every text from the kernel is set as text (`textContent`, text nodes):
@@ -7,6 +7,10 @@
 // - Nothing runs on a timer. The page reads one stream of changes from its
 //   server and asks for the status when a change arrives; when the stream
 //   ends it says so and waits for the owner to reconnect.
+// - A decision is never made here. A card's option and the release of the
+//   kill switch are handed to `byleave`, which shows what the kernel
+//   prepared and signs it (D-94); the card changes only when the kernel's
+//   events say so.
 'use strict';
 
 const SESSION = 'byleave-session';
@@ -86,11 +90,13 @@ function table(headings, rows) {
 // -- the server ------------------------------------------------------------
 
 async function api(path, options = {}) {
-  const r = await fetch(path, {
-    ...options,
-    cache: 'no-store',
-    headers: { Authorization: 'Bearer ' + session },
-  });
+  const headers = { Authorization: 'Bearer ' + session };
+  const init = { method: options.method || 'GET', cache: 'no-store', headers };
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(options.body);
+  }
+  const r = await fetch(path, init);
   const body = await r.json().catch(() => ({ error: r.statusText }));
   if (!r.ok) {
     const e = new Error(body.error || r.statusText);
@@ -182,6 +188,7 @@ function onFrame(frame) {
 const listeners = new Set();
 function changed(summary) {
   for (const l of listeners) l(summary);
+  // The views with a form are not drawn again under the owner's typing.
   if (route.view === 'overview' || route.view === 'goal') refresh();
 }
 
@@ -221,6 +228,9 @@ async function draw() {
     if (route.view === 'goal') view = await goalView(route.id);
     else if (route.view === 'event') view = await traceView(route.id);
     else if (route.view === 'log') view = logView();
+    else if (route.view === 'new') view = await newGoalView();
+    else if (route.view === 'kill') view = killView();
+    else if (route.view === 'cancel') view = cancelView(route.id);
     else view = await overview();
     if (connected) main.replaceChildren(view);
   } catch (e) {
@@ -229,9 +239,22 @@ async function draw() {
   }
 }
 
+// What the owner handed to `byleave` from this page, by escalation, and the
+// last thing a hand-over or an action said: shown until the kernel's events
+// change the view.
+const handedOver = new Map();
+let said = null;
+
+function saying() {
+  return said ? el('div', { class: said.bad ? 'notice' : 'note' }, text(said.text)) : '';
+}
+
 async function overview() {
   const s = await api('/api/status');
+  const pending = new Set(s.escalations.map((e) => e.id));
+  for (const id of handedOver.keys()) if (!pending.has(id)) handedOver.delete(id);
   return el('div', {},
+    saying(),
     killSwitch(s.kill_switch),
     el('section', {}, el('h2', {}, 'Escalations waiting for you'),
       s.escalations.length
@@ -245,8 +268,26 @@ async function overview() {
 function killSwitch(reason) {
   return el('section', {}, el('h2', {}, 'Kill switch'),
     reason
-      ? el('p', { class: 'kill engaged' }, 'Engaged: ', text(reason))
-      : el('p', { class: 'kill' }, 'Not engaged.'));
+      ? el('div', {},
+        el('p', { class: 'kill engaged' }, 'Engaged: ', text(reason)),
+        el('p', {}, el('button', { type: 'button', onclick: () => handOver({ release: true }, 'the release of the kill switch') }, 'Release…'),
+          ' ', el('span', { class: 'muted' }, 'Releasing it is a decision: it opens byleave, which signs it.')))
+      : el('div', {},
+        el('p', { class: 'kill' }, 'Not engaged.'),
+        el('p', {}, el('button', { type: 'button', onclick: () => go('kill') }, 'Engage…'))));
+}
+
+// A decision, handed to `byleave` in a window of its own (D-94). The page
+// sends what is decided and nothing else.
+async function handOver(body, what) {
+  try {
+    await api('/api/handover', { method: 'POST', body });
+    if (body.escalation) handedOver.set(body.escalation, body.answer);
+    said = { text: `byleave is open in a window of its own for ${what}. Confirm there; until you do, nothing is decided.` };
+  } catch (e) {
+    said = { text: e.message, bad: true };
+  }
+  refresh();
 }
 
 function goalsTable(goals) {
@@ -287,8 +328,8 @@ function daysTable(days) {
       el('td', {}, limit(d.used_actions, d.actions)))));
 }
 
-// A pending escalation, drawn from its kind and its fields. In part 1 it
-// offers no action: its options are listed, not offered.
+// A pending escalation, drawn from its kind and its fields. Its options are
+// offered as buttons; choosing one hands it to `byleave` (D-94).
 const KINDS = { action: 'An action waits for your approval', question: 'A role asks you', review: 'Work failed its checks', task_failed: 'A task failed' };
 const QUOTING = ['review', 'task_failed'];
 
@@ -300,7 +341,6 @@ function card(e) {
   row('Pack', e.pack ? text(e.pack) : el('span', { class: 'muted' }, 'the kernel'));
   row('Role', text(e.role));
   row('Goal', goalLink(e.goal));
-  if (e.options && e.options.length) row('Options', text(e.options.join(' · ')));
   if (e.arguments !== null && e.arguments !== undefined) row('Arguments', text(JSON.stringify(e.arguments, null, 2), 'pre'));
   if (e.basis) row('Basis', text(e.basis));
   const quoted = e.quoted || [];
@@ -313,14 +353,32 @@ function card(e) {
       ? el('div', { class: 'quoted' }, el('div', { class: 'quoted-label' }, 'A role\'s words, quoted'), quoted.map((q) => text(q, 'p')))
       : '',
     el('dl', {}, rows),
-    el('p', { class: 'muted' }, 'Answer it with ', el('code', {}, 'byleave answer'), '. ', eventLink(e.id, 'Trace')));
+    choices(e),
+    el('p', { class: 'muted' }, eventLink(e.id, 'Trace')));
+}
+
+function choices(e) {
+  const options = e.options || [];
+  if (!options.length) {
+    return el('p', { class: 'muted' }, 'It has no options to choose from: answer it with ', el('code', {}, 'byleave answer'), '.');
+  }
+  const chosen = handedOver.get(e.id);
+  return el('div', { class: 'choices' },
+    el('p', {}, options.map((o) => el('button', { type: 'button', onclick: () => handOver({ escalation: e.id, answer: o }, `the answer \u201c${plain(o)}\u201d`) }, plain(o)))),
+    chosen !== undefined
+      ? el('p', { class: 'note' }, 'Handed to byleave: ', text(chosen), '. It waits for you there.')
+      : el('p', { class: 'muted' }, 'A choice opens byleave in a window of its own. It shows what the kernel prepared and, with a device enrolled, Windows Hello asks you to confirm.'));
 }
 
 async function goalView(id) {
   const tree = await api('/api/tree?goal=' + encodeURIComponent(id));
   const log = await api('/api/search?limit=200&goal=' + encodeURIComponent(id));
+  const g = tree.goal || {};
+  const open = !['completed', 'failed', 'cancelled'].includes(g.status);
   return el('div', { class: 'tree' },
+    saying(),
     el('h2', {}, 'Goal ', el('span', { class: 'id' }, plain(id))),
+    open ? el('p', {}, el('button', { type: 'button', onclick: () => go('cancel', id) }, 'Cancel this goal…')) : '',
     goalNode(tree),
     el('h2', {}, 'Its events, and those of the goals beneath it'),
     eventsTable(log.events),
@@ -398,9 +456,92 @@ function logView() {
   return el('div', {}, el('h2', {}, 'Log'), form, fresh, results);
 }
 
+// A goal entered here: the human is its actor (FR-OWN-5). Filed under an
+// open root, it counts toward that root's budgets.
+async function newGoalView() {
+  const s = await api('/api/status');
+  const packs = (s.packs || []).map((p) => p.pack).filter((p) => p !== 'orchestrator');
+  const roots = (s.open_roots || []).filter((r) => r.open);
+  const description = el('textarea', { name: 'description', placeholder: 'What should be done' });
+  const pack = el('select', { name: 'pack' },
+    el('option', {}, 'Any: the orchestrator routes it, or the one pack'),
+    packs.map((p) => el('option', {}, plain(p))));
+  const under = el('select', { name: 'under' },
+    el('option', {}, 'No open root'),
+    roots.map((r) => el('option', {}, short(r.id) + ' ' + plain(r.description))));
+  const project = el('input', { name: 'project', placeholder: 'project (optional)' });
+  const result = el('div', {});
+  async function enter(ev) {
+    ev.preventDefault();
+    if (!description.value.trim()) {
+      result.replaceChildren(el('div', { class: 'notice' }, 'Say what the goal is.'));
+      return;
+    }
+    const body = { description: description.value };
+    if (pack.selectedIndex > 0) body.pack = packs[pack.selectedIndex - 1];
+    if (under.selectedIndex > 0) body.under = roots[under.selectedIndex - 1].id;
+    if (project.value.trim()) body.project = project.value.trim();
+    try {
+      const r = await api('/api/goals', { method: 'POST', body });
+      description.value = '';
+      result.replaceChildren(el('p', { class: 'note' }, 'Goal entered: ', goalLink(r.goal), '.'));
+    } catch (e) {
+      result.replaceChildren(el('div', { class: 'notice' }, text(e.message)));
+    }
+  }
+  return el('div', {},
+    el('h2', {}, 'New goal'),
+    el('form', { class: 'act', onsubmit: enter },
+      el('label', {}, 'Goal', description),
+      el('label', {}, 'Pack', pack),
+      el('label', {}, 'Filed under', under),
+      el('label', {}, 'Project', project),
+      el('p', {}, el('button', { type: 'submit' }, 'Enter the goal'))),
+    result);
+}
+
+// Engaging the kill switch decides nothing: it only stops (D-65).
+function killView() {
+  return reasonForm('Engage the kill switch', 'No action executes until it is released.', 'Engage',
+    (reason) => api('/api/kill', { method: 'POST', body: { reason } }), 'The kill switch is engaged.');
+}
+
+function cancelView(id) {
+  return reasonForm('Cancel goal ' + short(id), 'The goal and the goals beneath it are withdrawn.', 'Cancel the goal',
+    (reason) => api('/api/cancel', { method: 'POST', body: { goal: id, reason } }), 'The goal is cancelled.');
+}
+
+function reasonForm(title, about, label, send, done) {
+  const reason = el('input', { name: 'reason', placeholder: 'why' });
+  const result = el('div', {});
+  async function submit(ev) {
+    ev.preventDefault();
+    if (!reason.value.trim()) {
+      result.replaceChildren(el('div', { class: 'notice' }, 'Give a reason: it is logged.'));
+      return;
+    }
+    try {
+      await send(reason.value.trim());
+      said = { text: done };
+      go('overview');
+    } catch (e) {
+      result.replaceChildren(el('div', { class: 'notice' }, text(e.message)));
+    }
+  }
+  return el('div', {},
+    el('h2', {}, title),
+    el('p', { class: 'muted' }, about),
+    el('form', { class: 'act', onsubmit: submit },
+      el('label', {}, 'Reason', reason),
+      el('p', {}, el('button', { type: 'submit' }, label), ' ',
+        el('button', { type: 'button', onclick: () => go('overview') }, 'Back'))),
+    result);
+}
+
 // -- start -----------------------------------------------------------------
 
-document.getElementById('nav-overview').addEventListener('click', () => go('overview'));
+document.getElementById('nav-overview').addEventListener('click', () => { said = null; go('overview'); });
+document.getElementById('nav-new').addEventListener('click', () => go('new'));
 document.getElementById('nav-log').addEventListener('click', () => go('log'));
 
 if (!session) {

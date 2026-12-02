@@ -361,7 +361,7 @@ D-64 to D-69 cover this stage.
 
 ### Stage C. Private dashboard and phone chat
 
-**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Part 1 is built (B-108); parts 2 to 4 are not. Parts 1 to 4 build toward 0.17.0, as the product owner set when v0.16.0 was tagged (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's build list and exit criteria are written when its open points are settled with the product owner.
+**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 and 2 are built (B-108, B-109); parts 3 and 4 are not. Parts 1 to 4 build toward 0.17.0, as the product owner set when v0.16.0 was tagged (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's build list and exit criteria are written when its open points are settled with the product owner.
 
 **Background:**
 - The human channel is a pipe that only the owner's account can open, and every front end is a separate client of it (D-32). The dashboard's server is one more client, running as the owner, as `byleave` does (D-95). The kernel gains no listener on the network (D-25) and no third channel.
@@ -438,6 +438,8 @@ D-64 to D-69 cover this stage.
 **Not part of it:** any action from a page (part 2); the chat (part 3); a listener beyond this computer (part 4).
 
 #### Part 2. Actions from the dashboard (D-94)
+
+**Status:** built, toward 0.17.0 (B-109). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part2_exit_criteria.rs`, against a stand-in kernel and a stand-in for `byleave` on every platform, and in `tests/chat_c2_dashboard.rs`, against the real kernel and the real `byleave` on Windows, with no device enrolled. The cards' buttons as a real browser draws them are checked by part 1's ignored browser test. Not done yet: the manual check, an action approved from the dashboard with the Windows Hello prompt, and a hand-over abandoned at the prompt.
 
 **Build:**
 - entering a goal directly, filing one under an open root, cancelling a goal, and engaging the kill switch, from the pages;
