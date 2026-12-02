@@ -1,0 +1,39 @@
+:root {
+  color-scheme: light dark;
+  --line: #8884;
+  --muted: #888;
+  --warn: #b45309;
+  --bad: #b91c1c;
+  --good: #15803d;
+}
+body { font: 14px/1.45 system-ui, sans-serif; margin: 0; }
+header { display: flex; gap: 1rem; align-items: center; padding: .5rem 1rem; border-bottom: 1px solid var(--line); }
+header h1 { font-size: 1rem; margin: 0; }
+nav { display: flex; gap: .5rem; }
+#connection { margin-left: auto; }
+#connection.connected { color: var(--good); }
+#connection.disconnected { color: var(--bad); }
+main { padding: 1rem; max-width: 80rem; }
+section { margin-bottom: 1.5rem; }
+h2 { font-size: 1rem; border-bottom: 1px solid var(--line); padding-bottom: .25rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: .25rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; }
+.muted { color: var(--muted); }
+.id { font-family: ui-monospace, monospace; font-size: 12px; }
+button.link { background: none; border: none; padding: 0; color: LinkText; text-decoration: underline; cursor: pointer; font: inherit; }
+/* Text a model or the environment wrote: isolated, so it cannot reorder what is around it. */
+.text { unicode-bidi: isolate; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre.text { font-family: ui-monospace, monospace; font-size: 12px; margin: 0; max-height: 20rem; overflow: auto; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(22rem, 1fr)); gap: 1rem; }
+.card { border: 1px solid var(--line); border-radius: 6px; padding: .75rem; }
+.card h3 { margin: 0 0 .5rem; font-size: .95rem; }
+.card dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem .75rem; margin: 0; }
+.card dt { color: var(--muted); }
+.card dd { margin: 0; }
+.quoted { border: 1px dashed var(--warn); border-radius: 4px; padding: .25rem .5rem; margin: .5rem 0; }
+.quoted-label { color: var(--warn); font-size: 12px; }
+.kill.engaged { color: var(--bad); font-weight: 600; }
+.notice { padding: 1rem; border: 1px solid var(--bad); border-radius: 6px; }
+.tree ul { list-style: none; padding-left: 1.25rem; border-left: 1px solid var(--line); }
+form.search { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem; }

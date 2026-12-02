@@ -302,6 +302,10 @@ pub struct StatusView {
     /// goals filed under it and its spend against its own budgets.
     #[serde(default)]
     pub open_roots: Vec<OpenRootView>,
+    /// The `seq` of the last event in the log when the status was read: a
+    /// front end subscribes after it to hear only what comes next.
+    #[serde(default)]
+    pub last_seq: u64,
 }
 
 /// An open root's own budgets (D-80). A value left out is not set by this
