@@ -462,7 +462,7 @@ D-64 to D-69 cover this stage.
 #### Part 3. The chatbot and the chat view (D-90)
 
 **Build:**
-- the chatbot in the installation's configuration, a model binding and instructions, hosted by the kernel in the agent sandbox;
+- the chatbot in the installation's configuration, a model binding and instructions, hosted by the kernel in the agent sandbox; the binding the owner uses is `qwen2.5:7b` on Ollama (D-99);
 - a human-channel operation that says something to the chatbot, and events for the owner's message and the chatbot's reply;
 - the chatbot's requests passing the filter a model client's pass (D-57), with a budget and a rate limit of its own;
 - its context assembled from the logged conversation, the oldest turns left out when it would pass the model's limit;
@@ -485,7 +485,7 @@ D-64 to D-69 cover this stage.
 
 **Open before part 3:** whether the chatbot speaks when a goal it submitted finishes, or the kernel's card alone says so.
 
-**Not part of it:** a local chatbot and replay to compare models (stage E); results of a sensitive pack kept from a hosted chatbot (stage E).
+**Not part of it:** replay to compare models (stage E); results of a sensitive pack kept from a hosted chatbot (stage E). The chatbot is local from the start (D-99).
 
 #### Part 4. The private network and the phone
 
@@ -504,7 +504,7 @@ D-64 to D-69 cover this stage.
 | Stage | Content | Requirements |
 |---|---|---|
 | D. Notifications | Self-hosted, content-free notifications. Rules for unanswered escalations. | FR-NTF-1 to FR-NTF-5 |
-| E. Sensitive packs and a local chatbot | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
+| E. Sensitive packs and a local chatbot | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. The chatbot is already local from stage C (D-99). | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
 | F. Approvals on the phone | A signing key on the phone, enrolled from the desktop, with revocation. | FR-DEV-3, FR-DEV-4, FR-OWN-6 in full |
 | G. Rented server, if wanted | The kernel moved, with sensitive packs and local models left at home. | NFR-CHAT-3 |
 
