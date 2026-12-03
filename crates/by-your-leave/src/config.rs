@@ -83,6 +83,9 @@ struct ConfigFile {
     /// The learner (FR-LRN-1), if the installation has one.
     #[serde(default)]
     learner: Option<LearnerFile>,
+    /// The chatbot (D-90), if the installation has one.
+    #[serde(default)]
+    chatbot: Option<ChatbotFile>,
     /// The name and email of every commit the kernel makes or causes (D-74).
     #[serde(default)]
     commit_identity: CommitIdentity,
@@ -174,6 +177,50 @@ struct OrchestratorFile {
 /// the name.
 pub const ORCHESTRATOR: &str = "orchestrator";
 
+/// The chatbot as the configuration file gives it (D-90): a model or a
+/// handler, its instructions, and its limits. Everything else about it is
+/// fixed: it is woken by what the owner says to it and by the end of a goal
+/// it submitted (D-100), it is granted no tool, and what it asks for is
+/// filtered as a model client's requests are (D-57).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChatbotFile {
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    handler: Option<String>,
+    #[serde(default)]
+    instructions: String,
+    #[serde(default)]
+    instructions_file: Option<PathBuf>,
+    #[serde(default)]
+    clock: bool,
+    #[serde(default)]
+    day: ClientDay,
+    #[serde(default = "default_goals_per_hour")]
+    goals_per_hour: u64,
+    #[serde(default = "default_turns_per_hour")]
+    turns_per_hour: u64,
+}
+
+fn default_turns_per_hour() -> u64 {
+    60
+}
+
+/// The reserved scope of the chatbot's events, and the client name it acts
+/// under (D-90). No pack and no model client may take it.
+pub const CHATBOT: &str = "chatbot";
+
+/// The chatbot's limits (D-90, FR-MCP-4): its daily budgets, over its own
+/// turns and every goal it submitted; the goals it may submit in an hour,
+/// as a model client's; and the turns it may take in an hour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatbotLimits {
+    pub day: ClientDay,
+    pub goals_per_hour: u64,
+    pub turns_per_hour: u64,
+}
+
 /// The installation's configuration and the packs it runs.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -242,6 +289,9 @@ pub struct Config {
     pub learn_after_failures: u32,
     /// Who every commit the kernel makes or causes is by (D-74).
     pub commit_identity: CommitIdentity,
+    /// The chatbot's limits, when there is a chatbot (D-90). Its role is the
+    /// pack `chatbot`'s.
+    pub chatbot: Option<ChatbotLimits>,
 }
 
 /// One pack as the kernel runs it (FR-PACK-1): its roles, criteria and
@@ -402,6 +452,11 @@ pub struct ModelBinding {
     /// Passed to the adapter as is: model id, token limit and the like.
     pub settings: Value,
     pub price: Price,
+    /// The model's context limit, in tokens: input and output together
+    /// (D-99). The kernel keeps the chatbot's input within it (FR-BOT-3); a
+    /// binding the chatbot uses must state it.
+    #[serde(default)]
+    pub context_tokens: Option<u64>,
 }
 
 /// Price in millionths of a US dollar per million tokens.
@@ -590,6 +645,10 @@ pub struct RoleConfig {
     /// one file of a skill. Never set by a pack.
     #[serde(skip)]
     pub learns: bool,
+    /// The chatbot's role (D-90): its work is a reply to the owner and the
+    /// requests it makes. Never set by a pack.
+    #[serde(skip)]
+    pub chats: bool,
 }
 
 fn default_max_attempts() -> u32 {
@@ -611,6 +670,33 @@ fn default_max_failed_checks() -> u32 {
 fn default_max_goal_depth() -> u32 {
     3
 }
+
+/// The chatbot's work (D-90): what it says to the owner, and the requests it
+/// makes of the kernel, each a client-channel operation. The schema checks
+/// only their shape; which are allowed is the kernel's filter (D-57), which
+/// refuses and logs the rest.
+pub fn chat_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "reply": { "type": "string", "minLength": 1 },
+            "requests": {
+                "type": "array",
+                "maxItems": MAX_CHAT_REQUESTS,
+                "items": {
+                    "type": "object",
+                    "properties": { "op": { "type": "string", "minLength": 1 } },
+                    "required": ["op"]
+                }
+            }
+        },
+        "required": ["reply"],
+        "additionalProperties": false
+    })
+}
+
+/// Requests the chatbot may make in one reply.
+pub const MAX_CHAT_REQUESTS: usize = 8;
 
 /// The orchestrator's work: goals, each for one pack (D-46), in an order
 /// if `after` gives one (D-79). Which packs exist, and that `after` names
@@ -742,6 +828,8 @@ impl RoleConfig {
     pub fn work_schema(&self) -> Value {
         if self.routes {
             routing_schema()
+        } else if self.chats {
+            chat_schema()
         } else if self.learns {
             learning_schema()
         } else if self.checks.is_some() {
@@ -837,6 +925,7 @@ impl Config {
             clients: file.clients,
             learn_after_failures: 0,
             commit_identity: file.commit_identity,
+            chatbot: None,
         };
         config.check()?;
         if names.iter().any(|n| n == ORCHESTRATOR) {
@@ -847,6 +936,11 @@ impl Config {
         if names.iter().any(|n| n == LEARNER) {
             return Err(format!(
                 "config: `{LEARNER}` is the learner's name; no pack may take it"
+            ));
+        }
+        if names.iter().any(|n| n == CHATBOT) {
+            return Err(format!(
+                "config: `{CHATBOT}` is the chatbot's name; no pack may take it"
             ));
         }
         if inline {
@@ -892,7 +986,77 @@ impl Config {
             let pack = config.learner_pack(l, base)?;
             config.packs.insert(LEARNER.into(), pack);
         }
+        if let Some(c) = file.chatbot {
+            if c.goals_per_hour == 0 || c.turns_per_hour == 0 {
+                return Err(
+                    "config: the chatbot's `goals_per_hour` and `turns_per_hour` must be 1 or                      more"
+                        .into(),
+                );
+            }
+            config.chatbot = Some(ChatbotLimits {
+                day: c.day.clone(),
+                goals_per_hour: c.goals_per_hour,
+                turns_per_hour: c.turns_per_hour,
+            });
+            let pack = config.chatbot_pack(c, base)?;
+            config.packs.insert(CHATBOT.into(), pack);
+        }
         Ok(config)
+    }
+
+    /// The chatbot as the kernel runs it (D-90): the reserved pack `chatbot`
+    /// with one role, woken by what the owner says and by the end of a goal
+    /// it submitted (D-100). Its model's binding states its context limit
+    /// (D-99).
+    fn chatbot_pack(&self, c: ChatbotFile, base: &Path) -> Result<Pack, String> {
+        if c.handler.is_none()
+            && let Some(binding) = self.models.get(&c.model)
+            && binding.context_tokens.is_none_or(|t| t == 0)
+        {
+            return Err(format!(
+                "config: the chatbot's model `{}` does not state its context limit: give the                  binding `context_tokens` (D-99)",
+                c.model
+            ));
+        }
+        let mut roles = vec![RoleConfig {
+            name: CHATBOT.into(),
+            subscribes: vec!["chat.said".into(), "chat.goal_finished".into()],
+            checks: None,
+            plans: false,
+            model: c.model,
+            handler: c.handler,
+            instructions: c.instructions,
+            instructions_file: c.instructions_file,
+            output_schema: Value::Null,
+            tools: vec![],
+            tool_arguments: BTreeMap::new(),
+            clock: c.clock,
+            skills: vec![],
+            routes: false,
+            learns: false,
+            chats: true,
+        }];
+        resolve_role_files(&mut roles, base)
+            .map_err(|e| e.replace("role `chatbot`", "the chatbot"))?;
+        let mut pack = Pack {
+            name: CHATBOT.into(),
+            description: Some("Talks with the owner (D-90).".into()),
+            version: String::new(),
+            dir: None,
+            roles,
+            criteria: BTreeMap::new(),
+            limits: BTreeMap::new(),
+            final_review: false,
+            tool_classes: BTreeMap::new(),
+            max_attempts: self.max_attempts,
+            max_invocations_per_goal: self.max_invocations_per_goal,
+            max_failed_checks: self.max_failed_checks,
+            deadlines: self.deadlines.clone(),
+        };
+        pack.version = inline_version(&pack);
+        self.check_pack(&pack)
+            .map_err(|e| e.replace("role `chatbot`", "the chatbot"))?;
+        Ok(pack)
     }
 
     /// The learner as the kernel runs it (FR-LRN-1): the reserved pack
@@ -914,6 +1078,7 @@ impl Config {
             skills: vec![],
             routes: false,
             learns: true,
+            chats: false,
         }];
         resolve_role_files(&mut roles, base)
             .map_err(|e| e.replace("role `learner`", "the learner"))?;
@@ -960,6 +1125,7 @@ impl Config {
             skills: vec![],
             routes: true,
             learns: false,
+            chats: false,
         }];
         resolve_role_files(&mut roles, base)
             .map_err(|e| e.replace("role `orchestrator`", "the orchestrator"))?;
@@ -988,7 +1154,7 @@ impl Config {
     pub fn user_packs(&self) -> impl Iterator<Item = &Pack> {
         self.packs
             .values()
-            .filter(|p| p.name != ORCHESTRATOR && p.name != LEARNER)
+            .filter(|p| p.name != ORCHESTRATOR && p.name != LEARNER && p.name != CHATBOT)
     }
 
     pub fn orchestrator(&self) -> Option<&Pack> {
@@ -1007,6 +1173,11 @@ impl Config {
         if name == LEARNER {
             return Err(format!(
                 "`{LEARNER}` is the learner's name; no pack may take it"
+            ));
+        }
+        if name == CHATBOT {
+            return Err(format!(
+                "`{CHATBOT}` is the chatbot's name; no pack may take it"
             ));
         }
         let (dir, file, hash) = crate::pack::find(&self.pack_dirs, name)?;
@@ -1142,6 +1313,13 @@ impl Config {
             }
             if !names.insert(c.name.as_str()) {
                 return Err(format!("config: client `{}` is named twice", c.name));
+            }
+            // The chatbot acts as a client of this name (D-90): another
+            // could pass for it.
+            if c.name == CHATBOT {
+                return Err(format!(
+                    "config: `{CHATBOT}` is the chatbot's name; no model client may take it"
+                ));
             }
             if c.account.trim().is_empty() {
                 return Err(format!("config: client `{}` names no account", c.name));

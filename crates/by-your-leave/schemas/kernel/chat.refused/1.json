@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/chat.refused/1",
+  "title": "chat.refused",
+  "description": "The kernel did not start a chatbot turn (D-90): a limit of the chatbot's own, or a budget, refused it. The owner's message stays in the log.",
+  "type": "object",
+  "properties": {
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "additionalProperties": false
+}

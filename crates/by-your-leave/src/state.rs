@@ -131,6 +131,17 @@ pub struct State {
     /// the human set it (or the pack loaded it), and the value. An action is
     /// sampled at the rate in force when it was approved.
     pub sample_rates: Vec<(u64, String, bool, Value)>,
+    /// The conversation with the chatbot (D-90): every `chat.*` event, in
+    /// log order, with its `seq`.
+    pub chat: Vec<(u64, EventId)>,
+    /// When each chatbot turn started: its first `role.invoked`.
+    pub chat_turns: Vec<i64>,
+    /// Events the kernel did not start a chatbot turn on (`chat.refused`).
+    pub chat_refused: BTreeSet<EventId>,
+    /// Goals whose end the chatbot has been told of (D-100).
+    pub chat_told: BTreeSet<GoalId>,
+    /// `chat.replied` events whose requests have run (`chat.handled`).
+    pub chat_handled: BTreeSet<EventId>,
     pub last_seq: u64,
 }
 
@@ -1334,6 +1345,59 @@ impl State {
             }
             _ => {}
         }
+        if e.event_type.starts_with("chat.") {
+            self.chat.push((e.seq, e.id));
+            // A reply ends the turn's invocation; a failure ends it too, or
+            // ends the retries of a rejected one.
+            if let Some(c) = e.caused_by {
+                match e.event_type.as_str() {
+                    "chat.replied" => {
+                        if let Some(inv) = self.invocations.get_mut(&c) {
+                            inv.outcome = Some(Outcome::Accepted { event: e.id });
+                        }
+                    }
+                    "chat.failed" => {
+                        self.consumed.insert(c);
+                        if self.rejections.contains_key(&c) {
+                            self.handled_rejections.insert(c);
+                        }
+                        if let Some(inv) = self.invocations.get_mut(&c) {
+                            inv.outcome = Some(Outcome::Rejected {
+                                event: e.id,
+                                reasons: vec![text("reason")],
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            match e.event_type.as_str() {
+                "chat.refused" => {
+                    if let Some(c) = e.caused_by {
+                        self.chat_refused.insert(c);
+                    }
+                }
+                "chat.goal_finished" => {
+                    if let Some(g) = p["goal"].as_str().and_then(|g| g.parse().ok()) {
+                        self.chat_told.insert(g);
+                    }
+                }
+                "chat.handled" => {
+                    if let Some(c) = e.caused_by {
+                        self.chat_handled.insert(c);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if e.event_type == "role.invoked"
+            && e.scope.as_str() == crate::config::CHATBOT
+            && p["attempt"].as_u64() == Some(1)
+            && e.caused_by
+                .is_some_and(|c| !self.rejections.contains_key(&c))
+        {
+            self.chat_turns.push(e.time_ms);
+        }
     }
 
     /// The action whose chain `cause` belongs to; records `id` in that chain.
@@ -1435,10 +1499,16 @@ impl State {
         let day = day_of(e.time_ms);
         let scope = e.scope.as_str().to_owned();
         let kernel = Scope::Kernel.as_str().to_owned();
+        // The chatbot's own turns count against its budget, as the goals it
+        // submitted do (D-90).
         let client = e
             .goal
             .and_then(|g| self.root_clients.get(&g.root_goal_id))
-            .map(|c| crate::kernel::client_scope(c));
+            .map(|c| crate::kernel::client_scope(c))
+            .or_else(|| {
+                (scope == crate::config::CHATBOT)
+                    .then(|| crate::kernel::client_scope(crate::config::CHATBOT))
+            });
         let mut out = Vec::new();
         // Several entries of one map: take them one at a time.
         self.day_usage.entry((scope.clone(), day)).or_default();
