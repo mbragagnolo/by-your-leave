@@ -29,6 +29,8 @@ fn pages(name: &str) -> String {
             .join(name),
     )
     .unwrap()
+    // A checkout on Windows may write the pages with CRLF line endings.
+    .replace("\r\n", "\n")
 }
 
 /// What the owner types is sent as `say`, the human's, and nothing else; a
