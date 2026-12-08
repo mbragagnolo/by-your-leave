@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/chat.said/1",
+  "title": "chat.said",
+  "description": "The owner said something to the chatbot (D-90). Its actor is the human.",
+  "type": "object",
+  "properties": {
+    "text": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "text"
+  ],
+  "additionalProperties": false
+}

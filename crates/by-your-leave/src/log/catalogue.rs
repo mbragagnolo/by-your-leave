@@ -96,6 +96,13 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("authority.refused", 1),
     // Model clients (D-56)
     ("client.refused", 1),
+    // The chatbot (D-90, D-100)
+    ("chat.said", 1),
+    ("chat.replied", 1),
+    ("chat.handled", 1),
+    ("chat.goal_finished", 1),
+    ("chat.refused", 1),
+    ("chat.failed", 1),
     // Learning
     ("knowledge.proposed", 1),
     ("knowledge.proposed", 2),

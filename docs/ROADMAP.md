@@ -361,7 +361,7 @@ D-64 to D-69 cover this stage.
 
 ### Stage C. Private dashboard and phone chat
 
-**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 and 2 are built (B-108, B-109); parts 3 and 4 are not. Parts 1 to 4 build toward 0.17.0, as the product owner set when v0.16.0 was tagged (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's build list and exit criteria are written when its open points are settled with the product owner.
+**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 to 3 are built (B-108 to B-110); part 4 is not. Parts 1 to 4 build toward 0.17.0, as the product owner set when v0.16.0 was tagged (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's build list and exit criteria are written when its open points are settled with the product owner.
 
 **Background:**
 - The human channel is a pipe that only the owner's account can open, and every front end is a separate client of it (D-32). The dashboard's server is one more client, running as the owner, as `byleave` does (D-95). The kernel gains no listener on the network (D-25) and no third channel.
@@ -489,6 +489,8 @@ D-64 to D-69 cover this stage.
 **Settled before part 3:** the chatbot speaks when a goal it submitted finishes (D-100).
 
 **Not part of it:** replay to compare models (stage E); results of a sensitive pack kept from a hosted chatbot (stage E). Which model the chatbot uses is a distribution's choice (D-99).
+
+**Status:** built, toward 0.17.0 (B-110). Its exit criteria are tested in `tests/chat_c3_chatbot.rs`, against the real kernel with scripted models on Windows, in `tests/chat_c3_dashboard.rs`, with two dashboard sessions on the real kernel, and in `crates/by-your-leave-dashboard/tests/part3_exit_criteria.rs`, on every platform. The MCP server and its tests are unchanged. The chatbot runs in the agent sandbox as every role does, whose isolation the invariant tests check from inside; its input is checked to carry no tool. Not done yet: the manual check, the chat view in a real browser and a conversation on the local model a distribution binds.
 
 #### Part 4. The private network and the phone
 

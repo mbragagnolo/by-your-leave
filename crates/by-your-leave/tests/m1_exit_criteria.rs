@@ -334,6 +334,21 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             "client.refused",
             json!({ "operation": "answer", "reason": "r" }),
         ),
+        ("chat.said", json!({ "text": "hello" })),
+        (
+            "chat.replied",
+            json!({ "text": "hi", "requests": [{ "op": "status" }] }),
+        ),
+        (
+            "chat.handled",
+            json!({ "results": [{ "op": "status", "result": {} }, { "op": "x", "error": "e" }] }),
+        ),
+        (
+            "chat.goal_finished",
+            json!({ "goal": uuid, "outcome": "failed", "reason": "r" }),
+        ),
+        ("chat.refused", json!({ "reason": "r" })),
+        ("chat.failed", json!({ "reason": "r" })),
         ("role.started", json!({ "input": hash })),
         ("review.sampled", json!({ "action": uuid, "rate": 0.05 })),
         ("sample.reviewed", json!({ "verdict": "ok", "note": "n" })),

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/chat.failed/1",
+  "title": "chat.failed",
+  "description": "The chatbot could not reply (D-90): every attempt at the turn was rejected, or the turn's model call was refused.",
+  "type": "object",
+  "properties": {
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "reason"
+  ],
+  "additionalProperties": false
+}

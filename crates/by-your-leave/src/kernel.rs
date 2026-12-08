@@ -34,7 +34,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::Instant;
 
 use crate::clock::Clock;
-use crate::config::{Config, ORCHESTRATOR, Pack, RoleConfig};
+use crate::config::{CHATBOT, Config, ORCHESTRATOR, Pack, RoleConfig};
 use crate::container::{HostVersioning, ToolSandbox, VersioningGuard};
 use crate::gateway::{self, AgentGuard, Supervisor};
 use crate::human;
@@ -57,6 +57,7 @@ use crate::state::{GoalStatus, State};
 use crate::tools::Registry;
 
 mod authority;
+mod chat;
 mod console;
 mod earlier;
 mod learner;
@@ -343,6 +344,12 @@ enum Hook {
     /// Wake the learner once a check has failed one role's work often
     /// enough (on `check.failed`, FR-LRN-1).
     Learn,
+    /// Run the requests of the chatbot's reply (on `chat.replied`, D-90).
+    ChatRequests,
+    /// Tell the chatbot that a goal it submitted has finished (on
+    /// `goal.completed`, `goal.failed`, and `work.produced` for a goal no
+    /// one checks, D-100).
+    ChatGoal,
     /// Finish the learner's goal (on `knowledge.proposed`).
     Learned,
 }
@@ -493,6 +500,10 @@ impl Kernel {
             ("action.approved", Hook::Sample),
             ("check.failed", Hook::Learn),
             ("knowledge.proposed", Hook::Learned),
+            ("chat.replied", Hook::ChatRequests),
+            ("goal.completed", Hook::ChatGoal),
+            ("goal.failed", Hook::ChatGoal),
+            ("work.produced", Hook::ChatGoal),
         ] {
             hooks.push((t.into(), h));
         }
@@ -1160,6 +1171,8 @@ impl Kernel {
                 Hook::Sample => self.sample(&event)?,
                 Hook::Learn => self.learn(&event)?,
                 Hook::Learned => self.learned(&event)?,
+                Hook::ChatRequests => self.chat_requests(&event)?,
+                Hook::ChatGoal => self.tell_chatbot(&event)?,
             }
         }
         Ok(())
@@ -1285,6 +1298,10 @@ impl Kernel {
     /// A line of work cannot go on: the task fails if the event is in one,
     /// and the human is asked what to do; otherwise the goal fails.
     fn fail(&mut self, cause: &Event, reason: String) -> Result<(), KernelError> {
+        // A chatbot turn belongs to no goal: it fails alone (D-90).
+        if cause.scope.as_str() == CHATBOT && cause.goal.is_none() {
+            return self.chat_failed(cause, reason);
+        }
         // The orchestrator could not route a need: the need is not met, and
         // the role that had it goes on (D-48).
         if cause.scope.as_str() == ORCHESTRATOR
@@ -1691,7 +1708,9 @@ impl Kernel {
         let action = || s.action_of.get(&event.id).and_then(|a| s.actions.get(a));
         match hook {
             Hook::Role(name) => {
-                s.started.contains(&(event.id, name.clone())) || self.role_of(event, name).is_none()
+                s.started.contains(&(event.id, name.clone()))
+                    || s.chat_refused.contains(&event.id)
+                    || self.role_of(event, name).is_none()
             }
             Hook::RunInvocation => {
                 self.live.contains_key(&event.id)
@@ -1813,6 +1832,8 @@ impl Kernel {
             Hook::Sample => self.sample_handled(event),
             Hook::Learn => self.learn_handled(event),
             Hook::Learned => event.goal.is_none_or(|g| self.goal_finished(g.goal_id)),
+            Hook::ChatRequests => self.chat_requests_handled(event),
+            Hook::ChatGoal => !self.chat_owed(event),
             Hook::UndoWindow => {
                 // An undo with no window can be asked for at any time.
                 let undoable = action()
@@ -2012,6 +2033,9 @@ impl Kernel {
         if self.goal_final(trigger) {
             return Ok(());
         }
+        if trigger.scope.as_str() == CHATBOT {
+            return self.start_chat_turn(trigger);
+        }
         self.append(kernel_event(
             trigger,
             "role.invoked",
@@ -2186,12 +2210,15 @@ impl Kernel {
                 name: role.name.clone(),
                 instructions: if role.routes {
                     self.routing_instructions(&role)
+                } else if role.chats {
+                    self.chat_instructions(&role)
                 } else if role.learns {
                     self.learning_instructions(&role)
                 } else {
                     role.instructions.clone()
                 },
                 needs: self.may_need(&role),
+                chat: role.chats,
                 output_schema: role.work_schema(),
                 tools,
                 skills: role
@@ -2373,8 +2400,21 @@ impl Kernel {
 
         let proposal = outcome.and_then(|o| Proposal::parse(&o).map_err(|e| vec![e]));
         let actor = self.role_actor(invoked.scope.as_str(), &role, &model_version, invoked.goal);
+        if role.chats && matches!(proposal, Ok(ref p) if !matches!(p, Proposal::Work(_))) {
+            return self.reject(
+                &invoked,
+                &role.name,
+                attempt,
+                vec![
+                    "the chatbot hands in work, {\"reply\": ..., \"requests\": [...]}; it \
+                     proposes no action, question, skill, result or need"
+                        .into(),
+                ],
+            );
+        }
         match proposal {
             Ok(Proposal::Work(output)) => match validate(&role.work_schema(), &output) {
+                Ok(()) if role.chats => self.chat_reply(&invoked, actor, &output),
                 Ok(()) if role.routes => match self.route_errors(&output) {
                     errors if errors.is_empty() => {
                         self.append(
@@ -2442,7 +2482,7 @@ impl Kernel {
     /// A role may propose a need while an orchestrator is there to route it,
     /// unless it is the orchestrator or a checker (D-48).
     fn may_need(&self, role: &RoleConfig) -> bool {
-        self.config.orchestrator().is_some() && !role.routes && role.checks.is_none()
+        self.config.orchestrator().is_some() && !role.routes && !role.chats && role.checks.is_none()
     }
 
     /// What the schema cannot say about a routing: each goal is for a pack
@@ -2895,6 +2935,11 @@ impl Kernel {
         if self.goal_final(cause) {
             return Ok(());
         }
+        // No goal waits on a chatbot turn: the owner sees why it ended, and
+        // says something again once the limit allows (D-90).
+        if cause.scope.as_str() == CHATBOT && cause.goal.is_none() {
+            return self.chat_failed(cause, reason);
+        }
         let pack = cause
             .goal
             .and_then(|g| self.state.goals.get(&g.goal_id))
@@ -3086,6 +3131,9 @@ impl Kernel {
         invocation: EventId,
         role: &RoleConfig,
     ) -> Result<Context, KernelError> {
+        if role.chats {
+            return self.chat_context(invocation, role);
+        }
         let inv = &self.state.invocations[&invocation];
         let trigger = self.log.get(inv.trigger)?;
         let goal = inv
@@ -3245,6 +3293,8 @@ impl Kernel {
             goals_before,
             earlier_goals,
             skills,
+            conversation: vec![],
+            left_out: 0,
         })
     }
 
@@ -3342,6 +3392,9 @@ impl Kernel {
 
     /// Why a budget refuses the next model call of this invocation's goal.
     fn call_refusal(&self, invoked: &Event) -> Option<String> {
+        if invoked.goal.is_none() && invoked.scope.as_str() == CHATBOT {
+            return self.chat_budget_refusal();
+        }
         let goal = invoked.goal?;
         policy::model_call_refused(
             self.state.used(goal.root_goal_id),
@@ -4679,10 +4732,32 @@ impl Kernel {
         Err(reason)
     }
 
+    /// A model client's limits (D-56), or the chatbot's, which acts as one
+    /// (D-90).
+    fn client_limits(&self, client: &str) -> Option<crate::config::ClientConfig> {
+        if client == CHATBOT {
+            return self
+                .config
+                .chatbot
+                .as_ref()
+                .map(|c| crate::config::ClientConfig {
+                    name: CHATBOT.into(),
+                    account: String::new(),
+                    day: c.day.clone(),
+                    goals_per_hour: c.goals_per_hour,
+                });
+        }
+        self.config
+            .clients
+            .iter()
+            .find(|c| c.name == client)
+            .cloned()
+    }
+
     /// Why a client may not submit another goal now: its goals in the last
     /// hour, or a daily budget of its own already used up (D-56).
     fn client_limit(&self, client: &str) -> Option<String> {
-        let c = self.config.clients.iter().find(|c| c.name == client)?;
+        let c = self.client_limits(client)?;
         let now = self.clock.now();
         let hour = self
             .state
@@ -4713,7 +4788,7 @@ impl Kernel {
     /// any (D-56).
     fn client_day_budgets(&self, root: GoalId) -> Option<(String, crate::policy::Budgets)> {
         let client = self.state.root_client(root)?;
-        let c = self.config.clients.iter().find(|c| c.name == client)?;
+        let c = self.client_limits(client)?;
         let d = &c.day;
         if d.spend_micros.is_none() && d.model_calls.is_none() && d.actions.is_none() {
             return None;
@@ -4928,6 +5003,7 @@ impl Kernel {
                 self.log_kill_switch().map_err(err)?;
                 Ok(json!({ "engaged": true }))
             }
+            HumanRequest::Say { text } => self.say(&text),
             HumanRequest::ReleaseKillSwitch { reason } => {
                 if reason.trim().is_empty() {
                     return Err("give a reason".into());
@@ -5510,6 +5586,7 @@ impl Kernel {
             adapters: self.adapter_views(),
             open_roots: self.open_root_views(),
             last_seq: self.state.last_seq,
+            chatbot: self.chatbot_view(),
         })
     }
 
@@ -5990,6 +6067,7 @@ fn operation_name(request: &HumanRequest) -> &'static str {
         HumanRequest::WithdrawApproval { .. } => "withdraw_approval",
         HumanRequest::Prepare { .. } => "prepare",
         HumanRequest::Signed { .. } => "signed",
+        HumanRequest::Say { .. } => "say",
     }
 }
 

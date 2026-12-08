@@ -158,6 +158,10 @@ pub struct RoleSpec {
     /// orchestrator is there to route it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs: bool,
+    /// The chatbot's role (D-90): it is given the conversation and replies
+    /// to the owner; it asks no question and proposes no action.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -227,6 +231,17 @@ pub struct Context {
     /// Skills the role has loaded so far on this line of work, oldest first.
     #[serde(default)]
     pub skills: Vec<LoadedSkill>,
+    /// For the chatbot (D-90): the conversation, oldest first, as the
+    /// kernel kept it within the model's context limit. Each turn has a
+    /// `from` (`owner`, `chatbot` or `kernel`) and its `text`; a turn from
+    /// the kernel about a goal carries the goal's outcome, marked
+    /// `untrusted` where it holds what came from the environment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conversation: Vec<Value>,
+    /// For the chatbot: how many of the oldest turns were left out to keep
+    /// within the limit. They stay in the log.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub left_out: u64,
 }
 
 /// One earlier step toward the goal: an action a role proposed, or a question
