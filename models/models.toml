@@ -1,0 +1,38 @@
+# The models of by-your-leave's concurrent code, and the result each config
+# must give. Checked by `python tools/check-models.py` (CI: the Models job).
+#
+# A model covers the files whose change can make it stale: change one of them
+# and change the model with it. A config's `expect` is "pass" or
+# "violates <Property>"; a mutant config pins a known bug the model must still
+# find, so a model that has lost the detail to find it fails the check.
+# An assumption is a test that pins an OS behavior the model takes as given.
+
+[tlc]
+version = "v1.7.4"
+sha256 = "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
+
+[[model]]
+name = "HumanChannel"
+file = "models/HumanChannel.tla"
+covers = ["crates/by-your-leave/src/human/pipe.rs"]
+assumptions = ["connecting_an_instance_whose_client_has_gone_returns_at_once"]
+
+[[model.config]]
+file = "models/HumanChannel.current.cfg"
+expect = "pass"
+why = "no false \"no kernel\", Drop always returns"
+
+[[model.config]]
+file = "models/HumanChannel.pre-b72.cfg"
+expect = "violates NoFalseNotFound"
+why = "mutant: B-72's missing instance"
+
+[[model.config]]
+file = "models/HumanChannel.pre-b72-hang.cfg"
+expect = "violates DropEnds"
+why = "mutant: B-72's one-try wake"
+
+[[model.config]]
+file = "models/HumanChannel.connect-blocks.cfg"
+expect = "violates DropEnds"
+why = "why the assumption test matters"
