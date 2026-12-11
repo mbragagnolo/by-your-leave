@@ -1223,3 +1223,109 @@ fn crash_and_resume(point: &str, full: &[&str]) -> Result<(), String> {
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// #59: an action card has no answer that ends the work. It offers only
+//      `approve | reject`, and `reject` always gives the role another turn
+//      (B-27), so a role that keeps asking keeps raising cards. The product
+//      owner's answer: a third answer, `stop`, rejects the action and stops
+//      the goal; `reject` keeps its meaning. [FR-HUM-1]
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_action_card_answered_stop_rejects_the_action_and_ends_the_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    // A role that asks again after every rejection, as the writer in #59 did.
+    // No rule answers the outcome: each turn proposes the same action.
+    let asks = act("t.publish", json!({ "to": "everyone" }));
+    let r = json!([
+        { "when_contains": "goal-again", "text": asks },
+        { "when_contains": "goal-enough", "text": asks },
+    ]);
+    let cfg = config(dir.path(), r, &["t.publish"], json!({}));
+    let mut k = open(&dir.path().join("data"), cfg);
+    let again = k.submit_goal("goal-again").unwrap();
+    let enough = k.submit_goal("goal-enough").unwrap();
+    k.run_until_idle().unwrap();
+
+    let cards = |k: &mut Kernel| -> Vec<EscalationView> {
+        serde_json::from_value(ok(k.handle_human(HumanRequest::Escalations))).unwrap()
+    };
+    let card_of = |cards: &[EscalationView], g: GoalId| {
+        cards
+            .iter()
+            .find(|v| v.goal == Some(g.to_string()))
+            .cloned()
+    };
+    let waiting = cards(&mut k);
+    assert_eq!(waiting.len(), 2);
+    let again_card = card_of(&waiting, again).expect("a card for goal-again");
+    let enough_card = card_of(&waiting, enough).expect("a card for goal-enough");
+
+    // The card offers an answer that ends the work, beside the other two.
+    assert_eq!(enough_card.kind, "action");
+    for answer in ["approve", "reject", "stop"] {
+        assert!(
+            enough_card.options.iter().any(|o| o == answer),
+            "#59: an action card offers {:?}, with no `{answer}`",
+            enough_card.options
+        );
+    }
+
+    ok(k.handle_human(HumanRequest::Answer {
+        escalation: again_card.id.clone(),
+        answer: "reject".into(),
+        note: None,
+    }));
+    ok(k.handle_human(HumanRequest::Answer {
+        escalation: enough_card.id.clone(),
+        answer: "stop".into(),
+        note: None,
+    }));
+    k.run_until_idle().unwrap();
+
+    let after_answer = |ev: &[Event]| -> Vec<String> {
+        let at = ev
+            .iter()
+            .position(|e| e.event_type == "escalation.answered")
+            .expect("the answer is logged");
+        types(&ev[at + 1..])
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    };
+
+    // `stop`: the action is rejected by the human, the goal ends, and the
+    // role is not asked again, so no new card is raised.
+    let ev = goal_events(&k, enough);
+    assert_eq!(one(&ev, "action.rejected").payload["by"], "human");
+    let after = after_answer(&ev);
+    for t in ["role.invoked", "action.proposed", "action.escalated"] {
+        assert!(
+            !after.iter().any(|a| a == t),
+            "#59: after `stop` the role went on: {after:?}"
+        );
+    }
+    assert!(after.iter().any(|a| a == "goal.failed"), "{after:?}");
+    assert!(!types(&ev).contains(&"action.executed"));
+    assert!(
+        matches!(status(&k, enough), GoalStatus::Failed { .. }),
+        "{:?}",
+        status(&k, enough)
+    );
+
+    // `reject` keeps its meaning (B-27): the role is told and tries again,
+    // here by asking again, which raises a new card.
+    let ev = goal_events(&k, again);
+    assert_eq!(one(&ev, "action.rejected").payload["by"], "human");
+    let after = after_answer(&ev);
+    assert!(after.iter().any(|a| a == "role.invoked"), "{after:?}");
+    assert_eq!(after.last().map(String::as_str), Some("action.escalated"));
+    assert!(matches!(status(&k, again), GoalStatus::Working));
+
+    // Only goal-again's new card is left.
+    let waiting = cards(&mut k);
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0].goal, Some(again.to_string()));
+    assert_ne!(waiting[0].id, again_card.id);
+}

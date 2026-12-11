@@ -261,7 +261,7 @@ fn the_dashboard_shows_the_kernel_and_its_changes_without_a_reload() {
     assert_eq!(e["tool"], "t.publish");
     assert_eq!(e["class"], 2);
     assert_eq!(e["pack"], "notes");
-    assert_eq!(e["options"], json!(["approve", "reject"]));
+    assert_eq!(e["options"], json!(["approve", "reject", "stop"]));
     assert_eq!(e["arguments"]["text"], "<img src=x onerror=alert(1)>");
     assert!(
         status["days"]

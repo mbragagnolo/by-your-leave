@@ -280,6 +280,11 @@ const CLASS3_DELAY: &str = "class3.delay";
 /// `rework <item>`.
 const REWORK: &str = "rework ";
 
+/// The answers to an action's escalation. `reject` tells the role, which
+/// may try another way (B-27); `stop` rejects the action and stops the goal
+/// (#59).
+const ACTION_ANSWERS: [&str; 3] = ["approve", "reject", "stop"];
+
 #[derive(Debug, Clone, PartialEq)]
 enum Hook {
     /// A configured role of the event's pack, woken by the event types it
@@ -4478,6 +4483,19 @@ impl Kernel {
                 }
                 ("action.approved", json!({ "by": "human" }))
             }
+            Some("stop") => {
+                // #59: rejected, and the goal stopped with it, so the role is
+                // not invoked again to ask once more (B-27 is `reject`'s).
+                let why = answered.payload["note"]
+                    .as_str()
+                    .unwrap_or("the human rejected an action and stopped the goal");
+                self.append(kernel_event(
+                    answered,
+                    "action.rejected",
+                    json!({ "by": "human", "reason": why }),
+                ))?;
+                return self.stop_goal(answered, why);
+            }
             _ => (
                 "action.rejected",
                 json!({
@@ -5390,8 +5408,8 @@ impl Kernel {
             if a.answered.is_some() || a.rejected.is_some() {
                 return Err(bad("that escalation is already answered"));
             }
-            if answer != "approve" && answer != "reject" {
-                return Err(bad("answer an action with `approve` or `reject`"));
+            if !ACTION_ANSWERS.contains(&answer) {
+                return Err(bad("answer an action with `approve`, `reject` or `stop`"));
             }
             a.goal
         } else {
@@ -5744,7 +5762,7 @@ impl Kernel {
                 a.tool,
                 class.unwrap_or(3)
             ),
-            options: vec!["approve".into(), "reject".into()],
+            options: ACTION_ANSWERS.map(str::to_owned).into(),
             tool: Some(a.tool.clone()),
             arguments: Some(a.arguments.clone()),
             class,

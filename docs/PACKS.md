@@ -243,7 +243,7 @@ A tool is an action a role may propose. Tools belong to the installation: one re
 | 2 | Undone at a cost, or with someone else's help | a refund, spending money, moving a meeting others attend |
 | 3 | Cannot be undone | publishing, disclosure, deleting without a backup |
 
-The class comes from the tool's declaration and the action's arguments, never from the role. A tool that declares none is class 3. Actions at or above the threshold (2 unless set) wait for a person, and a class 3 action needs a signed approval and a delay.
+The class comes from the tool's declaration and the action's arguments, never from the role. A tool that declares none is class 3. Actions at or above the threshold (2 unless set) wait for a person, and a class 3 action needs a signed approval and a delay. The person approves the action, rejects it, or stops it. A rejection is shown to the role, which may try another way. `stop` rejects the action and stops the goal, so the role is not asked again (D-102).
 
 **A pack may raise a tool's class for itself** with `tool_classes`, never lower it. The `errands` example makes every write wait for a person:
 

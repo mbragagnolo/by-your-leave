@@ -32,7 +32,8 @@
 //! byleave status --data DIR
 //! byleave escalations --data DIR [--raw]
 //! byleave answer --data DIR ID ANSWER [--note TEXT]
-//!     ANSWER is `approve` or `reject` for an action, any text for a question.
+//!     ANSWER is `approve`, `reject` or `stop` for an action (`stop` rejects
+//!     it and stops the goal), any text for a question.
 //! byleave policy --data DIR [set KEY VALUE] [--pack NAME | --global | --goal ROOT]
 //!     --goal sets one of an open root's own budgets (D-80).
 //! byleave pack --data DIR [load NAME | remove NAME]
