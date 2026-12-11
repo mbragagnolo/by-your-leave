@@ -60,6 +60,25 @@ jobs:
         timeout-minutes: 7
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  # The TLA+ models of the concurrent code (models/models.toml, B-111): each
+  # config gives the result it must. A pull request checks them only when a
+  # covered file, a model or the runner changed; a push to main checks all.
+  # The runner image has Java and Python 3.12.
+  models:
+    name: Models (TLA+)
+    if: github.event.action != 'labeled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check the models
+        timeout-minutes: 8
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+        run: python3 tools/check-models.py ${BASE:+--base "$BASE"}
+
   # The agent sandbox exists only on Windows so far (D-26), so the tests that
   # run real role invocations run only here. Windows minutes cost twice as
   # much and the full suite is run locally before every push, so this job is

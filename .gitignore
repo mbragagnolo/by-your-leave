@@ -4,3 +4,6 @@
 *.db-shm
 /data
 /data-*
+
+# The TLA+ tools tools/check-models.py downloads
+models/.tlc/

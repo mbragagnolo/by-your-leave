@@ -80,6 +80,7 @@ Asking is cheaper than rebuilding. The event envelope and the process boundaries
 
   Run them before you change `container.rs`, `gateway.rs` or the sandbox. CI cannot run them.
 
+- **The concurrent code has TLA+ models** (B-111). `models/models.toml` lists which files each model covers. Before changing one of them, change the model with it, then run `python tools/check-models.py` (Java 11+ and Python 3.11+; `--translate` after editing a model's PlusCal). Every config must give the result `models.toml` expects. A mutant config that stops failing means the model can no longer find that bug: fix the model, never the expectation. A new model or config goes into `models.toml` in the same change.
 - **CI on Windows is opt-in** (B-76). Pull requests run only the Linux jobs (format, clippy, tests). Windows minutes cost twice as much, and the Windows job (the sandbox and the integration tests) repeats what you run locally, so:
   - before every push, run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on Windows, and the tool sandbox's tests when you touched what they cover;
   - on any pull request the private distribution will build, which is most of them, and on every release's, add the `windows-ci` label (`gh pr edit <n> --add-label windows-ci`) and merge only when that job passes too (D-85);
