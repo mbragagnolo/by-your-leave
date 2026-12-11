@@ -769,9 +769,13 @@ fn the_chatbot_is_told_when_its_goal_finishes_with_the_result_untrusted() {
             { "when_contains": "FAIL-ME", "error": "simulated failure" },
             { "when_contains": NOTES, "text": work(json!({ "summary": "done", "text": injected })) }
         ]),
+        // The two goals end in either order, and the second turn's input
+        // holds the first goal's end too. Only the newest turn comes right
+        // before the closing line, so the completed goal is matched there:
+        // its turn ends with its result.
         json!([
+            { "when_contains": "</result>\n\nReply to the last turn", "text": reply("Your note is ready.", json!([])) },
             { "when_contains": "has failed", "text": reply("That one failed.", json!([])) },
-            { "when_contains": "has completed", "text": reply("Your note is ready.", json!([])) },
             { "when_contains": "BOTH", "text": reply("Starting two.", json!([
                 { "op": "submit_goal", "description": "A note", "pack": "notes" },
                 { "op": "submit_goal", "description": "FAIL-ME", "pack": "notes" }
