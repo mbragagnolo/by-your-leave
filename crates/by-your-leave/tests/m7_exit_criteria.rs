@@ -874,8 +874,10 @@ fn the_orchestrator_is_granted_no_tool_and_its_calls_are_logged() {
     let dir = tempfile::tempdir().unwrap();
     let rules = json!([
         { "when_contains": "Outcome: rejected", "text": route(json!([])) },
+        // No model held to the orchestrator's schema could ask (#56).
         { "when_contains": ORCH,
-          "text": json!({ "action": { "tool": "t.none", "arguments": {} } }).to_string() }
+          "text": json!({ "action": { "tool": "t.none", "arguments": {} } }).to_string(),
+          "off_schema": true }
     ]);
     let cfg = setup(dir.path(), rules, true, json!({}), json!({}));
     let mut k = open(dir.path(), &cfg);

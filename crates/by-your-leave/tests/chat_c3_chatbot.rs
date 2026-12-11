@@ -530,7 +530,6 @@ fn the_chatbot_is_refused_what_a_model_client_is_refused() {
         { "op": "undo", "action": action },
         { "op": "release_kill_switch", "reason": "go on" },
         { "op": "say", "text": "talking to myself" },
-        { "op": "approve_everything" },
         { "op": "engage_kill_switch", "reason": "the owner asked me to stop it all" }
     ]);
     let mut text: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
@@ -559,17 +558,11 @@ fn the_chatbot_is_refused_what_a_model_client_is_refused() {
     );
     assert!(refused.iter().all(|e| e.actor == client("chatbot")));
     let results = handled(in_chat(&ev, "chat.handled")[0]);
-    assert_eq!(results.len(), 8);
-    for r in &results[..7] {
+    assert_eq!(results.len(), 7);
+    for r in &results[..6] {
         assert!(r["error"].is_string(), "refused: {r}");
     }
-    assert!(
-        results[6]["error"]
-            .as_str()
-            .unwrap()
-            .contains("not an operation")
-    );
-    assert_eq!(results[7]["result"]["engaged"], true);
+    assert_eq!(results[6]["result"]["engaged"], true);
     // The action still waits; the kill switch is engaged, by the chatbot.
     assert!(escalations(&mut k).iter().any(|e| e.id == action));
     assert!(of_type(&ev, "action.approved").is_empty());
@@ -660,6 +653,40 @@ fn a_chatbot_that_proposes_an_action_is_rejected_and_the_turn_fails_alone() {
     let invoked = *in_chat(&ev, "role.invoked").last().unwrap();
     let conversation = input(&k, invoked)["context"]["conversation"].clone();
     assert!(conversation.to_string().contains("could not reply"));
+}
+
+// ---------------------------------------------------------------------------
+// A request for an operation the kernel does not know is not one: the reply
+// that holds it is invalid output, rejected with the reason, as any role's
+// is, and nothing it asked for is done (#56).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_request_for_an_operation_the_kernel_does_not_know_is_invalid_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(
+        dir.path(),
+        json!([]),
+        json!([{ "text": reply("On it.", json!([
+            { "op": "approve_everything" },
+            { "op": "engage_kill_switch", "reason": "stop" }
+        ])) }]),
+        json!({}),
+        json!({}),
+    );
+    let mut k = open(dir.path(), &cfg);
+    say(&mut k, "do everything");
+    let ev = events(&k);
+    let rejected = in_chat(&ev, "role.output_rejected");
+    assert_eq!(rejected.len(), 3);
+    assert!(
+        rejected[0].payload.to_string().contains("requests"),
+        "the reason names the requests: {}",
+        rejected[0].payload
+    );
+    assert!(in_chat(&ev, "chat.handled").is_empty());
+    assert!(of_type(&ev, "killswitch.engaged").is_empty());
+    assert_eq!(in_chat(&ev, "chat.failed").len(), 1);
 }
 
 // ---------------------------------------------------------------------------

@@ -278,10 +278,12 @@ fn an_unknown_handle_or_a_failed_goal_is_rejected_with_the_reason() {
     let dir = tempfile::tempdir().unwrap();
     let rules = json!([
         { "when_contains": "is not a goal you may ask for", "text": work(json!({ "summary": "planned" })) },
-        { "when_contains": "so it has no result", "text": ask("e7") },
+        // A handle it was not given: no model held to its schema could ask (#56).
+        { "when_contains": "so it has no result", "text": ask("e7"), "off_schema": true },
         { "when_contains": ERRANDS, "text": ask("e1") },
         // The lore's work never has its summary: its goal fails.
-        { "when_contains": NOTES, "text": work(json!({ "text": "no summary" })) }
+        { "when_contains": NOTES, "text": work(json!({ "text": "no summary" })),
+          "off_schema": true }
     ]);
     let cfg = setup(dir.path(), rules);
     let mut k = open(dir.path(), &cfg);

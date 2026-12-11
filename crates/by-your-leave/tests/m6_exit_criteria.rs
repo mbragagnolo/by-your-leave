@@ -395,7 +395,8 @@ fn a_role_cannot_use_a_tool_its_own_pack_did_not_grant() {
         { "when_contains": "Outcome: rejected", "text": work(json!({ "summary": "refused" })) },
         { "when_contains": "Outcome: executed", "text": work(json!({ "summary": "done" })) },
         // Both packs' roles are called `writer`; only notes grants t.write.
-        { "text": act("t.write", json!({ "work": "x" })) }
+        // To the other's, no model held to its schema could ask (#56).
+        { "text": act("t.write", json!({ "work": "x" })), "off_schema": true }
     ]);
     let cfg = shared_tool(dir.path(), rules);
     let mut k = open(dir.path(), &cfg);
