@@ -923,3 +923,119 @@ fn the_status_says_which_model_and_who_can_read_the_conversation() {
         assert!(view.reader.contains(says), "{}", view.reader);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Issue #56: a model held to the schema it is sent could hand in a request
+// with nothing but its `op`. Asked to "write a haiku about the rain", a local
+// model gave `{"op":"submit_goal"}`, refused with "missing field
+// 'description'". A model provider reads that schema as a grammar does: to
+// llama.cpp (Ollama) an object that does not state `additionalProperties`
+// is closed, and the Anthropic adapter closes every object that lists its
+// keys. Under either reading, each operation the chatbot is offered must
+// still carry its fields. [D-90, D-99, FR-BOT-2]
+// ---------------------------------------------------------------------------
+
+/// `schema` as a model provider's grammar reads it: an object schema that
+/// does not state `additionalProperties` is closed (llama.cpp's
+/// JSON-schema-to-grammar, which Ollama uses), and, if `listed_closes`, so
+/// is every object that lists its keys whatever it states (the Anthropic
+/// adapter's `for_api`).
+fn as_a_grammar_reads_it(schema: &Value, listed_closes: bool) -> Value {
+    match schema {
+        Value::Object(m) => {
+            let mut out: serde_json::Map<String, Value> = m
+                .iter()
+                .map(|(k, v)| (k.clone(), as_a_grammar_reads_it(v, listed_closes)))
+                .collect();
+            let is_object = m.get("properties").is_some_and(Value::is_object)
+                || m.get("type") == Some(&json!("object"));
+            let listed = m
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|p| !p.is_empty());
+            if is_object && (!m.contains_key("additionalProperties") || listed_closes && listed) {
+                out.insert("additionalProperties".into(), json!(false));
+            }
+            Value::Object(out)
+        }
+        Value::Array(xs) => Value::Array(
+            xs.iter()
+                .map(|x| as_a_grammar_reads_it(x, listed_closes))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn the_chatbots_requests_carry_their_fields_under_the_schema_its_model_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(
+        dir.path(),
+        json!([]),
+        json!([{ "text": reply("Here it comes.", json!([])) }]),
+        json!({}),
+        json!({}),
+    );
+    let mut k = open(dir.path(), &cfg);
+    say(&mut k, "write a haiku about the rain");
+    let ev = events(&k);
+    let calls = in_chat(&ev, "model.called");
+    assert_eq!(calls.len(), 1, "one model call for the turn");
+    let doc = k
+        .log()
+        .get_json(calls[0].payload["request"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let sent = &doc["request"]["output_schema"];
+    assert!(
+        sent.is_object(),
+        "the chatbot's model is sent a schema: {sent}"
+    );
+
+    // What the owner's message needs, and one request per operation the
+    // chatbot is offered, each with its fields.
+    let goal = "0192e8a4-6c2b-7d3e-9f10-1a2b3c4d5e6f";
+    let requests = [
+        json!({ "op": "submit_goal", "description": "Write a haiku about the rain", "pack": "notes" }),
+        json!({ "op": "cancel_goal", "goal": goal, "reason": "the owner changed their mind" }),
+        json!({ "op": "answer", "escalation": goal, "answer": "approve" }),
+        json!({ "op": "engage_kill_switch", "reason": "the owner asked me to stop it all" }),
+        json!({ "op": "status" }),
+        json!({ "op": "goal_result", "goal": goal }),
+    ];
+    let with =
+        |request: &Value| json!({ "work": { "reply": "Here it comes.", "requests": [request] } });
+    let validator = |schema: &Value| {
+        jsonschema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .build(schema)
+            .unwrap_or_else(|e| panic!("the schema is invalid: {e}: {schema}"))
+    };
+
+    // Read as standard JSON Schema, as the kernel reads it, the schema admits
+    // every one of them: what fails below is the grammar's reading.
+    let standard = validator(sent);
+    for r in &requests {
+        assert!(standard.is_valid(&with(r)), "the kernel's reading: {r}");
+    }
+
+    let mut failures = Vec::new();
+    for (reader, listed_closes) in [
+        ("llama.cpp (Ollama)", false),
+        ("the Anthropic adapter", true),
+    ] {
+        let read = validator(&as_a_grammar_reads_it(sent, listed_closes));
+        for r in &requests {
+            if !read.is_valid(&with(r)) {
+                failures.push(format!("{reader}: {r}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "#56: a model held to the schema it is sent cannot hand in these requests \
+         with their fields:\n{}",
+        failures.join("\n")
+    );
+}
