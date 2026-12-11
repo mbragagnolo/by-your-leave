@@ -410,7 +410,7 @@ D-64 to D-69 cover this stage.
 
 #### Part 1. The dashboard on the desktop, read-only (D-93, D-95)
 
-**Status:** built, toward 0.17.0 (B-108). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part1_exit_criteria.rs`, against a stand-in kernel on every platform, and in `tests/chat_c1_dashboard.rs`, against the real kernel on Windows. The pages as a real browser draws them are checked by an ignored test in the same file, run on request, since CI installs no browser. Not done yet: the manual check from the chat's client account.
+**Status:** built, toward 0.17.0 (B-108). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part1_exit_criteria.rs`, against a stand-in kernel on every platform, and in `tests/chat_c1_dashboard.rs`, against the real kernel on Windows. The pages as a real browser draws them are checked by an ignored test in the same file, run on request, since CI installs no browser. The manual check from the chat's client account was not made: the product owner chose not to make it (D-101; `milestones/CHAT_C.md`).
 
 **Build:**
 - the dashboard's server: a program of its own, a client of the human channel, which listens on this computer's loopback address, offers the kernel's reads over HTTP and serves the pages as files;
@@ -439,7 +439,7 @@ D-64 to D-69 cover this stage.
 
 #### Part 2. Actions from the dashboard (D-94)
 
-**Status:** built, toward 0.17.0 (B-109). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part2_exit_criteria.rs`, against a stand-in kernel and a stand-in for `byleave` on every platform, and in `tests/chat_c2_dashboard.rs`, against the real kernel and the real `byleave` on Windows, with no device enrolled. The cards' buttons as a real browser draws them are checked by part 1's ignored browser test. Not done yet: the manual check, an action approved from the dashboard with the Windows Hello prompt, and a hand-over abandoned at the prompt.
+**Status:** built, toward 0.17.0 (B-109). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part2_exit_criteria.rs`, against a stand-in kernel and a stand-in for `byleave` on every platform, and in `tests/chat_c2_dashboard.rs`, against the real kernel and the real `byleave` on Windows, with no device enrolled. The cards' buttons as a real browser draws them are checked by part 1's ignored browser test. The manual check was made on 2026-12-11: an action and a release of the kill switch approved from the dashboard with the Windows Hello prompt, and a hand-over abandoned at the prompt; see `milestones/CHAT_C.md`.
 
 **Build:**
 - entering a goal directly, filing one under an open root, cancelling a goal, and engaging the kill switch, from the pages;
@@ -490,7 +490,7 @@ D-64 to D-69 cover this stage.
 
 **Not part of it:** replay to compare models (stage E); results of a sensitive pack kept from a hosted chatbot (stage E). Which model the chatbot uses is a distribution's choice (D-99).
 
-**Status:** built, toward 0.17.0 (B-110). Its exit criteria are tested in `tests/chat_c3_chatbot.rs`, against the real kernel with scripted models on Windows, in `tests/chat_c3_dashboard.rs`, with two dashboard sessions on the real kernel, and in `crates/by-your-leave-dashboard/tests/part3_exit_criteria.rs`, on every platform. The MCP server and its tests are unchanged. The chatbot runs in the agent sandbox as every role does, whose isolation the invariant tests check from inside; its input is checked to carry no tool. Not done yet: the manual check, the chat view in a real browser and a conversation on the local model a distribution binds.
+**Status:** built, toward 0.17.0 (B-110). Its exit criteria are tested in `tests/chat_c3_chatbot.rs`, against the real kernel with scripted models on Windows, in `tests/chat_c3_dashboard.rs`, with two dashboard sessions on the real kernel, and in `crates/by-your-leave-dashboard/tests/part3_exit_criteria.rs`, on every platform. The MCP server and its tests are unchanged. The chatbot runs in the agent sandbox as every role does, whose isolation the invariant tests check from inside; its input is checked to carry no tool. The manual check was made on 2026-12-11, in a real browser, with the chatbot and the pack on a local model (Qwen3.5-9B on llama.cpp's server); see `milestones/CHAT_C.md`. It found issue #56, fixed by B-112.
 
 #### Part 4. The private network and the phone
 
