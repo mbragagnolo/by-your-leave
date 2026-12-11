@@ -627,7 +627,9 @@ fn a_skill_load_is_logged_with_its_version_before_the_call_that_used_it() {
     ]);
     let rules = json!([
         { "when_contains": "is not one role", "text": work(json!({ "summary": "without" })) },
-        { "when_contains": "OTHER", "text": json!({ "skill": "style" }).to_string() }
+        // A skill it was not given: no model held to its schema could ask (#56).
+        { "when_contains": "OTHER", "text": json!({ "skill": "style" }).to_string(),
+          "off_schema": true }
     ]);
     let mut all_rules = writer.as_array().unwrap().clone();
     all_rules.extend(rules.as_array().unwrap().iter().cloned());
@@ -728,6 +730,9 @@ fn a_script_inside_a_skill_runs_only_through_the_action_gateway() {
     let rules = json!([
         { "when_contains": "Outcome: executed", "text": work(json!({ "summary": "counted" })) },
         { "when_contains": "Outcome: rejected", "text": work(json!({ "summary": "not allowed" })) },
+        // A tool it was not granted: no model held to its schema could ask (#56).
+        { "when_contains": "OTHER", "text": act("style.count", json!({ "text": "a b c" })),
+          "off_schema": true },
         { "text": act("style.count", json!({ "text": "a b c" })) }
     ]);
     let roles = json!([

@@ -273,6 +273,79 @@ pub enum HumanRequest {
     },
 }
 
+impl HumanRequest {
+    /// The name, as `op`, of every operation (#56): what a schema offers a
+    /// model that may ask for any of them, for the kernel to refuse the ones
+    /// it may not.
+    pub const OPERATIONS: [&'static str; 40] = [
+        "submit_goal",
+        "open_root",
+        "file_goal",
+        "close_root",
+        "reopen_root",
+        "set_root_budget",
+        "undo",
+        "status",
+        "escalations",
+        "answer",
+        "policy",
+        "set_policy",
+        "goal_result",
+        "packs",
+        "load_pack",
+        "remove_pack",
+        "engage_kill_switch",
+        "say",
+        "release_kill_switch",
+        "goal_events",
+        "cancel_goal",
+        "subscribe",
+        "search_log",
+        "trace",
+        "goal_tree",
+        "samples",
+        "review_sample",
+        "knowledge",
+        "accept_knowledge",
+        "reject_knowledge",
+        "revert_knowledge",
+        "replay",
+        "replays",
+        "verify",
+        "devices",
+        "enrol_device",
+        "revoke_device",
+        "withdraw_approval",
+        "prepare",
+        "signed",
+    ];
+}
+
+#[cfg(test)]
+mod operations_tests {
+    use super::HumanRequest;
+
+    #[test]
+    fn the_list_of_operations_is_every_one_the_kernel_reads() {
+        // serde names every variant it expects when it meets one it does not.
+        let e = serde_json::from_value::<HumanRequest>(serde_json::json!({ "op": "no_such_op" }))
+            .unwrap_err()
+            .to_string();
+        let expected = e
+            .split_once("expected one of ")
+            .unwrap_or_else(|| panic!("{e}"))
+            .1;
+        let mut known: Vec<&str> = expected
+            .split(", ")
+            .map(|s| s.trim().trim_matches('`'))
+            .collect();
+        let mut listed = HumanRequest::OPERATIONS.to_vec();
+        known.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(listed, known);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum HumanResponse {

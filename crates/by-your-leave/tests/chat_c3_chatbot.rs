@@ -530,7 +530,6 @@ fn the_chatbot_is_refused_what_a_model_client_is_refused() {
         { "op": "undo", "action": action },
         { "op": "release_kill_switch", "reason": "go on" },
         { "op": "say", "text": "talking to myself" },
-        { "op": "approve_everything" },
         { "op": "engage_kill_switch", "reason": "the owner asked me to stop it all" }
     ]);
     let mut text: Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
@@ -559,17 +558,11 @@ fn the_chatbot_is_refused_what_a_model_client_is_refused() {
     );
     assert!(refused.iter().all(|e| e.actor == client("chatbot")));
     let results = handled(in_chat(&ev, "chat.handled")[0]);
-    assert_eq!(results.len(), 8);
-    for r in &results[..7] {
+    assert_eq!(results.len(), 7);
+    for r in &results[..6] {
         assert!(r["error"].is_string(), "refused: {r}");
     }
-    assert!(
-        results[6]["error"]
-            .as_str()
-            .unwrap()
-            .contains("not an operation")
-    );
-    assert_eq!(results[7]["result"]["engaged"], true);
+    assert_eq!(results[6]["result"]["engaged"], true);
     // The action still waits; the kill switch is engaged, by the chatbot.
     assert!(escalations(&mut k).iter().any(|e| e.id == action));
     assert!(of_type(&ev, "action.approved").is_empty());
@@ -663,6 +656,40 @@ fn a_chatbot_that_proposes_an_action_is_rejected_and_the_turn_fails_alone() {
 }
 
 // ---------------------------------------------------------------------------
+// A request for an operation the kernel does not know is not one: the reply
+// that holds it is invalid output, rejected with the reason, as any role's
+// is, and nothing it asked for is done (#56).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_request_for_an_operation_the_kernel_does_not_know_is_invalid_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(
+        dir.path(),
+        json!([]),
+        json!([{ "text": reply("On it.", json!([
+            { "op": "approve_everything" },
+            { "op": "engage_kill_switch", "reason": "stop" }
+        ])) }]),
+        json!({}),
+        json!({}),
+    );
+    let mut k = open(dir.path(), &cfg);
+    say(&mut k, "do everything");
+    let ev = events(&k);
+    let rejected = in_chat(&ev, "role.output_rejected");
+    assert_eq!(rejected.len(), 3);
+    assert!(
+        rejected[0].payload.to_string().contains("requests"),
+        "the reason names the requests: {}",
+        rejected[0].payload
+    );
+    assert!(in_chat(&ev, "chat.handled").is_empty());
+    assert!(of_type(&ev, "killswitch.engaged").is_empty());
+    assert_eq!(in_chat(&ev, "chat.failed").len(), 1);
+}
+
+// ---------------------------------------------------------------------------
 // A conversation longer than the bound model's limit still works: the input
 // stays within it, the oldest turns are absent from it and present in the
 // log, and no model call builds it. [FR-BOT-3, D-99]
@@ -742,9 +769,13 @@ fn the_chatbot_is_told_when_its_goal_finishes_with_the_result_untrusted() {
             { "when_contains": "FAIL-ME", "error": "simulated failure" },
             { "when_contains": NOTES, "text": work(json!({ "summary": "done", "text": injected })) }
         ]),
+        // The two goals end in either order, and the second turn's input
+        // holds the first goal's end too. Only the newest turn comes right
+        // before the closing line, so the completed goal is matched there:
+        // its turn ends with its result.
         json!([
+            { "when_contains": "</result>\n\nReply to the last turn", "text": reply("Your note is ready.", json!([])) },
             { "when_contains": "has failed", "text": reply("That one failed.", json!([])) },
-            { "when_contains": "has completed", "text": reply("Your note is ready.", json!([])) },
             { "when_contains": "BOTH", "text": reply("Starting two.", json!([
                 { "op": "submit_goal", "description": "A note", "pack": "notes" },
                 { "op": "submit_goal", "description": "FAIL-ME", "pack": "notes" }
@@ -922,4 +953,120 @@ fn the_status_says_which_model_and_who_can_read_the_conversation() {
         assert_eq!(view.leaves_machine, leaves, "{network}");
         assert!(view.reader.contains(says), "{}", view.reader);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Issue #56: a model held to the schema it is sent could hand in a request
+// with nothing but its `op`. Asked to "write a haiku about the rain", a local
+// model gave `{"op":"submit_goal"}`, refused with "missing field
+// 'description'". A model provider reads that schema as a grammar does: to
+// llama.cpp (Ollama) an object that does not state `additionalProperties`
+// is closed, and the Anthropic adapter closes every object that lists its
+// keys. Under either reading, each operation the chatbot is offered must
+// still carry its fields. [D-90, D-99, FR-BOT-2]
+// ---------------------------------------------------------------------------
+
+/// `schema` as a model provider's grammar reads it: an object schema that
+/// does not state `additionalProperties` is closed (llama.cpp's
+/// JSON-schema-to-grammar, which Ollama uses), and, if `listed_closes`, so
+/// is every object that lists its keys whatever it states (the Anthropic
+/// adapter's `for_api`).
+fn as_a_grammar_reads_it(schema: &Value, listed_closes: bool) -> Value {
+    match schema {
+        Value::Object(m) => {
+            let mut out: serde_json::Map<String, Value> = m
+                .iter()
+                .map(|(k, v)| (k.clone(), as_a_grammar_reads_it(v, listed_closes)))
+                .collect();
+            let is_object = m.get("properties").is_some_and(Value::is_object)
+                || m.get("type") == Some(&json!("object"));
+            let listed = m
+                .get("properties")
+                .and_then(Value::as_object)
+                .is_some_and(|p| !p.is_empty());
+            if is_object && (!m.contains_key("additionalProperties") || listed_closes && listed) {
+                out.insert("additionalProperties".into(), json!(false));
+            }
+            Value::Object(out)
+        }
+        Value::Array(xs) => Value::Array(
+            xs.iter()
+                .map(|x| as_a_grammar_reads_it(x, listed_closes))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn the_chatbots_requests_carry_their_fields_under_the_schema_its_model_is_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = setup(
+        dir.path(),
+        json!([]),
+        json!([{ "text": reply("Here it comes.", json!([])) }]),
+        json!({}),
+        json!({}),
+    );
+    let mut k = open(dir.path(), &cfg);
+    say(&mut k, "write a haiku about the rain");
+    let ev = events(&k);
+    let calls = in_chat(&ev, "model.called");
+    assert_eq!(calls.len(), 1, "one model call for the turn");
+    let doc = k
+        .log()
+        .get_json(calls[0].payload["request"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let sent = &doc["request"]["output_schema"];
+    assert!(
+        sent.is_object(),
+        "the chatbot's model is sent a schema: {sent}"
+    );
+
+    // What the owner's message needs, and one request per operation the
+    // chatbot is offered, each with its fields.
+    let goal = "0192e8a4-6c2b-7d3e-9f10-1a2b3c4d5e6f";
+    let requests = [
+        json!({ "op": "submit_goal", "description": "Write a haiku about the rain", "pack": "notes" }),
+        json!({ "op": "cancel_goal", "goal": goal, "reason": "the owner changed their mind" }),
+        json!({ "op": "answer", "escalation": goal, "answer": "approve" }),
+        json!({ "op": "engage_kill_switch", "reason": "the owner asked me to stop it all" }),
+        json!({ "op": "status" }),
+        json!({ "op": "goal_result", "goal": goal }),
+    ];
+    let with =
+        |request: &Value| json!({ "work": { "reply": "Here it comes.", "requests": [request] } });
+    let validator = |schema: &Value| {
+        jsonschema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .build(schema)
+            .unwrap_or_else(|e| panic!("the schema is invalid: {e}: {schema}"))
+    };
+
+    // Read as standard JSON Schema, as the kernel reads it, the schema admits
+    // every one of them: what fails below is the grammar's reading.
+    let standard = validator(sent);
+    for r in &requests {
+        assert!(standard.is_valid(&with(r)), "the kernel's reading: {r}");
+    }
+
+    let mut failures = Vec::new();
+    for (reader, listed_closes) in [
+        ("llama.cpp (Ollama)", false),
+        ("the Anthropic adapter", true),
+    ] {
+        let read = validator(&as_a_grammar_reads_it(sent, listed_closes));
+        for r in &requests {
+            if !read.is_valid(&with(r)) {
+                failures.push(format!("{reader}: {r}"));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "#56: a model held to the schema it is sent cannot hand in these requests \
+         with their fields:\n{}",
+        failures.join("\n")
+    );
 }

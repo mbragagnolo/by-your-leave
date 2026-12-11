@@ -16,6 +16,14 @@
 //! with `pad` has each `{PAD}` in its text replaced by that many `x`, for a
 //! long reply without a long configuration, and one with `requests` reports
 //! that many model requests made inside the call (D-87).
+//!
+//! A reply that is JSON must be one a model held to the request's schema
+//! could give (#56): the schema is read as a grammar reads it, an object
+//! that lists its keys and does not state `additionalProperties` being
+//! closed (llama.cpp's reading). A reply that is not is an error of kind
+//! `settings`, so that a schema no model could follow fails the tests that
+//! send it. A rule with `"off_schema": true` is not checked: it stands for a
+//! model that ignores the schema.
 
 use by_your_leave_protocol::{
     AdapterCall, AdapterError, AdapterReply, Exchange, ModelResponse, check_protocol,
@@ -85,6 +93,21 @@ fn answer(call: &AdapterCall) -> AdapterReply {
     if let Some(n) = rule["pad"].as_u64() {
         text = text.replace("{PAD}", &"x".repeat(n as usize));
     }
+    if rule["off_schema"] != true
+        && let Some(schema) = &call.request.output_schema
+        && let Ok(reply) = serde_json::from_str::<Value>(&text)
+        && let Err(why) = held_to(schema, &reply)
+    {
+        return error(
+            "settings",
+            format!(
+                "the rule's reply is not one a model held to the schema it was sent could \
+                 give ({why}); give the rule \"off_schema\": true if it stands for a model \
+                 that ignores the schema"
+            ),
+            Some(provider_request),
+        );
+    }
     let response = ModelResponse {
         input_tokens: (haystack.len() as u64).div_ceil(4),
         output_tokens: (text.len() as u64).div_ceil(4),
@@ -105,5 +128,39 @@ fn answer(call: &AdapterCall) -> AdapterReply {
             response,
             latency_ms: 0,
         },
+    }
+}
+
+/// Whether `reply` is one a model held to `schema` could give: the schema
+/// read as a grammar reads it, an object that lists its keys and does not
+/// state `additionalProperties` being closed.
+fn held_to(schema: &Value, reply: &Value) -> Result<(), String> {
+    fn as_a_grammar_reads_it(schema: &Value) -> Value {
+        match schema {
+            Value::Object(m) => {
+                let mut out: serde_json::Map<String, Value> = m
+                    .iter()
+                    .map(|(k, v)| (k.clone(), as_a_grammar_reads_it(v)))
+                    .collect();
+                let listed = m
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(|p| !p.is_empty());
+                if listed && !m.contains_key("additionalProperties") {
+                    out.insert("additionalProperties".into(), json!(false));
+                }
+                Value::Object(out)
+            }
+            Value::Array(xs) => Value::Array(xs.iter().map(as_a_grammar_reads_it).collect()),
+            other => other.clone(),
+        }
+    }
+    let validator = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(&as_a_grammar_reads_it(schema))
+        .map_err(|e| format!("the schema is invalid: {e}"))?;
+    match validator.iter_errors(reply).next() {
+        None => Ok(()),
+        Some(e) => Err(format!("{e} at {}", e.instance_path())),
     }
 }

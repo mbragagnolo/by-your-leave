@@ -186,6 +186,14 @@ pub fn model_schema(
     json!({ "anyOf": branches })
 }
 
+/// Take from a model schema the branch for a question, for a role that may
+/// not ask one: the chatbot, whose question the kernel always rejects (D-90).
+pub fn without_question(schema: &mut Value) {
+    if let Some(branches) = schema["anyOf"].as_array_mut() {
+        branches.retain(|b| b["required"] != json!(["question"]));
+    }
+}
+
 /// Add to a model schema the branch for asking for an earlier goal's
 /// result (D-81, D-86), limited to the handles the role was given. Nothing
 /// is added when there are none.
@@ -247,6 +255,25 @@ mod tests {
         ] {
             assert!(Proposal::parse(&bad).is_err(), "{bad}");
         }
+    }
+
+    /// D-90, #56: the chatbot asks no question, so its model is not offered
+    /// one; every other branch stays.
+    #[test]
+    fn a_schema_without_the_question_offers_none() {
+        let asks = |s: &Value| {
+            s["anyOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["required"] == json!(["question"]))
+        };
+        let mut s = model_schema(&json!({ "type": "object" }), &[], &[], true);
+        let before = s["anyOf"].as_array().unwrap().len();
+        assert!(asks(&s));
+        without_question(&mut s);
+        assert!(!asks(&s));
+        assert_eq!(s["anyOf"].as_array().unwrap().len(), before - 1);
     }
 
     /// Invariant 7: whatever class a role claims is not carried forward.

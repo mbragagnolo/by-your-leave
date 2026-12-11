@@ -675,25 +675,69 @@ fn default_max_goal_depth() -> u32 {
 /// makes of the kernel, each a client-channel operation. The schema checks
 /// only their shape; which are allowed is the kernel's filter (D-57), which
 /// refuses and logs the rest.
+///
+/// A request is one of the operations the chatbot is offered, each closed
+/// with its own fields, or any other operation by name, open to its fields,
+/// for the filter to refuse (FR-BOT-2). A provider that holds its model to
+/// the schema reads an object that lists its keys as closed (#56), so each
+/// offered operation lists every field it takes.
 pub fn chat_schema() -> Value {
-    serde_json::json!({
+    use serde_json::json;
+    let text = json!({ "type": "string", "minLength": 1 });
+    let op = |name: &str, required: &[&str], optional: &[&str]| {
+        let mut properties = serde_json::Map::new();
+        properties.insert("op".into(), json!({ "type": "string", "enum": [name] }));
+        for f in required.iter().chain(optional) {
+            properties.insert((*f).into(), text.clone());
+        }
+        let mut req = vec!["op"];
+        req.extend(required);
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": req,
+            "additionalProperties": false
+        })
+    };
+    let mut requests: Vec<Value> = CHAT_OPERATIONS
+        .iter()
+        .map(|(name, required, optional)| op(name, required, optional))
+        .collect();
+    let others: Vec<&str> = crate::protocol::human::HumanRequest::OPERATIONS
+        .into_iter()
+        .filter(|o| CHAT_OPERATIONS.iter().all(|(name, ..)| name != o))
+        .collect();
+    requests.push(json!({
+        "type": "object",
+        "properties": { "op": { "type": "string", "enum": others } },
+        "required": ["op"],
+        "additionalProperties": true
+    }));
+    json!({
         "type": "object",
         "properties": {
-            "reply": { "type": "string", "minLength": 1 },
+            "reply": text,
             "requests": {
                 "type": "array",
                 "maxItems": MAX_CHAT_REQUESTS,
-                "items": {
-                    "type": "object",
-                    "properties": { "op": { "type": "string", "minLength": 1 } },
-                    "required": ["op"]
-                }
+                "items": { "anyOf": requests }
             }
         },
         "required": ["reply"],
         "additionalProperties": false
     })
 }
+
+/// The operations the chatbot's instructions offer it, each with the fields
+/// it requires and those it may give, all text.
+const CHAT_OPERATIONS: [(&str, &[&str], &[&str]); 6] = [
+    ("submit_goal", &["description"], &["pack", "project"]),
+    ("cancel_goal", &["goal", "reason"], &[]),
+    ("answer", &["escalation", "answer"], &[]),
+    ("engage_kill_switch", &["reason"], &[]),
+    ("status", &[], &[]),
+    ("goal_result", &["goal"], &[]),
+];
 
 /// Requests the chatbot may make in one reply.
 pub const MAX_CHAT_REQUESTS: usize = 8;
@@ -788,7 +832,12 @@ pub fn plan_schema(fields: &Value) -> Value {
             "brief": { "type": "string", "minLength": 1 },
             "after": { "type": "array", "items": { "type": "string", "minLength": 1 } }
         },
-        "required": ["id", "role", "brief"]
+        "required": ["id", "role", "brief"],
+        // An item may carry more than the kernel's fields and the pack's,
+        // for the role that does it. Stated (#56): a provider that holds its
+        // model to the schema reads an object that lists its keys and does
+        // not state this as closed.
+        "additionalProperties": true
     });
     // The pack's fields join the kernel's in one object schema, which model
     // providers' structured output accepts more widely than `allOf`. Anything
@@ -1592,5 +1641,212 @@ impl Config {
             folder: self.projects.clone(),
             named: self.project_folders.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod schema_tests {
+    //! The kernel's schemas as a model provider reads them (#56). A provider
+    //! that holds a model to a schema reads it as a grammar: llama.cpp (which
+    //! Ollama uses) takes an object that lists its keys and does not state
+    //! `additionalProperties` as closed, and the Anthropic adapter closes
+    //! every object that lists its keys. The kernel reads the same schema as
+    //! standard JSON Schema, where such an object is open.
+    use super::*;
+    use crate::protocol::human::HumanRequest;
+    use serde_json::json;
+
+    /// `schema` read as a grammar reads it: an object that lists its keys is
+    /// closed unless it states otherwise, or, if `listed_closes`, whatever it
+    /// states.
+    fn as_a_grammar_reads_it(schema: &Value, listed_closes: bool) -> Value {
+        match schema {
+            Value::Object(m) => {
+                let mut out: serde_json::Map<String, Value> = m
+                    .iter()
+                    .map(|(k, v)| (k.clone(), as_a_grammar_reads_it(v, listed_closes)))
+                    .collect();
+                let listed = m
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(|p| !p.is_empty());
+                if listed && (listed_closes || !m.contains_key("additionalProperties")) {
+                    out.insert("additionalProperties".into(), json!(false));
+                }
+                Value::Object(out)
+            }
+            Value::Array(xs) => Value::Array(
+                xs.iter()
+                    .map(|x| as_a_grammar_reads_it(x, listed_closes))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    fn validator(schema: &Value) -> jsonschema::Validator {
+        jsonschema::options()
+            .with_draft(jsonschema::Draft::Draft202012)
+            .build(schema)
+            .unwrap_or_else(|e| panic!("{e}: {schema}"))
+    }
+
+    /// Every object schema in `schema` that does not state
+    /// `additionalProperties`, by its path.
+    fn unstated(schema: &Value, at: &str, out: &mut Vec<String>) {
+        match schema {
+            Value::Object(m) => {
+                let is_object =
+                    m.contains_key("properties") || m.get("type") == Some(&json!("object"));
+                if is_object && !m.contains_key("additionalProperties") {
+                    out.push(at.to_owned());
+                }
+                for (k, v) in m {
+                    unstated(v, &format!("{at}/{k}"), out);
+                }
+            }
+            Value::Array(xs) => {
+                for (i, x) in xs.iter().enumerate() {
+                    unstated(x, &format!("{at}/{i}"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn every_object_in_the_kernels_schemas_says_whether_it_takes_other_keys() {
+        // Pack fields that state it themselves, so that only the kernel's
+        // own objects are judged.
+        let fields = json!({ "type": "object",
+            "properties": { "path": { "type": "string" } }, "additionalProperties": false });
+        let schemas = [
+            ("chat", chat_schema()),
+            ("routing", routing_schema()),
+            ("learning", learning_schema()),
+            ("verdict", verdict_schema()),
+            ("plan, no fields", plan_schema(&Value::Null)),
+            ("plan, an object", plan_schema(&json!({ "type": "object" }))),
+            (
+                "plan, a required key it does not list",
+                plan_schema(&json!({ "type": "object", "required": ["summary"] })),
+            ),
+            (
+                "plan, merged",
+                plan_schema(
+                    &json!({ "type": "object", "properties": { "path": { "type": "string" } } }),
+                ),
+            ),
+            (
+                "plan, kept apart",
+                plan_schema(&json!({ "allOf": [fields] })),
+            ),
+        ];
+        let mut missing = Vec::new();
+        for (name, s) in &schemas {
+            unstated(s, name, &mut missing);
+        }
+        assert!(
+            missing.is_empty(),
+            "objects that leave it to the reader: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn a_plan_item_carries_more_than_the_kernels_fields_under_a_grammar() {
+        // What the kernel takes, a grammar must let a model write: an item
+        // with a key the pack requires without listing it, and one with a
+        // key for the role that does it.
+        for fields in [
+            Value::Null,
+            json!({ "type": "object" }),
+            json!({ "type": "object", "required": ["summary"] }),
+            json!({ "type": "object", "properties": { "path": { "type": "string" } } }),
+        ] {
+            let s = plan_schema(&fields);
+            let item = json!({ "items": [
+                { "id": "a", "role": "r", "brief": "b", "summary": "s", "size": "A4" }
+            ] });
+            assert!(
+                validator(&s).is_valid(&item),
+                "the kernel's reading: {fields}"
+            );
+            assert!(
+                validator(&as_a_grammar_reads_it(&s, false)).is_valid(&item),
+                "a grammar's: {fields}"
+            );
+        }
+    }
+
+    /// One reply of the chatbot's, with one request.
+    fn with(request: &Value) -> Value {
+        json!({ "reply": "Here it comes.", "requests": [request] })
+    }
+
+    #[test]
+    fn each_operation_the_chatbot_is_offered_carries_its_fields_under_a_grammar() {
+        let goal = "0192e8a4-6c2b-7d3e-9f10-1a2b3c4d5e6f";
+        let offered = [
+            json!({ "op": "submit_goal", "description": "Write a haiku", "pack": "notes", "project": "site" }),
+            json!({ "op": "submit_goal", "description": "Write a haiku" }),
+            json!({ "op": "cancel_goal", "goal": goal, "reason": "changed my mind" }),
+            json!({ "op": "answer", "escalation": goal, "answer": "blue" }),
+            json!({ "op": "engage_kill_switch", "reason": "stop" }),
+            json!({ "op": "status" }),
+            json!({ "op": "goal_result", "goal": goal }),
+        ];
+        // What a model could hand in under the bug: an operation without the
+        // fields it needs.
+        let bare = [
+            json!({ "op": "submit_goal" }),
+            json!({ "op": "cancel_goal", "goal": goal }),
+            json!({ "op": "answer", "escalation": goal }),
+            json!({ "op": "engage_kill_switch" }),
+            json!({ "op": "goal_result" }),
+        ];
+        for listed_closes in [false, true] {
+            let read = validator(&as_a_grammar_reads_it(&chat_schema(), listed_closes));
+            for r in &offered {
+                assert!(read.is_valid(&with(r)), "{listed_closes}: {r}");
+                // And the kernel takes it for the operation it names.
+                serde_json::from_value::<HumanRequest>(r.clone())
+                    .unwrap_or_else(|e| panic!("{r}: {e}"));
+            }
+            for r in &bare {
+                assert!(!read.is_valid(&with(r)), "{listed_closes}: {r}");
+            }
+        }
+    }
+
+    #[test]
+    fn any_other_operation_reaches_the_kernel_to_be_refused() {
+        // D-57 keeps these from the chatbot; the kernel must still be asked,
+        // so that it refuses and logs them (FR-BOT-2).
+        let forbidden = [
+            json!({ "op": "set_policy", "key": "threshold", "value": 3, "pack": "notes" }),
+            json!({ "op": "load_pack", "name": "notes" }),
+            json!({ "op": "undo", "action": "a" }),
+            json!({ "op": "release_kill_switch", "reason": "go on" }),
+            json!({ "op": "say", "text": "hello" }),
+        ];
+        let standard = validator(&chat_schema());
+        for r in &forbidden {
+            assert!(standard.is_valid(&with(r)), "{r}");
+        }
+        // Held to a schema that closes every listed object, a model can
+        // still name each of them.
+        let closed = validator(&as_a_grammar_reads_it(&chat_schema(), true));
+        for op in [
+            "set_policy",
+            "load_pack",
+            "undo",
+            "release_kill_switch",
+            "say",
+            "packs",
+        ] {
+            assert!(closed.is_valid(&with(&json!({ "op": op }))), "{op}");
+        }
+        // A name the kernel does not know is not an operation.
+        assert!(!standard.is_valid(&with(&json!({ "op": "approve_everything" }))));
     }
 }
