@@ -217,6 +217,7 @@ name = "by-your-leave-model-scripted"
 version = "0.17.0"
 dependencies = [
  "by-your-leave-protocol",
+ "jsonschema",
  "serde_json",
 ]
 

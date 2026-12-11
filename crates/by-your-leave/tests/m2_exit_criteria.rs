@@ -374,7 +374,10 @@ fn malformed_output_is_retried_a_bounded_number_of_times_then_fails() {
         (r#"{"summary": "x", "answer": "y"}"#, "exactly one of"), // not a proposal
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let mut k = open(dir.path(), config(json!([{ "text": bad }])));
+        let mut k = open(
+            dir.path(),
+            config(json!([{ "text": bad, "off_schema": true }])),
+        );
         let goal = k.submit_goal("anything").unwrap();
         k.run_until_idle().unwrap();
         let events = k.log().read_all().unwrap();

@@ -87,6 +87,11 @@ fn invoke(role: &RoleSpec, context: &Context, input: &mut impl BufRead, output: 
             let mut schema =
                 proposal::model_schema(&role.output_schema, &role.tools, &role.skills, role.needs);
             proposal::add_goal_results(&mut schema, &goal_handles(context));
+            // The chatbot talks with the human already: it asks no question
+            // (D-90), and its model is not offered one (#56).
+            if role.chat {
+                proposal::without_question(&mut schema);
+            }
             schema
         }),
     };
