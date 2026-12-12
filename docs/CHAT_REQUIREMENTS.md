@@ -46,7 +46,7 @@ They are kept in `DECISIONS.md`. The discussion labelled them `CD`, `CP` and `CQ
 |---|---|---|
 | CD-1 to CD-7 | D-49 to D-55 | Conversation and authority split; Claude Code first; the MCP server kept; a private owner-facing front; the kernel always on; a local chatbot preferred; notifications without Google |
 | (alignment) | D-56 to D-59 | The client channel; what a model client may do; class 3 rejected until stage B; the stage A chatbot |
-| CP-1 to CP-8 | P-17 to P-24 | P-24 (CP-8) is confirmed as D-59 |
+| CP-1 to CP-8 | P-17 to P-24 | P-24 (CP-8) is confirmed as D-59, P-17 (CP-1) as D-103 |
 | CQ-1 to CQ-10 | Q-20 to Q-29 | Q-26 (CQ-7) and Q-28 (CQ-9) are answered by D-59 |
 
 ## 5. Requirements
@@ -177,7 +177,7 @@ In stage A, the chat's own turns are not in the log either. Claude Code calls it
 
 ## 8. Proposals awaiting confirmation
 
-Kept in `DECISIONS.md` as P-17 to P-24 (CP-1 to CP-8 in the discussion). P-24, a hosted chatbot for packs that are not sensitive until a local model is adopted, is confirmed as D-59.
+Kept in `DECISIONS.md` as P-17 to P-24 (CP-1 to CP-8 in the discussion). P-24, a hosted chatbot for packs that are not sensitive until a local model is adopted, is confirmed as D-59. P-17, the private network, is confirmed as D-103.
 
 ## 9. Open questions
 
