@@ -361,7 +361,7 @@ D-64 to D-69 cover this stage.
 
 ### Stage C. Private dashboard and phone chat
 
-**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 to 3 are built (B-108 to B-110); part 4 is not. Parts 1 to 4 build toward 0.17.0, as the product owner set when v0.16.0 was tagged (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's build list and exit criteria are written when its open points are settled with the product owner.
+**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 to 3 are built (B-108 to B-110); part 4 is not. Parts 1 to 4 build toward 0.17.0, as the product owner set when v0.16.0 was tagged (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's open points were settled on 2026-12-12 (D-103 to D-106), and its build list and exit criteria are written below.
 
 **Background:**
 - The human channel is a pipe that only the owner's account can open, and every front end is a separate client of it (D-32). The dashboard's server is one more client, running as the owner, as `byleave` does (D-95). The kernel gains no listener on the network (D-25) and no third channel.
@@ -494,13 +494,30 @@ D-64 to D-69 cover this stage.
 
 #### Part 4. The private network and the phone
 
-**Build, in outline:** the server listening on the private network's address; a phone's browser admitted as the owner's; the pages on a phone, with chat, status, kill-switch engagement and approvals shown read-only (D-92); the kernel's machine set up to stay on (NFR-CHAT-1).
+**Build:**
+- the dashboard server listening on the mesh's address as well as on loopback, still as the owner (D-103, D-105);
+- pairing a phone from the desktop dashboard with a one-time code and its QR code, signed once a device is enrolled; the paired phones listed and removed there; each pairing and removal logged; an unused session expiring after a time set in policy (D-104);
+- the pages on a phone: the chat, status, goals entered and cancelled, a role's questions answered, the kill switch engaged, the log, and approvals shown pending and read-only (D-92, D-105);
+- no decision and no hand-over to `byleave` started by a request from the network (D-105);
+- the setup in `CHAT_SETUP.md`: Headscale and its relays on a rented server, the clients on the desktop and the phone, and the machine signing in, locking and starting the kernel, the model server and the dashboard by itself (D-103, D-106).
 
-**Open before part 4**, each for the product owner:
-- the private network's product (P-17, still proposed);
-- how a phone's browser is admitted, and how it is removed;
-- whether the server runs under an account of its own once the port is open to the network (D-95);
-- how the kernel comes back after a restart of the machine with nobody signed in (NFR-CHAT-1).
+**Exit criteria**
+- The server listens on loopback and on the mesh's address, and on no other address (FR-ENC-4).
+- A request from the mesh without a paired session is refused, and so is a request from loopback that carries a phone's session. A pairing code works once, and not after it expires (D-104).
+- Once a device is enrolled, a pairing without the owner's signature is refused. A pairing and a removal are each logged as the owner's (D-104).
+- A removed phone's next request is refused, and its stream of changes is closed. A session unused for longer than the policy's time is refused (D-104).
+- From a paired phone: a message reaches the chat as the human's; a goal entered is the human's (FR-OWN-5); any goal can be cancelled; a role's question can be answered; the kill switch can be engaged; status and the log can be read (D-105).
+- From a paired phone, an approval is shown pending and read-only. A request to decide anything, or to start a hand-over, is refused, and the kernel receives none of the operations D-65 lists (D-92, D-105).
+- The phone loses its connection while an escalation is pending: nothing is approved, and the escalation is rejected at its deadline as before (NFR-CHAT-4).
+- The desktop dashboard on loopback works as after part 3.
+
+**Manual check**, on the owner's machine and phone, recorded in `milestones/CHAT_C.md`:
+- The pages work in a browser on the owner's Android phone without Google components; anything that does not is documented (NFR-CHAT-2).
+- Traffic captured on the rented server's relay is unreadable (FR-ENC-1). A device the mesh does not know cannot reach the kernel's machine, and the phone reaches it by its name on the mesh (FR-ENC-2, FR-ENC-3).
+- A scan from the internet finds nothing open at home (FR-ENC-4).
+- The power is cut: the machine comes back signed in and locked, the dashboard is back on the phone, and pending work resumes (NFR-CHAT-1).
+
+**Settled before part 4** (2026-12-12): the network (D-103), the phone's pairing (D-104), the server's account and what the phone may do (D-105), and the restart (D-106).
 
 **Not part of stage C:** notifications (stage D); sensitive packs and their local-only bindings (stage E); a signing key on the phone (stage F).
 
@@ -587,7 +604,7 @@ Recorded, not scheduled. Each needs the product owner's confirmation before it i
 - (a) **Done** (D-77): adapters are fully trusted code, and each declares its network destinations, recorded and not enforced (P-28). Enforcing them is P-35.
 - (b) **Confirmed in part** (D-91): the client library crate that renders the canonical approval view is stage C's first step. Still proposed: signed statements a person can read (P-29).
 - (c) **Done** (D-78): a pack author's guide, `docs/PACKS.md` (P-30).
-- (d) **Confirmed** (D-89 to D-97): chat stage C, as in the chat track above. Its part 4 still waits on P-17 and three other points.
+- (d) **Confirmed** (D-89 to D-97): chat stage C, as in the chat track above. Its part 4's open points are settled (D-103 to D-106).
 - (e) **Built** (D-98, v0.16.0), the order check in `timed_out_in_order` and its own test in `tests/m4_exit_criteria.rs`: the test of a role that never returns made independent of the runner's speed. Its exit criterion: with the first attempt's `model.called` present, and with it absent, the test passes; with any other event missing or out of order, it fails.
 - (f) **Set aside** by the product owner on 2026-12-01: submitting the project's own published security advisories to the RustSec database, so that they show on a crate's Security tab on crates.io. It was the optional last step of the v0.13.3 security release. It is a report of fixed issues, not an open one: `cargo deny check advisories` finds nothing in the workspace's dependencies, and `deny.toml` ignores nothing. No condition was given for taking it up again.
 
