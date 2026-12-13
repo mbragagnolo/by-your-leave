@@ -62,6 +62,8 @@ form.act textarea { min-height: 6rem; font: inherit; }
   .cards { grid-template-columns: 1fr; }
   .card dl { grid-template-columns: 1fr; }
   table { display: block; overflow-x: auto; }
+  /* A table scrolls sideways here: its words stay whole. */
+  td .text { overflow-wrap: break-word; }
   form.act, form.search { max-width: 100%; }
   form.act textarea, input, select { max-width: 100%; box-sizing: border-box; }
   .bubble { max-width: 100%; }

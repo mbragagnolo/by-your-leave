@@ -46,7 +46,9 @@ async function readMe() {
 // session that a newer link replaced.
 function sessionEnded() {
   const phone = localStorage.getItem(PHONE);
-  document.getElementById('connection').replaceChildren('No session');
+  const box = document.getElementById('connection');
+  box.className = 'disconnected';
+  box.replaceChildren('No session');
   document.getElementById('main').replaceChildren(el('div', { class: 'notice' }, phone
     ? [el('p', {}, 'This phone is no longer paired.'),
       el('p', { class: 'muted' }, 'Pair it again from the desktop: ', el('code', {}, 'byleave dashboard'), ', then Phones.')]
