@@ -783,20 +783,23 @@ impl Kernel {
                 )?;
             }
         }
-        let models: Vec<(String, Option<Vec<String>>)> = self
+        let models: Vec<(String, Option<Vec<String>>, bool)> = self
             .config
             .adapters
             .iter()
-            .map(|(name, a)| (name.clone(), a.network.clone()))
+            .map(|(name, a)| (name.clone(), a.network.clone(), a.local()))
             .collect();
-        for (name, network) in models {
+        for (name, network, local) in models {
             if self.state.model_adapters.get(&name) != Some(&network) {
-                self.append(NewEvent::new(
-                    "model_adapter.registered",
-                    Scope::Kernel,
-                    Actor::Kernel,
-                    json!({ "name": name, "network": network }),
-                ))?;
+                self.append(
+                    NewEvent::new(
+                        "model_adapter.registered",
+                        Scope::Kernel,
+                        Actor::Kernel,
+                        json!({ "name": name, "network": network, "local": local }),
+                    )
+                    .schema_version(2),
+                )?;
             }
         }
         Ok(())
@@ -809,12 +812,14 @@ impl Kernel {
             kind: "tool".into(),
             sandbox: a.sandbox,
             network: a.network.clone(),
+            local: false,
         });
         let models = self.config.adapters.iter().map(|(name, a)| AdapterView {
             name: name.clone(),
             kind: "model".into(),
             sandbox: false,
             network: a.network.clone(),
+            local: a.local(),
         });
         tools.chain(models).collect()
     }
@@ -867,18 +872,20 @@ impl Kernel {
         let pack = &self.config.packs[name];
         let version = pack.version.clone();
         let limits = pack.limits.clone();
-        if self.state.packs.get(name) == Some(&(version.clone(), limits.clone())) {
+        let sensitive = self.config.sensitive_packs.contains(name);
+        if self.state.packs.get(name) == Some(&(version.clone(), limits.clone()))
+            && self.state.sensitive_packs.contains(name) == sensitive
+        {
             return Ok(false);
         }
-        let event = self.under_signature(
-            NewEvent::new(
-                "pack.loaded",
-                pack.scope(),
-                Actor::Kernel,
-                json!({ "name": name, "version": version, "limits": limits }),
-            ),
-            2,
-        );
+        let event = NewEvent::new(
+            "pack.loaded",
+            pack.scope(),
+            Actor::Kernel,
+            json!({ "name": name, "version": version, "limits": limits, "sensitive": sensitive }),
+        )
+        .schema_version(3);
+        let event = self.under_signature(event, 3);
         self.append(event)?;
         Ok(true)
     }
@@ -3458,8 +3465,17 @@ impl Kernel {
             let l = &self.live[&id];
             (l.calls, l.role.clone(), l.pack.clone())
         };
-        if self.handlers.contains_key(&(pack, role.name.clone())) {
+        if self
+            .handlers
+            .contains_key(&(pack.clone(), role.name.clone()))
+        {
             return self.finish_invocation(id, Err(vec!["a handler makes no model calls".into()]));
+        }
+        if let Some(refused) = self
+            .config
+            .sensitive_refusal(&pack, &role.name, &role.model)
+        {
+            return self.finish_invocation(id, Err(vec![refused]));
         }
         if index >= self.config.max_model_calls_per_invocation as usize {
             let max = self.config.max_model_calls_per_invocation;
@@ -5566,6 +5582,7 @@ impl Kernel {
                 description: p.description.clone(),
                 open_goals: self.open_goals(&p.name),
                 policy: self.policy_view(&p.name),
+                sensitive: self.config.sensitive_packs.contains(&p.name),
             })
             .collect()
     }
@@ -5645,6 +5662,7 @@ impl Kernel {
             open_roots: self.open_root_views(),
             last_seq: self.state.last_seq,
             chatbot: self.chatbot_view(),
+            sensitive_packs: self.config.sensitive_packs.iter().cloned().collect(),
         })
     }
 

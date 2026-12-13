@@ -122,11 +122,13 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     // Setup
     ("pack.loaded", 1),
     ("pack.loaded", 2),
+    ("pack.loaded", 3),
     ("pack.removed", 1),
     ("pack.removed", 2),
     ("tool.registered", 1),
     ("tool.registered", 2),
     ("model_adapter.registered", 1),
+    ("model_adapter.registered", 2),
     ("skill.registered", 1),
     ("config.warning", 1),
 ];

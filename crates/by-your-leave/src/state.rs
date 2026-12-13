@@ -78,6 +78,8 @@ pub struct State {
     pub skills: BTreeMap<String, String>,
     /// The pack loaded in each scope: its version and default limits.
     pub packs: BTreeMap<String, (String, BTreeMap<String, Value>)>,
+    /// The loaded packs the log last recorded as sensitive (D-108).
+    pub sensitive_packs: BTreeSet<String>,
     /// Model usage per root goal.
     pub usage: BTreeMap<GoalId, Usage>,
     /// What each tool's approved actions add up to, per root goal (D-42).
@@ -1191,6 +1193,7 @@ impl State {
             }
             "pack.removed" => {
                 self.packs.remove(e.scope.as_str());
+                self.sensitive_packs.remove(e.scope.as_str());
             }
             "pack.loaded" => {
                 self.sample_rates.push((
@@ -1205,6 +1208,11 @@ impl State {
                     .unwrap_or_default();
                 self.packs
                     .insert(e.scope.as_str().to_owned(), (text("version"), limits));
+                if p["sensitive"] == true {
+                    self.sensitive_packs.insert(e.scope.as_str().to_owned());
+                } else {
+                    self.sensitive_packs.remove(e.scope.as_str());
+                }
             }
             "role.started" => {
                 if let Some(c) = e.caused_by {

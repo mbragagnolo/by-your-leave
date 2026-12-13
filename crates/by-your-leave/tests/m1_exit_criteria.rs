@@ -392,6 +392,14 @@ fn every_catalogue_type_accepts_a_valid_payload() {
     // Later versions whose sample differs from the first version's.
     let later: HashMap<(&str, u32), serde_json::Value> = HashMap::from([
         (
+            ("pack.loaded", 3),
+            json!({ "name": "p", "version": "1", "limits": {}, "sensitive": false }),
+        ),
+        (
+            ("model_adapter.registered", 2),
+            json!({ "name": "m", "network": ["localhost:11434"], "local": true }),
+        ),
+        (
             ("tool.registered", 2),
             json!({ "name": "t", "version": "1", "network": null }),
         ),

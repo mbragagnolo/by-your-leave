@@ -821,8 +821,13 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                 );
             }
             for p in &v.packs {
+                let sensitive = if v.sensitive_packs.contains(&p.pack) {
+                    " (sensitive: reaches no hosted model)"
+                } else {
+                    ""
+                };
                 println!(
-                    "pack `{}`: actions of class {} and above wait for you",
+                    "pack `{}`{sensitive}: actions of class {} and above wait for you",
                     p.pack, p.threshold
                 );
             }
@@ -1403,7 +1408,15 @@ fn adapter_line(a: &AdapterView) -> String {
         Some([]) => "no network".to_owned(),
         Some(d) => format!("reaches {}", d.join(", ")),
     };
-    format!("{} adapter `{}`{sandboxed}: {network}", a.kind, a.name)
+    let judged = match (a.kind.as_str(), a.local) {
+        ("model", true) => ", local",
+        ("model", false) => ", hosted",
+        _ => "",
+    };
+    format!(
+        "{} adapter `{}`{sandboxed}: {network}{judged}",
+        a.kind, a.name
+    )
 }
 
 /// `1 model call`, `2 model calls`.
