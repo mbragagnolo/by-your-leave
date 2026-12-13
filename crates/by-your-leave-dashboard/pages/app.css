@@ -50,5 +50,8 @@ form.act textarea { min-height: 6rem; font: inherit; }
 .bubble .who { font-size: 12px; color: var(--muted); }
 .card.kernel { border-width: 2px; }
 .card.kernel h3 { font-size: .9rem; }
+.result p:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
+.result pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.deadline { font-weight: 600; }
 .refused { color: var(--bad); }
 .reader.leaves { color: var(--warn); }

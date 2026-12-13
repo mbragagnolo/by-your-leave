@@ -354,8 +354,17 @@ function card(e) {
       ? el('div', { class: 'quoted' }, el('div', { class: 'quoted-label' }, 'A role\'s words, quoted'), quoted.map((q) => text(q, 'p')))
       : '',
     el('dl', {}, rows),
+    failsAt(e),
     choices(e),
     el('p', { class: 'muted' }, eventLink(e.id, 'Trace')));
+}
+
+// When an escalation fails if nobody answers (D-109): a time, in the
+// browser's own, since the page runs no timer to count down.
+function failsAt(e) {
+  if (typeof e.fails_at_ms !== 'number') return '';
+  const when = new Date(e.fails_at_ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return el('p', { class: 'deadline' }, text('Fails at ' + when + ' if unanswered.'));
 }
 
 function choices(e) {
@@ -373,6 +382,7 @@ function choices(e) {
 
 async function goalView(id) {
   const tree = await api('/api/tree?goal=' + encodeURIComponent(id));
+  const result = await api('/api/result?goal=' + encodeURIComponent(id));
   const log = await api('/api/search?limit=200&goal=' + encodeURIComponent(id));
   const g = tree.goal || {};
   const open = !['completed', 'failed', 'cancelled'].includes(g.status);
@@ -381,9 +391,43 @@ async function goalView(id) {
     el('h2', {}, 'Goal ', el('span', { class: 'id' }, plain(id))),
     open ? el('p', {}, el('button', { type: 'button', onclick: () => go('cancel', id) }, 'Cancel this goal…')) : '',
     goalNode(tree),
+    resultCard(result),
     el('h2', {}, 'Its events, and those of the goals beneath it'),
     eventsTable(log.events),
     log.more ? el('p', { class: 'muted' }, 'More events: search the log for this goal.') : '');
+}
+
+// A finished goal's end, from the kernel's result read (#70): its result,
+// or why it failed. Nothing for a goal still open.
+function resultCard(r) {
+  const g = r.goal || {};
+  if (g.status === 'failed') {
+    return el('article', { class: 'card kernel' },
+      el('h3', {}, 'From the kernel: Failed'),
+      el('p', {}, text(g.detail || 'No reason was given.')));
+  }
+  if (!r.finished || r.output === null || r.output === undefined) return '';
+  return el('article', { class: 'card kernel' },
+    el('h3', {}, 'From the kernel: Result'),
+    resultBody(r.output));
+}
+
+// A result as data: what the goal's roles made from the environment, so
+// untrusted, and set as text (invariant 10). A string whole; anything else
+// pretty-printed.
+function resultBody(output) {
+  return el('div', { class: 'result' },
+    el('p', { class: 'muted' }, 'What the goal\'s roles made: untrusted data, shown as text.'),
+    typeof output === 'string' ? text(output, 'p') : text(JSON.stringify(output, null, 2), 'pre'));
+}
+
+// The result of a goal that ended, read when its card is drawn.
+function resultOf(goal) {
+  const holder = el('div', {});
+  api('/api/result?goal=' + encodeURIComponent(goal))
+    .then((r) => holder.replaceChildren(r.output === null || r.output === undefined ? '' : resultBody(r.output)))
+    .catch((e) => holder.replaceChildren(el('p', { class: 'muted' }, 'Its result could not be read: ', text(e.message))));
+  return holder;
 }
 
 function goalNode(node) {
@@ -640,7 +684,8 @@ function turn(e) {
               : 'done'))), e);
     case 'chat.goal_finished':
       return kernelCard('A goal the chatbot submitted has ' + (p.outcome === 'failed' ? 'failed' : 'completed'),
-        el('p', {}, 'Goal ', goalLink(p.goal), p.reason ? [': ', text(p.reason)] : ''), e);
+        [el('p', {}, 'Goal ', goalLink(p.goal), p.reason ? [': ', text(p.reason)] : ''),
+          p.outcome === 'failed' ? '' : resultOf(p.goal)], e);
     case 'chat.refused':
       return kernelCard('The chatbot took no turn', el('p', {}, text(p.reason)), e);
     case 'chat.failed':

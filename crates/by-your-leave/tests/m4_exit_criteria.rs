@@ -729,7 +729,12 @@ fn an_escalation_unanswered_by_its_deadline_is_rejected_even_across_a_restart() 
     );
     let fired = ev.iter().find(|e| e.event_type == "timer.fired").unwrap();
     assert_eq!(rejected.caused_by, Some(fired.id));
-    assert!(matches!(status(&k, publish), GoalStatus::Produced { .. }));
+    // D-109: the action's line of work fails, rather than its role going on.
+    // This action is in no task, so the goal fails.
+    assert!(
+        matches!(status(&k, publish), GoalStatus::Failed { reason } if reason.contains("no answer"))
+    );
+    assert!(!types(&ev).contains(&"work.produced"));
 
     let ev = goal_events(&k, question);
     assert!(

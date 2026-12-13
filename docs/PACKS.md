@@ -298,7 +298,7 @@ The pack may also lower the installation's caps:
 | `max_failed_checks` | failed checks before the work goes to a person | 3 |
 | `deadlines.invocation_s` | how long one invocation may take | 900 |
 | `deadlines.action_s` | how long one action may take | 600 |
-| `deadlines.escalation_s` | how long an escalation may wait for a person before it is rejected | 86,400 |
+| `deadlines.escalation_s` | how long an escalation may wait for a person; then an action is rejected and its task fails, and a question's task fails (D-109) | 14,400 |
 | `deadlines.need_s` | how long a need may wait for an outcome before its task fails | 86,400 |
 
 ## Every field

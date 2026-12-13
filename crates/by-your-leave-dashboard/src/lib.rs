@@ -471,6 +471,16 @@ fn signed_in(shared: &Shared, request: &tiny_http::Request) -> bool {
 }
 
 /// The query's value for `name`, percent-decoded.
+/// Whether `s` has the form of a goal id: a UUID's text, `8-4-4-4-12` hex
+/// digits.
+fn goal_id(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12])
+        && parts
+            .iter()
+            .all(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn query(url: &str, name: &str) -> Option<String> {
     let q = url.split_once('?')?.1;
     q.split('&').find_map(|pair| {
@@ -541,6 +551,15 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
             Some(goal) => read(shared, HumanRequest::GoalTree { goal }),
             None => refuse(400, "which goal: `goal=`"),
         },
+        (Get, "/api/result") => match query(&url, "goal").filter(|g| goal_id(g)) {
+            // The id has a goal's form, so the kernel's refusal can only be
+            // that no goal has it.
+            Some(goal) => match read(shared, HumanRequest::GoalResult { goal }) {
+                a if a.status_code().0 == 400 => refuse(404, "no such goal"),
+                a => a,
+            },
+            None => refuse(400, "which goal: `goal=` and a goal's id"),
+        },
         (Get, "/api/trace") => match query(&url, "event") {
             Some(event) => read(shared, HumanRequest::Trace { event }),
             None => refuse(400, "which event: `event=`"),
@@ -599,9 +618,9 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
         },
         (
             _,
-            "/api/events" | "/api/reconnect" | "/api/status" | "/api/tree" | "/api/trace"
-            | "/api/search" | "/api/goals" | "/api/cancel" | "/api/kill" | "/api/handover"
-            | "/api/say",
+            "/api/events" | "/api/reconnect" | "/api/status" | "/api/tree" | "/api/result"
+            | "/api/trace" | "/api/search" | "/api/goals" | "/api/cancel" | "/api/kill"
+            | "/api/handover" | "/api/say",
         ) => refuse(405, "not with that method"),
         _ => refuse(404, "no such route"),
     };
@@ -819,6 +838,7 @@ pub fn may_send(request: &HumanRequest) -> bool {
         request,
         HumanRequest::Status
             | HumanRequest::GoalTree { .. }
+            | HumanRequest::GoalResult { .. }
             | HumanRequest::Trace { .. }
             | HumanRequest::SearchLog { .. }
             | HumanRequest::Subscribe { .. }
@@ -908,6 +928,25 @@ fn page(shared: &Shared, path: &str) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A goal id is a UUID's text form, and nothing else (#70).
+    #[test]
+    fn a_goal_id_has_the_form_of_one() {
+        assert!(goal_id("a1111111-1111-7111-8111-111111111111"));
+        assert!(goal_id("A1111111-1111-7111-8111-11111111111F"));
+        for wrong in [
+            "",
+            "g1",
+            "not-a-goal-id",
+            "<script>",
+            "a1111111-1111-7111-8111-11111111111",
+            "a1111111-1111-7111-8111-1111111111111",
+            "a1111111x1111-7111-8111-111111111111",
+            "g1111111-1111-7111-8111-111111111111",
+        ] {
+            assert!(!goal_id(wrong), "{wrong}");
+        }
+    }
 
     #[test]
     fn the_query_is_decoded() {

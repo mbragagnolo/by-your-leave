@@ -7,3 +7,6 @@
 
 # The TLA+ tools tools/check-models.py downloads
 models/.tlc/
+
+# Evidence from verify-byleave: for review, not history.
+.verification/
