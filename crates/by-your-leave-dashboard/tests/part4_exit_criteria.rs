@@ -391,10 +391,17 @@ impl Sse {
         }
     }
 
-    /// Read until the server closes the stream.
+    /// Read until the server ends the stream: it closes the connection or,
+    /// for a chunked response, sends the last chunk, which is where a
+    /// browser's reader of the stream is done.
     fn ends(&mut self) {
         let mut buf = [0u8; 4096];
         loop {
+            if self.seen.contains("Transfer-Encoding: chunked\r\n")
+                && self.seen.ends_with("\r\n0\r\n\r\n")
+            {
+                return;
+            }
             match self.c.read(&mut buf) {
                 Ok(0) => return,
                 Ok(n) => self.seen.push_str(&String::from_utf8_lossy(&buf[..n])),
