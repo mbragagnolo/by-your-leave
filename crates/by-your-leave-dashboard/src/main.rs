@@ -23,7 +23,7 @@
 //! the sign-in task starts it again; it does not retry on a timer.
 
 use by_your_leave_dashboard::{
-    ByleaveLauncher, Dashboard, Network, Options, PipeKernel, SystemClock,
+    ByleaveLauncher, Dashboard, NETWORK_LINK, Network, Options, PipeKernel, SystemClock,
 };
 use std::io::Write;
 use std::path::PathBuf;
@@ -32,9 +32,6 @@ use std::sync::Arc;
 
 const USAGE: &str = "usage: byleave-dashboard --data <folder> [--pages <folder>] [--port <n>] \
                      | --data <folder> --listen <addr:port> --host <name> [--host <name>...]";
-
-/// The file the network mode writes its link into, in the data folder.
-const NETWORK_LINK: &str = "dashboard-network.json";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -98,6 +95,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
         exe: byleave,
         data: data.clone(),
     }));
+    // A phone is added with the network dashboard's link, from here.
+    options.data = Some(data.clone());
     let dashboard = Dashboard::start(Arc::new(PipeKernel { data }), options)?;
     // Started by `byleave dashboard`, it stops with it: `byleave` holds the
     // other end of its input, which closes when `byleave` exits.

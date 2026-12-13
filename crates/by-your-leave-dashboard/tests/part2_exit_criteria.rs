@@ -439,6 +439,10 @@ fn the_pages_ask_only_for_the_server_s_routes() {
         "/api/kill",
         "/api/handover",
         "/api/say",
+        "/api/phones",
+        "/api/phones/add",
+        "/api/phones/qr",
+        "/api/phones/remove",
     ];
     let mut asked = Vec::new();
     for (i, _) in js.match_indices("'/api/") {

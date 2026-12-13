@@ -38,6 +38,8 @@ async function readMe() {
   me = await api('/api/me');
   if (me.phone) localStorage.setItem(PHONE, me.phone);
   else localStorage.removeItem(PHONE);
+  // Phones are paired and removed on the desktop only (D-104).
+  document.getElementById('nav-phones').hidden = !me.decisions;
 }
 
 // A session the server no longer knows: a phone removed, or a desktop
@@ -263,6 +265,7 @@ async function draw() {
     else if (route.view === 'kill') view = killView();
     else if (route.view === 'cancel') view = cancelView(route.id);
     else if (route.view === 'chat') view = await chatView();
+    else if (route.view === 'phones') view = await phonesView();
     else view = await overview();
     if (connected) main.replaceChildren(view);
   } catch (e) {
@@ -540,6 +543,95 @@ async function newGoalView() {
     result);
 }
 
+// The phones paired with the dashboard (D-104), on the desktop only. Adding
+// one hands its pairing to `byleave`, which signs it; the server makes the
+// code and gives it only in the answer to "Add a phone". The QR code and
+// the link are shown once the kernel logs `phone.paired` for that name.
+async function phonesView() {
+  const list = el('div', {});
+  const result = el('div', {});
+  async function drawList() {
+    const phones = await api('/api/phones');
+    const shown = phones.filter((p) => !p.removed);
+    list.replaceChildren(shown.length
+      ? table(['Phone', 'Paired', 'State', ''], shown.map((p) => el('tr', {},
+        el('td', {}, text(p.name)),
+        el('td', {}, new Date(p.paired_at).toLocaleString()),
+        el('td', {}, p.claimed ? 'In use' : 'Waiting for its code'),
+        el('td', {}, el('button', { type: 'button', onclick: () => remove(p.name) }, 'Remove')))))
+      : el('p', { class: 'muted' }, 'No phone is paired.'));
+  }
+  // Removing only takes access away: at once, with no prompt (D-104).
+  async function remove(name) {
+    try {
+      await api('/api/phones/remove', { method: 'POST', body: { name } });
+      result.replaceChildren(el('p', { class: 'note' }, 'Removed: ', text(name), '.'));
+    } catch (e) {
+      result.replaceChildren(el('div', { class: 'notice' }, text(e.message)));
+    }
+    drawList().catch(() => {});
+  }
+  const name = el('input', { name: 'name', placeholder: 'a name for the phone' });
+  let waiting = null;
+  async function add(ev) {
+    ev.preventDefault();
+    const wanted = name.value.trim();
+    if (!wanted) {
+      result.replaceChildren(el('div', { class: 'notice' }, 'Give the phone a name.'));
+      return;
+    }
+    let r;
+    try {
+      r = await api('/api/phones/add', { method: 'POST', body: { name: wanted } });
+    } catch (e) {
+      result.replaceChildren(el('div', { class: 'notice' }, text(e.message)));
+      return;
+    }
+    name.value = '';
+    waiting = { name: wanted, code: r.code, link: r.link };
+    // Until the kernel logs `phone.paired`, the pairing is not made. The
+    // page runs nothing on a timer: it says what happens if it never comes.
+    result.replaceChildren(el('p', { class: 'note' },
+      'byleave is open in a window of its own to pair ', text(wanted),
+      '. Confirm there; the QR code shows here once the pairing is signed. ',
+      'If the window is closed without confirming, the pairing is not made and its code expires unused in 10 minutes.'));
+  }
+  // The QR code is the server's picture of the link; the code is its key.
+  function paired(w) {
+    const picture = el('img', {});
+    picture.alt = 'QR code of the link below';
+    picture.src = '/api/phones/qr?code=' + encodeURIComponent(w.code);
+    result.replaceChildren(el('div', { class: 'pairing' },
+      el('p', {}, 'Open this on ', text(w.name), ', valid for 10 minutes:'),
+      el('div', { class: 'qr' }, picture),
+      el('p', {}, el('code', { class: 'text' }, w.link))));
+  }
+  listeners.add(async (summary) => {
+    if (summary.type === 'phone.paired' && waiting) {
+      const w = waiting;
+      try {
+        const r = await api('/api/search?' + new URLSearchParams({ type: 'phone.paired', after: String(summary.seq - 1), limit: '1' }));
+        const e = r.events[0];
+        if (e && e.payload && e.payload.name === w.name && waiting === w) {
+          waiting = null;
+          paired(w);
+        }
+      } catch (e) { /* the list below says what the kernel has */ }
+    }
+    if (summary.type && summary.type.startsWith('phone.')) drawList().catch(() => {});
+  });
+  await drawList();
+  return el('div', {},
+    el('h2', {}, 'Phones'),
+    el('p', { class: 'muted' }, 'A paired phone reads the dashboard over the private network, enters goals and engages the kill switch. It decides nothing: that stays here.'),
+    list,
+    el('h2', {}, 'Add a phone'),
+    el('form', { class: 'act', onsubmit: add },
+      el('label', {}, 'Name', name),
+      el('p', {}, el('button', { type: 'submit' }, 'Add a phone'))),
+    result);
+}
+
 // Engaging the kill switch decides nothing: it only stops (D-65).
 function killView() {
   return reasonForm('Engage the kill switch', 'No action executes until it is released.', 'Engage',
@@ -702,6 +794,7 @@ document.getElementById('nav-overview').addEventListener('click', () => { said =
 document.getElementById('nav-chat').addEventListener('click', () => go('chat'));
 document.getElementById('nav-new').addEventListener('click', () => go('new'));
 document.getElementById('nav-log').addEventListener('click', () => go('log'));
+document.getElementById('nav-phones').addEventListener('click', () => go('phones'));
 
 if (!session) {
   document.getElementById('connection').replaceChildren('No session');

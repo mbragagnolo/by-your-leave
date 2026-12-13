@@ -66,3 +66,6 @@ form.act textarea { min-height: 6rem; font: inherit; }
   form.act textarea, input, select { max-width: 100%; box-sizing: border-box; }
   .bubble { max-width: 100%; }
 }
+/* The Phones view's QR code: dark on light whatever the theme, so a camera reads it. */
+.qr { display: inline-block; background: #fff; padding: .5rem; border-radius: 6px; }
+.qr img { display: block; width: 15rem; max-width: 100%; height: auto; }

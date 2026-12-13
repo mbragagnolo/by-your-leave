@@ -100,6 +100,12 @@ pub struct Options {
     /// The network mode (D-104, D-105): listen on the private network's
     /// address for paired phones, instead of on the loopback address.
     pub network: Option<Network>,
+    /// The data folder, where the network mode's link is read from to pair
+    /// a phone (`dashboard-network.json`). Without one, no phone is added.
+    pub data: Option<PathBuf>,
+    /// What tells the loopback server a pairing code's ten minutes are
+    /// over; the system's clock when `None`.
+    pub clock: Option<Arc<dyn Clock>>,
 }
 
 /// Where the network mode listens, the names it answers to, and its clock.
@@ -140,6 +146,10 @@ pub enum Handover {
     Answer { escalation: String, answer: String },
     /// Release the kill switch.
     Release,
+    /// Pair a phone (D-104): its name and the SHA-256 of the code the
+    /// server made. `byleave` signs it; the code itself never leaves the
+    /// server but in the answer to the page that asked.
+    PairPhone { name: String, code_hash: String },
 }
 
 /// Starts `byleave` for a hand-over. The real one is [`ByleaveLauncher`];
@@ -179,6 +189,14 @@ impl ByleaveLauncher {
                 self.data.clone().into(),
                 "--reason".into(),
                 RELEASE_REASON.into(),
+            ],
+            Handover::PairPhone { name, code_hash } => vec![
+                "pair-phone".into(),
+                "--data".into(),
+                self.data.clone().into(),
+                name.into(),
+                "--code-hash".into(),
+                code_hash.into(),
             ],
         };
         args.push("--window".into());
@@ -269,6 +287,9 @@ impl Dashboard {
             phones,
             pages: options.pages,
             launcher,
+            data: options.data,
+            clock: options.clock.unwrap_or_else(|| Arc::new(SystemClock)),
+            codes: Mutex::new(Vec::new()),
         });
         let server = Arc::new(server);
         let accept = {
@@ -326,7 +347,26 @@ struct Shared {
     phones: Option<Arc<PhoneSessions>>,
     pages: Option<PathBuf>,
     launcher: Option<Arc<dyn Launcher>>,
+    /// The data folder, for the network mode's link.
+    data: Option<PathBuf>,
+    clock: Arc<dyn Clock>,
+    /// The pairing codes this server made, each with the phone's link and
+    /// when it was made: kept ten minutes, for the QR code only.
+    codes: Mutex<Vec<Code>>,
 }
+
+/// A pairing code this server made (D-104).
+struct Code {
+    code: String,
+    link: String,
+    made_at: i64,
+}
+
+/// How long a pairing code works: the kernel's own limit (D-104).
+const CODE_MS: i64 = 10 * 60 * 1000;
+
+/// The file the network mode writes its link into, in the data folder.
+pub const NETWORK_LINK: &str = "dashboard-network.json";
 
 /// SHA-256, in lowercase hex: how a session token is known (D-104).
 fn sha256_hex(text: &str) -> String {
@@ -865,6 +905,18 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
         let _ = request.respond(reply);
         return;
     }
+    // A pairing's QR code (desktop only): the code is its own key. It is a
+    // secret only the page that asked was given, and the picture shows
+    // nothing but the link that holds it; an `<img>` sends no session.
+    if shared.phones.is_none() && path == "/api/phones/qr" {
+        let reply = if method == tiny_http::Method::Get {
+            phone_qr(shared, &url)
+        } else {
+            refuse(405, "not with that method")
+        };
+        let _ = request.respond(reply);
+        return;
+    }
     let caller = match caller(shared, &request) {
         Ok(c) => c,
         Err(refused) => {
@@ -873,6 +925,7 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
         }
     };
     use tiny_http::Method::{Get, Post};
+    let desktop = matches!(caller, Caller::Desktop);
     let reply = match (&method, path.as_str()) {
         (Get, "/api/events") => return stream(shared, request, &caller),
         (Get, "/api/me") => json_answer(
@@ -882,6 +935,25 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
                 Caller::Phone(name) => json!({ "decisions": false, "phone": name }),
             },
         ),
+        // The phones, on the desktop only (D-104).
+        (Get, "/api/phones") if desktop => phones_list(shared),
+        (Post, "/api/phones/add") if desktop => match body(&mut request) {
+            Ok(b) => add_phone(shared, &b),
+            Err(a) => a,
+        },
+        (Post, "/api/phones/remove") if desktop => match body(&mut request) {
+            Ok(b) => act(
+                shared,
+                fields(&b, &["name"], &["name"]).map(|f| HumanRequest::UnpairPhone {
+                    name: f.get("name"),
+                    reason: REMOVE_REASON.into(),
+                }),
+            ),
+            Err(a) => a,
+        },
+        (_, "/api/phones" | "/api/phones/add" | "/api/phones/remove") if desktop => {
+            refuse(405, "not with that method")
+        }
         // Nothing from the network starts a decision (D-105): refused
         // before the body is read, whatever it holds.
         (Post, "/api/handover") if matches!(caller, Caller::Phone(_)) => refuse(
@@ -962,6 +1034,139 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
         _ => refuse(404, "no such route"),
     };
     let _ = request.respond(reply);
+}
+
+/// The reason the kernel logs for a phone removed from the desktop. Fixed:
+/// nothing the page sends becomes text in the log through it.
+pub const REMOVE_REASON: &str = "removed from the dashboard";
+
+/// The kernel's phones, for the desktop's list: no session's hash.
+fn phones_list(shared: &Shared) -> Answer {
+    match phones_now(shared) {
+        Ok(mut phones) => {
+            for p in phones.as_array_mut().into_iter().flatten() {
+                if let Some(p) = p.as_object_mut() {
+                    p.remove("session_hash");
+                }
+            }
+            json_answer(200, &phones)
+        }
+        Err(a) => a,
+    }
+}
+
+/// The kernel's `phones`, or the answer that says why not.
+fn phones_now(shared: &Shared) -> Result<Value, Answer> {
+    match shared.kernel.request(HumanRequest::Phones) {
+        Ok(HumanResponse::Ok { result }) => Ok(result),
+        Ok(HumanResponse::Error { message }) => Err(refuse(400, &message)),
+        Ok(HumanResponse::Event { .. }) => Err(refuse(502, "the kernel sent an event for a read")),
+        Err(e) => {
+            shared.hub.ask();
+            Err(json_answer(503, &json!({ "error": e, "connected": false })))
+        }
+    }
+}
+
+/// A phone's name, checked as the kernel checks it (D-104): 1 to 40
+/// characters, not blank. One that starts with `-` would reach `byleave`
+/// as a flag, and is refused too.
+fn phone_name(body: &Value) -> Result<String, String> {
+    let name = fields(body, &["name"], &["name"])?.get("name");
+    if name.trim().is_empty() {
+        return Err("a phone's name is not blank".into());
+    }
+    if name.chars().count() > 40 {
+        return Err("a phone's name is at most 40 characters".into());
+    }
+    if name.starts_with('-') {
+        return Err("a phone's name does not start with `-`".into());
+    }
+    Ok(name)
+}
+
+/// The network dashboard's link, as it wrote it at its start.
+fn network_link(shared: &Shared) -> Option<String> {
+    let text = std::fs::read_to_string(shared.data.as_ref()?.join(NETWORK_LINK)).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let link = v["link"].as_str()?.trim_end_matches('/');
+    (link.starts_with("http://") && !link.contains(['?', '#'])).then(|| link.to_owned())
+}
+
+/// "Add a phone" (D-104): the server makes a code and hands its hash to
+/// `byleave pair-phone`, which signs the pairing. The page gets the code,
+/// and the link a phone opens, only in this answer.
+fn add_phone(shared: &Shared, body: &Value) -> Answer {
+    let name = match phone_name(body) {
+        Ok(n) => n,
+        Err(why) => return refuse(400, &why),
+    };
+    let Some(link) = network_link(shared) else {
+        return refuse(
+            409,
+            "the network dashboard is not running: start it, then add the phone",
+        );
+    };
+    let Some(launcher) = &shared.launcher else {
+        return refuse(501, "this server has no `byleave` to hand a pairing to");
+    };
+    let phones = match phones_now(shared) {
+        Ok(p) => p,
+        Err(a) => return a,
+    };
+    let taken =
+        phones.as_array().into_iter().flatten().any(|p| {
+            p["name"].as_str() == Some(name.as_str()) && p["removed"].as_bool() != Some(true)
+        });
+    if taken {
+        return refuse(409, "a phone of that name is paired; remove it first");
+    }
+    let code = secret();
+    let wanted = Handover::PairPhone {
+        name,
+        code_hash: sha256_hex(&code),
+    };
+    if let Err(e) = launcher.launch(&wanted) {
+        return refuse(500, &e);
+    }
+    let link = format!("{link}/?pair={code}");
+    let now = shared.clock.now_ms();
+    let mut codes = shared.codes.lock().unwrap();
+    codes.retain(|c| now - c.made_at <= CODE_MS);
+    codes.push(Code {
+        code: code.clone(),
+        link: link.clone(),
+        made_at: now,
+    });
+    json_answer(202, &json!({ "code": code, "link": link }))
+}
+
+/// The QR code of a phone's link, for a code this server made in the last
+/// ten minutes.
+fn phone_qr(shared: &Shared, url: &str) -> Answer {
+    let given = query(url, "code").unwrap_or_default();
+    let now = shared.clock.now_ms();
+    let link = {
+        let mut codes = shared.codes.lock().unwrap();
+        codes.retain(|c| now - c.made_at <= CODE_MS);
+        codes
+            .iter()
+            .find(|c| !given.is_empty() && same_secret(&c.code, &given))
+            .map(|c| c.link.clone())
+    };
+    let Some(link) = link else {
+        return refuse(404, "no code of this server's waits for a phone");
+    };
+    match qrcode::QrCode::new(link.as_bytes()) {
+        Ok(qr) => {
+            let svg = qr
+                .render::<qrcode::render::svg::Color>()
+                .min_dimensions(240, 240)
+                .build();
+            answer(200, "image/svg+xml", svg.into_bytes())
+        }
+        Err(e) => refuse(500, &format!("draw the QR code: {e}")),
+    }
 }
 
 /// The most a page sends in one request.
@@ -1119,6 +1324,8 @@ fn handover(shared: &Shared, body: &Value) -> Answer {
                 return refuse(409, "the kill switch is not engaged");
             }
         }
+        // A pairing is handed over by "Add a phone", never from this body.
+        Handover::PairPhone { .. } => return refuse(400, WHAT),
     }
     match launcher.launch(&wanted) {
         Ok(()) => json_answer(202, &json!({ "handed_over": true })),
@@ -1183,6 +1390,8 @@ pub fn may_send(request: &HumanRequest) -> bool {
             | HumanRequest::CancelGoal { .. }
             | HumanRequest::EngageKillSwitch { .. }
             | HumanRequest::Say { .. }
+            | HumanRequest::Phones
+            | HumanRequest::UnpairPhone { .. }
     )
 }
 
@@ -1380,6 +1589,64 @@ mod tests {
         at(&clock, 1_000 + 2 * DAY_MS + 1);
         assert_eq!(s.take_idle(), vec!["pixel".to_owned()]);
         assert!(matches!(s.use_token("b"), Phone::Paired(n) if n == "tablet"));
+    }
+
+    #[test]
+    fn a_phone_s_name_is_checked_as_the_kernel_checks_it() {
+        let name = |n: &str| phone_name(&json!({ "name": n }));
+        assert_eq!(name("pixel 9").unwrap(), "pixel 9");
+        assert!(name(&"é".repeat(40)).is_ok());
+        for bad in ["", "  ", "-x", "--window"] {
+            assert!(name(bad).is_err(), "{bad:?}");
+        }
+        assert!(name(&"x".repeat(41)).is_err());
+        assert!(phone_name(&json!({ "name": "a", "code": "c" })).is_err());
+    }
+
+    fn shared_with_data(data: &Path) -> Shared {
+        let kernel: Arc<dyn Kernel> = Arc::new(PipeKernel {
+            data: data.to_owned(),
+        });
+        let (wake, _) = channel();
+        Shared {
+            hub: Arc::new(Hub {
+                inner: Mutex::new(HubInner::default()),
+                wake: Mutex::new(wake),
+            }),
+            kernel,
+            hosts: Vec::new(),
+            once: Mutex::new(None),
+            session: Mutex::new(None),
+            phones: None,
+            pages: None,
+            launcher: None,
+            data: Some(data.to_owned()),
+            clock: Arc::new(SystemClock),
+            codes: Mutex::new(Vec::new()),
+        }
+    }
+
+    #[test]
+    fn the_network_link_is_a_plain_http_address() {
+        let dir = std::env::temp_dir().join(format!("byl-link-{}", secret()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = shared_with_data(&dir);
+        assert_eq!(network_link(&shared), None, "no file");
+        let write = |v: Value| std::fs::write(dir.join(NETWORK_LINK), v.to_string()).unwrap();
+        write(json!({ "link": "http://desk.mesh:8123/" }));
+        assert_eq!(
+            network_link(&shared).as_deref(),
+            Some("http://desk.mesh:8123")
+        );
+        for bad in [
+            json!({ "link": "javascript:alert(1)" }),
+            json!({ "link": "http://desk/?pair=x" }),
+            json!({ "other": 1 }),
+        ] {
+            write(bad.clone());
+            assert_eq!(network_link(&shared), None, "{bad}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
