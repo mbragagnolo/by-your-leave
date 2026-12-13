@@ -123,7 +123,7 @@ They are kept in `DECISIONS.md`. The discussion labelled them `CD`, `CP` and `CQ
 | FR-NTF-2 | Notifications shall not depend on Google services. | Works on a phone profile with no Google components. |
 | FR-NTF-3 | A notification shall carry no content: only that something needs attention. The detail is fetched over the encrypted channel after the owner opens the app. | Inspect a notification in transit. No goal, action or result text. |
 | FR-NTF-4 | The notification server shall be self-hosted beside the kernel and reachable only over the private network. | No third-party server in the path. |
-| FR-NTF-5 | An escalation that is not answered shall follow the task's timeout. The owner shall be able to set what happens then: keep waiting, fail the task, or remind. | Unanswered escalation follows the configured rule. |
+| FR-NTF-5 | An escalation that is not answered shall follow the task's timeout. The owner shall be able to set how long it waits; the task then fails (D-109). Reminding comes with notifications. | Unanswered escalation fails its task at the configured time. |
 
 ### 5.7 Chatbot model
 
@@ -138,7 +138,7 @@ They are kept in `DECISIONS.md`. The discussion labelled them `CD`, `CP` and `CQ
 
 | ID | Requirement | Verify |
 |---|---|---|
-| FR-SENS-1 | A pack shall be able to be marked sensitive. | Marking in the pack definition. |
+| FR-SENS-1 | A pack shall be able to be marked sensitive, by the owner. No pack is sensitive by default (D-108). | Marking in the installation's configuration; none in a pack's definition. |
 | FR-SENS-2 | Roles in a sensitive pack shall be bound only to local models. The gateway shall refuse a hosted binding for them. | Configure a hosted model for a sensitive role. Refused. |
 | FR-SENS-3 | Results from a sensitive pack shall reach the owner as a kernel card. A hosted chatbot shall be told only that the goal finished. | Hosted chatbot's logged input contains no sensitive content. |
 | FR-SENS-4 | If the chatbot itself is a local model, sensitive results may be given to it. | Behaviour switches with the chatbot's binding. |
@@ -165,6 +165,8 @@ In stage A, the chat's own turns are not in the log either. Claude Code calls it
 
 ## 7. Stages
 
+The stages after C ship as two releases, the dashboard (stage E and FR-NTF-5) and then the phone (stage C's phone part, stage D's notifications and stage F), with stage G after both (D-107; `ROADMAP.md`).
+
 | Stage | Content | Requirements |
 |---|---|---|
 | A. Terminal | MCP server with Claude Code as the chatbot, under its own account. Per-client identity and limits. Read-only view of pending approvals; answers to clarifying questions only; cancel of the client's own goals. Class 3 actions rejected. Hosted chatbot, for packs that are not sensitive; its turns are not logged. | FR-MCP-1 to FR-MCP-6, FR-MCP-8 to FR-MCP-10, FR-AUTH-1, FR-AUTH-9 to FR-AUTH-11 |
@@ -181,7 +183,7 @@ Kept in `DECISIONS.md` as P-17 to P-24 (CP-1 to CP-8 in the discussion). P-24, a
 
 ## 9. Open questions
 
-Kept in `DECISIONS.md` as Q-20 to Q-29 (CQ-1 to CQ-10 in the discussion). Q-26 (a hosted chatbot in the interim) and Q-28 (the chatbot and the orchestrator are two) are answered by D-59.
+Kept in `DECISIONS.md` as Q-20 to Q-29 (CQ-1 to CQ-10 in the discussion). Q-26 (a hosted chatbot in the interim) and Q-28 (the chatbot and the orchestrator are two) are answered by D-59. Q-24 (an unanswered escalation) is answered by D-109, and Q-25 (which packs are sensitive) by D-108.
 
 ## 10. Hardware and model notes
 
