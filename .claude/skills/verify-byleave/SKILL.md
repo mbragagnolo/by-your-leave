@@ -38,6 +38,8 @@ It prints and writes `.verification\_run\state.json`, which holds the PIDs, `lin
 
 Launch refuses to run while `state.json` exists: stop the last run first.
 
+**A journey's own installation.** `-Config <folder>` installs the folder's `byleave.json` (and its `packs\` and `tools\`) instead of the default one. Every `{BIN}` in those files becomes `target/debug`, so a configuration can name the scripted model (`{BIN}/byleave-model-scripted.exe`) and the scripted tool (`{BIN}/byleave-tool-scripted.exe`). `.verification/70/install/` is a worked example: a chatbot, a class 2 tool that waits for approval, a planned task, and a 90-second escalation deadline. The scripted model picks its reply by `when_contains` on the request, so give each role a model of its own when their inputs overlap.
+
 **Gotcha:** the calling shell can keep waiting after launch has finished, because the started processes hold handles it waits on. If a launch call has not returned within a minute, check whether `state.json` holds a `link`, then run the doctor. Run launch with a timeout, or in the background.
 
 ## Doctor
@@ -80,6 +82,8 @@ await desk.close(); await phone.close();
 Write a journey as a `.mjs` file under `.verification/<issue>/` and run it with `node` from the repo root. `.verification/62/journey.mjs` is a worked example: it pairs a phone, uses it, then removes it.
 
 For a quick shot or text dump: `node .claude/skills/verify-byleave/browser.mjs shot <url> <out.png> [--width N] [--mobile] [--full]`. This prints JSON.
+
+**Opening a goal's view:** call the page's own `go('goal', '<full id>')` with `eval`. The goal links show only the first 8 characters, which goals made in the same minute share.
 
 **Stable handles in the pages** (`crates/by-your-leave-dashboard/pages/`):
 - **Navigation buttons:** `Overview`, `Chat`, `New goal`, `Log`, `Phones` (`#nav-phones` is hidden on a phone).

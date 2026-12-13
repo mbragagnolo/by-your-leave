@@ -8,7 +8,9 @@
 - `dash-goal`: New goal → "Goal entered: <id>", and the goal is listed with status `produced`.
 - `dash-kill`: Engage… with a reason → "Engaged: <reason>". Release… is a hand-over (see [decisions.md](decisions.md)).
 - `dash-log`: Log → search by type, goal or text, with Next for more.
-- `dash-chat`: Chat, with a `chatbot` configured. Not in the scratch configuration.
+- `dash-chat`: Chat, with a `chatbot` configured. Not in the default scratch configuration; `.verification/70/install/` has one.
+- `dash-result`: a finished goal's view shows a kernel card, "Result" (a string whole, other JSON pretty-printed, as text, marked untrusted) or "Failed" with its reason. The chat view's card for a completed goal the chatbot submitted shows its result too (#70).
+- `dash-deadline`: every escalation card says "Fails at <date, time> if unanswered.", from the escalation's `fails_at_ms` (D-109). Left unanswered, an action is rejected and its task fails; the failed task's card then has a deadline of its own (#70).
 
 ## How a user gets to it
 
@@ -24,6 +26,8 @@ Preconditions: `launch.ps1` is up, Doctor passes, and you use `state.link` once.
 - **Evidence.** Screenshots at 1280 px, and at 360 px for layout changes.
 
 ## Gotchas
+
+- Results and deadlines need a configuration with a tool that waits and a short `deadlines.escalation_s`: see `.verification/70/journey.mjs`, which watches two deadlines pass in about four minutes.
 
 - The link works once. Navigating to it again gets `403`.
 - The overview draws again on each log event. Wait for text, not for time.
