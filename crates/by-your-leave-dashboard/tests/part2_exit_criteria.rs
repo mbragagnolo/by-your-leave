@@ -432,6 +432,7 @@ fn the_pages_ask_only_for_the_server_s_routes() {
         "/api/trace",
         "/api/search",
         "/api/events",
+        "/api/me",
         "/api/reconnect",
         "/api/goals",
         "/api/cancel",

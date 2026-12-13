@@ -28,6 +28,29 @@ function takeSession() {
 
 const session = takeSession();
 
+// What this page may do, from `/api/me`: on a phone (the network mode,
+// D-105), no decision; the desktop decides. A phone's name is kept, so a
+// page that comes back to a refused session knows it was a phone's.
+const PHONE = 'byleave-phone';
+let me = { decisions: true };
+
+async function readMe() {
+  me = await api('/api/me');
+  if (me.phone) localStorage.setItem(PHONE, me.phone);
+  else localStorage.removeItem(PHONE);
+}
+
+// A session the server no longer knows: a phone removed, or a desktop
+// session that a newer link replaced.
+function sessionEnded() {
+  const phone = localStorage.getItem(PHONE);
+  document.getElementById('connection').replaceChildren('No session');
+  document.getElementById('main').replaceChildren(el('div', { class: 'notice' }, phone
+    ? [el('p', {}, 'This phone is no longer paired.'),
+      el('p', { class: 'muted' }, 'Pair it again from the desktop: ', el('code', {}, 'byleave dashboard'), ', then Phones.')]
+    : el('p', {}, 'This session has ended. Open the dashboard again with ', el('code', {}, 'byleave dashboard'), '.')));
+}
+
 // -- drawing ---------------------------------------------------------------
 
 // The characters that change the direction of text, shown as escapes, as
@@ -98,6 +121,7 @@ async function api(path, options = {}) {
   }
   const r = await fetch(path, init);
   const body = await r.json().catch(() => ({ error: r.statusText }));
+  if (r.status === 401) sessionEnded();
   if (!r.ok) {
     const e = new Error(body.error || r.statusText);
     e.status = r.status;
@@ -144,6 +168,11 @@ async function openStream() {
   try {
     const r = await fetch('/api/events', { cache: 'no-store', headers: { Authorization: 'Bearer ' + session } });
     if (!r.ok) {
+      if (r.status === 401) {
+        streaming = false;
+        sessionEnded();
+        return;
+      }
       const body = await r.json().catch(() => ({}));
       throw new Error(body.error || r.statusText);
     }
@@ -160,6 +189,8 @@ async function openStream() {
       }
     }
     streaming = false;
+    // A removed phone's stream ends: the next request says so.
+    try { await api('/api/me'); } catch (e) { if (e.status === 401) return; }
     setConnection('server', null);
   } catch (e) {
     streaming = false;
@@ -271,8 +302,10 @@ function killSwitch(reason) {
     reason
       ? el('div', {},
         el('p', { class: 'kill engaged' }, 'Engaged: ', text(reason)),
-        el('p', {}, el('button', { type: 'button', onclick: () => handOver({ release: true }, 'the release of the kill switch') }, 'Release…'),
-          ' ', el('span', { class: 'muted' }, 'Releasing it is a decision: it opens byleave, which signs it.')))
+        me.decisions
+          ? el('p', {}, el('button', { type: 'button', onclick: () => handOver({ release: true }, 'the release of the kill switch') }, 'Release…'),
+            ' ', el('span', { class: 'muted' }, 'Releasing it is a decision: it opens byleave, which signs it.'))
+          : el('p', { class: 'muted' }, 'Releasing it is a decision: release it on the desktop.'))
       : el('div', {},
         el('p', { class: 'kill' }, 'Not engaged.'),
         el('p', {}, el('button', { type: 'button', onclick: () => go('kill') }, 'Engage…'))));
@@ -362,6 +395,12 @@ function choices(e) {
   const options = e.options || [];
   if (!options.length) {
     return el('p', { class: 'muted' }, 'It has no options to choose from: answer it with ', el('code', {}, 'byleave answer'), '.');
+  }
+  // On a phone the options are shown, and chosen on the desktop (D-105).
+  if (!me.decisions) {
+    return el('div', { class: 'choices' },
+      el('p', {}, 'Options: ', options.map((o, i) => [i ? ', ' : '', el('span', { class: 'option' }, plain(o))])),
+      el('p', { class: 'note' }, 'Decide on the desktop.'));
   }
   const chosen = handedOver.get(e.id);
   return el('div', { class: 'choices' },
@@ -669,5 +708,5 @@ if (!session) {
   document.getElementById('main').replaceChildren(el('div', { class: 'notice' },
     el('p', {}, 'This page has no session. Open the dashboard with ', el('code', {}, 'byleave dashboard'), '.')));
 } else {
-  openStream();
+  readMe().then(openStream, (e) => { if (e.status !== 401) openStream(); });
 }

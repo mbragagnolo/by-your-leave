@@ -52,3 +52,17 @@ form.act textarea { min-height: 6rem; font: inherit; }
 .card.kernel h3 { font-size: .9rem; }
 .refused { color: var(--bad); }
 .reader.leaves { color: var(--warn); }
+.option { font-weight: 600; }
+/* A phone (D-104): one column, nothing wider than the screen. */
+@media (max-width: 40rem) {
+  header { flex-wrap: wrap; gap: .5rem; padding: .5rem; }
+  nav { flex-wrap: wrap; }
+  #connection { margin-left: 0; width: 100%; }
+  main { padding: .5rem; }
+  .cards { grid-template-columns: 1fr; }
+  .card dl { grid-template-columns: 1fr; }
+  table { display: block; overflow-x: auto; }
+  form.act, form.search { max-width: 100%; }
+  form.act textarea, input, select { max-width: 100%; box-sizing: border-box; }
+  .bubble { max-width: 100%; }
+}
