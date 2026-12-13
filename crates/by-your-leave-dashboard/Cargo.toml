@@ -27,3 +27,7 @@ uuid = { version = "1.29.3", features = ["v4"] }
 [dev-dependencies]
 # Stage C part 4's tests: a data folder for the program's own tests.
 tempfile = "3.27.0"
+# Stage C part 4, part 3's tests: read the phone's QR code back from the
+# server's SVG, as a phone's camera would. A test dependency only; without
+# its default `img` feature it pulls in no image crate.
+rqrr = { version = "0.11.0", default-features = false }
