@@ -26,10 +26,44 @@ impl Kernel {
         if client != CHATBOT {
             return true;
         }
-        let Some(role) = self.config.packs.get(CHATBOT).and_then(|p| p.roles.first()) else {
-            return true;
-        };
+        self.config
+            .packs
+            .get(CHATBOT)
+            .and_then(|p| p.roles.first())
+            .is_none_or(|r| self.hosted_role(r))
+    }
+
+    /// Whether a role's work reaches a hosted model: it calls one, and no
+    /// handler answers for it (FR-SENS-4).
+    pub(super) fn hosted_role(&self, role: &RoleConfig) -> bool {
         role.handler.is_none() && !self.config.model_local(&role.model)
+    }
+
+    /// Whether the reserved pack `pack` (the orchestrator, the learner) runs
+    /// on a hosted model.
+    pub(super) fn hosted_pack(&self, pack: Option<&crate::config::Pack>) -> bool {
+        pack.and_then(|p| p.roles.first())
+            .is_some_and(|r| self.hosted_role(r))
+    }
+
+    /// Whether `pack` is marked sensitive.
+    pub(super) fn sensitive_pack(&self, pack: &str) -> bool {
+        self.config.sensitive_packs.contains(pack)
+    }
+
+    /// Whether a recorded invocation's input held sensitive content: it is a
+    /// sensitive pack's, or it names a sensitive goal (the chatbot told of
+    /// one, FR-SENS-4).
+    pub(super) fn sensitive_input(&self, pack: &str, input: &Value) -> bool {
+        self.sensitive_pack(pack)
+            || names_any(
+                &input.to_string(),
+                self.state
+                    .goals
+                    .iter()
+                    .filter(|(_, g)| self.sensitive_pack(&g.pack))
+                    .map(|(id, _)| id.to_string()),
+            )
     }
 
     /// Whether `goal` is a sensitive pack's, at the time of asking.
@@ -107,6 +141,35 @@ pub(crate) fn withhold_escalation(view: &mut Value, sensitive: &dyn Fn(&Value) -
     view["basis"] = Value::Null;
     view["quoted"] = json!([]);
     view["events"] = json!([]);
+}
+
+/// Why a sensitive role's need is not routed by a hosted orchestrator
+/// (D-108).
+pub(crate) const LOCAL_ORCHESTRATOR_ONLY: &str =
+    "a sensitive pack's need goes only through a local orchestrator";
+
+/// What a routing of a sensitive pack's need may not do (D-108): send a goal
+/// to a pack that is not sensitive.
+pub(crate) fn sensitive_need_errors(
+    goals: &[Value],
+    sensitive: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    goals
+        .iter()
+        .filter_map(|g| g["pack"].as_str())
+        .filter(|p| !sensitive(p))
+        .map(|p| {
+            format!(
+                "pack `{p}` is not sensitive: a sensitive pack's need goes only to sensitive \
+                 packs (D-108)"
+            )
+        })
+        .collect()
+}
+
+/// Whether a recorded input names any of `goals` by its id.
+pub(crate) fn names_any(input: &str, mut goals: impl Iterator<Item = String>) -> bool {
+    goals.any(|g| input.contains(&g))
 }
 
 #[cfg(test)]
@@ -198,5 +261,32 @@ mod tests {
         let mut v = e("n1");
         withhold_escalation(&mut v, &sensitive);
         assert_eq!(v, e("n1"));
+    }
+
+    #[test]
+    fn a_sensitive_need_may_be_routed_only_to_sensitive_packs() {
+        let sensitive = |p: &str| p == "health" || p == "finance";
+        let goals = |packs: &[&str]| -> Vec<Value> {
+            packs
+                .iter()
+                .map(|p| json!({ "pack": p, "description": "d" }))
+                .collect()
+        };
+        assert!(sensitive_need_errors(&goals(&["health", "finance"]), &sensitive).is_empty());
+        let errors = sensitive_need_errors(&goals(&["health", "notes", "errands"]), &sensitive);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].contains("`notes`"), "{errors:?}");
+        assert!(errors[1].contains("`errands`"), "{errors:?}");
+    }
+
+    #[test]
+    fn an_input_names_a_goal_when_its_id_appears_in_it() {
+        let input = r#"{"trigger":{"goal":"g-42","summary":"x"}}"#;
+        assert!(names_any(
+            input,
+            ["g-7".to_owned(), "g-42".to_owned()].into_iter()
+        ));
+        assert!(!names_any(input, ["g-7".to_owned()].into_iter()));
+        assert!(!names_any(input, std::iter::empty()));
     }
 }

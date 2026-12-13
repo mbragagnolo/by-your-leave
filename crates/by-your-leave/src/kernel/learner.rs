@@ -181,10 +181,14 @@ impl Kernel {
         out
     }
 
-    /// Whether a failed check needs nothing more from the learner hook.
+    /// Whether a failed check needs nothing more from the learner hook. A
+    /// hosted learner is not woken by a sensitive pack's failures; they stay
+    /// unlearned, so a learner made local later is given them (D-108).
     pub(super) fn learn_handled(&self, failed: &Event) -> bool {
         self.config.learner().is_none()
             || [ORCHESTRATOR, LEARNER].contains(&failed.scope.as_str())
+            || (self.sensitive_pack(failed.scope.as_str())
+                && self.hosted_pack(self.config.learner()))
             || self.state.learned_from.contains(&failed.id)
             || self.failure_key(failed).is_none_or(|k| {
                 self.unlearned(&k).len() < self.config.learn_after_failures as usize

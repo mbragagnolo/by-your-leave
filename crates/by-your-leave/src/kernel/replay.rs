@@ -93,12 +93,14 @@ impl Kernel {
         let Some(input_doc) = self.log.get_json(&input).map_err(err)? else {
             return Err(expired(self, &input)?);
         };
+        let held = input_doc.clone();
         let invoke: KernelToAgent = serde_json::from_value(input_doc)
             .map_err(|e| format!("the recorded input cannot be read: {e}"))?;
         let Some(invoked) = self.log.get(id).map_err(err)? else {
             return Err(format!("`{invocation}` is not a role invocation"));
         };
         let pack = invoked.scope.as_str().to_owned();
+        let sensitive = self.sensitive_input(&pack, &held);
         let Some(role) = self.role_of(&invoked, &inv.role).cloned() else {
             return Err(format!(
                 "role `{}` of pack `{pack}` is no longer configured",
@@ -116,6 +118,14 @@ impl Kernel {
         let Some(binding) = self.config.models.get(&binding_name).cloned() else {
             return Err(format!("there is no model binding `{binding_name}`"));
         };
+        // A sensitive pack's input reaches no hosted model (D-108); its
+        // recorded responses call none.
+        if model.is_some() && sensitive && !self.config.model_local(&binding_name) {
+            return Err(format!(
+                "invocation {invocation} is a sensitive pack's: replay it on a local binding, \
+                 not `{binding_name}`"
+            ));
+        }
         let recorded = if model.is_none() {
             let mut calls = Vec::new();
             for c in &inv.model_calls {

@@ -2468,7 +2468,7 @@ impl Kernel {
         match proposal {
             Ok(Proposal::Work(output)) => match validate(&role.work_schema(), &output) {
                 Ok(()) if role.chats => self.chat_reply(&invoked, actor, &output),
-                Ok(()) if role.routes => match self.route_errors(&output) {
+                Ok(()) if role.routes => match self.route_errors(&invoked, &output)? {
                     errors if errors.is_empty() => {
                         self.append(
                             role_event(&invoked, actor, "goals.routed", output).schema_version(2),
@@ -2541,10 +2541,18 @@ impl Kernel {
     /// What the schema cannot say about a routing: each goal is for a pack
     /// that is loaded, and names a plain project if any (D-46); the ids are
     /// unique, and `after` names other goals of the list with no cycle
-    /// (D-79).
-    fn route_errors(&self, routing: &Value) -> Vec<String> {
+    /// (D-79). A sensitive pack's need goes only to sensitive packs (D-108).
+    fn route_errors(&self, invoked: &Event, routing: &Value) -> Result<Vec<String>, KernelError> {
         let mut errors = Vec::new();
         let goals = routing["goals"].as_array().cloned().unwrap_or_default();
+        if let Some(need) = self.need_routed_by(invoked)
+            && let Some(blocked) = self.log.get(need)?
+            && self.sensitive_pack(blocked.scope.as_str())
+        {
+            errors.extend(sensitive::sensitive_need_errors(&goals, &|p| {
+                self.sensitive_pack(p)
+            }));
+        }
         let mut ids = HashSet::new();
         for g in &goals {
             if let Some(id) = g["id"].as_str()
@@ -2567,7 +2575,7 @@ impl Kernel {
                 errors.push(format!("`{p}` is not a project name"));
             }
         }
-        errors
+        Ok(errors)
     }
 
     /// The need an orchestrator's event is routing, if it routes one.
@@ -2595,6 +2603,17 @@ impl Kernel {
                 false,
                 vec![],
                 Some("there is no orchestrator to route it".into()),
+            );
+        }
+        if self.sensitive_pack(blocked.scope.as_str())
+            && self.hosted_pack(self.config.orchestrator())
+        {
+            return self.resume_need(
+                blocked.id,
+                blocked,
+                false,
+                vec![],
+                Some(sensitive::LOCAL_ORCHESTRATOR_ONLY.into()),
             );
         }
         let mut new = NewEvent::new(
@@ -3294,9 +3313,10 @@ impl Kernel {
         let (goals_before, earlier_goals) = if role.routes {
             (vec![], vec![])
         } else {
+            let hosted = self.hosted_role(role);
             (
-                self.goals_before(inv.goal)?,
-                self.earlier_goals_context(inv.goal)?,
+                self.goals_before(inv.goal, hosted)?,
+                self.earlier_goals_context(inv.goal, hosted)?,
             )
         };
         let mut skills = Vec::new();
@@ -3355,10 +3375,12 @@ impl Kernel {
     /// results, in the routing's order, each with its `id` in the routing,
     /// its handle to ask for the whole result with (D-86), its pack, its
     /// description and its work. Names and handles only, no identifiers
-    /// (FR-ROLE-2).
+    /// (FR-ROLE-2). To a hosted role, a sensitive pack's goal is given
+    /// without its work, marked `withheld` (D-108).
     fn goals_before(
         &self,
         goal: Option<crate::log::GoalContext>,
+        hosted: bool,
     ) -> Result<Vec<Value>, KernelError> {
         let mut out = Vec::new();
         for (handle, before, p) in self.predecessors(goal)? {
@@ -3368,6 +3390,11 @@ impl Kernel {
                 "pack": p["pack"],
                 "description": p["description"],
             });
+            if hosted && self.sensitive_pack(p["pack"].as_str().unwrap_or_default()) {
+                entry["withheld"] = json!("sensitive");
+                out.push(entry);
+                continue;
+            }
             // A result that expired under retention (D-60) is reported as
             // expired, not as no work, as for an earlier goal (D-81). A
             // long one is cut, and the cut is marked (D-86).
