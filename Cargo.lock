@@ -151,6 +151,8 @@ dependencies = [
  "by-your-leave",
  "by-your-leave-protocol",
  "serde_json",
+ "sha2",
+ "tempfile",
  "tiny_http",
  "uuid",
 ]
