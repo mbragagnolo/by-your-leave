@@ -180,6 +180,8 @@ Answer escalations, change policy, engage the kill switch, read and search the l
 - **Pages.** The built-in pages are plain files compiled into the server. They set every text from the kernel as text, never as markup, and draw an escalation's card from its fields. Every answer forbids the browser to sniff its type and allows only the server's own scripts. `--pages` serves another folder instead (D-93), with the same routes and refusals.
 - The server stops when the `byleave` that started it exits.
 
+**Phones (stage C part 4, D-104).** The human channel pairs a phone's browser with the dashboard. `pair_phone` names the phone and gives the SHA-256 of a one-time code; it is an authority operation, signed once a device is enrolled, and logs `phone.paired` with the time by which the code must be claimed, ten minutes on, and a timer from the clock for it. `claim_phone` brings the code and the SHA-256 of the session token the phone will keep; within the time, and once, it logs `phone.claimed`. Every failed claim gets the same answer. `unpair_phone` removes a phone, unsigned, and logs `phone.unpaired`. `phones` lists every phone ever paired, with its session's hash while it is claimed and not removed. Only hashes reach the log; the kernel keeps neither the code nor the token. A model client and the chatbot are refused all four (D-57). The global policy key `phone_idle_days` (30 by default) is how long a phone may go unused; the status gives it, and the dashboard's network server applies it.
+
 ### 4.14 Projects and the tool sandbox  [D-40, D-44]
 
 **Projects.** A goal names its project (D-40). The installation names the folder projects live in once, as `projects`, and may name single projects outside it by path, as `project_folders` (D-82): each a name and the absolute path of a git repository with a `.git` folder of its own. A name there is found there first. Every tool call carries the project's name and its folder (`project_dir`). For a repository the owner also works in, the owner gives the kernel a clone of its own in the `projects` folder and pulls the kernel's commits from it (Q-33); a project named by path is for a repository the kernel works in alone. A project is a versioned workspace; today its only backend is a git repository, to be revisited at the second pack (M6) and when a pack uses another engine. A project name is one plain folder name, checked when the goal is submitted.
@@ -264,6 +266,7 @@ The envelope is the decision that is hardest to change, because the log cannot b
 | Model clients | `client.refused` (D-57) |
 | Chat | `chat.said`, `chat.replied`, `chat.handled`, `chat.goal_finished`, `chat.refused`, `chat.failed` (D-90, D-100) |
 | Owner devices | `device.enrolled`, `device.revoked`, `authority.refused` (D-64 to D-67) |
+| Phones | `phone.paired`, `phone.claimed`, `phone.unpaired` (D-104) |
 | Learning | `knowledge.proposed`, `knowledge.accepted`, `knowledge.rejected`, `knowledge.reverted` |
 | Audit | `replay.finished` (FR-AUD-2), `retention.applied` (D-60) |
 | Time | `timer.set`, `timer.fired` |

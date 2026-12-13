@@ -257,6 +257,27 @@ pub enum HumanRequest {
         action: String,
         reason: String,
     },
+    /// Pair a phone's browser with the dashboard (D-104): `code_hash` is the
+    /// SHA-256, in lowercase hex, of the one-time code the phone will bring.
+    /// An authority operation: signed once a device is enrolled.
+    PairPhone {
+        name: String,
+        code_hash: String,
+    },
+    /// A phone claims its pairing with the code (D-104), giving the hash of
+    /// the session token it will use. Unsigned; works once, within the
+    /// pairing's time.
+    ClaimPhone {
+        code: String,
+        session_hash: String,
+    },
+    /// Remove a paired phone (D-104). Unsigned: it only takes access away.
+    UnpairPhone {
+        name: String,
+        reason: String,
+    },
+    /// Every phone ever paired, removed ones too (D-104).
+    Phones,
     /// Ask the kernel to prepare an authority operation for `device` to sign
     /// (D-66). The answer holds the `statement` to sign, its `challenge`,
     /// `expires_ms`, and the kernel's `view` of what it decides, for the
@@ -277,7 +298,7 @@ impl HumanRequest {
     /// The name, as `op`, of every operation (#56): what a schema offers a
     /// model that may ask for any of them, for the kernel to refuse the ones
     /// it may not.
-    pub const OPERATIONS: [&'static str; 40] = [
+    pub const OPERATIONS: [&'static str; 44] = [
         "submit_goal",
         "open_root",
         "file_goal",
@@ -316,6 +337,10 @@ impl HumanRequest {
         "enrol_device",
         "revoke_device",
         "withdraw_approval",
+        "pair_phone",
+        "claim_phone",
+        "unpair_phone",
+        "phones",
         "prepare",
         "signed",
     ];
@@ -385,6 +410,10 @@ pub struct StatusView {
     /// front end subscribes after it to hear only what comes next.
     #[serde(default)]
     pub last_seq: u64,
+    /// How many days a paired phone may go unused before the dashboard
+    /// removes it (D-104): the global `phone_idle_days`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone_idle_days: Option<u64>,
     /// The chatbot, when the installation has one (D-90): what it runs on
     /// and who can read the conversation (FR-ENC-5).
     #[serde(default, skip_serializing_if = "Option::is_none")]

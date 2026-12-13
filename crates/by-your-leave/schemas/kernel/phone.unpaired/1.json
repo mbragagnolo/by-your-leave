@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/phone.unpaired/1",
+  "title": "phone.unpaired",
+  "description": "A paired phone is removed (D-104): its session is refused from now on.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "name",
+    "reason"
+  ],
+  "additionalProperties": false
+}

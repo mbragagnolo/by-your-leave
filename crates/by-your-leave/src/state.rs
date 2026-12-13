@@ -67,6 +67,9 @@ pub struct State {
     pub kill_switch_event: Option<EventId>,
     /// Owner devices, by name (D-64), revoked ones too.
     pub devices: BTreeMap<String, DeviceState>,
+    /// Phones paired with the dashboard (D-104), removed ones too, in the
+    /// order they were paired.
+    pub phones: Vec<PhoneState>,
     /// Registered tools and their adapter's version.
     pub tools: BTreeMap<String, String>,
     /// Registered tools and their adapter's declared network (D-77);
@@ -269,6 +272,25 @@ pub struct DeviceState {
     pub public_key: String,
     pub key: String,
     pub revoked: Option<EventId>,
+}
+
+/// A phone paired with the dashboard (D-104), from its `phone.paired` event.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PhoneState {
+    pub paired: EventId,
+    pub name: String,
+    pub paired_at: i64,
+    pub code_hash: String,
+    /// Its `phone.claimed` event and the hash of the session token.
+    pub claimed: Option<(EventId, String)>,
+    pub removed: Option<EventId>,
+}
+
+impl PhoneState {
+    /// Paired and not removed: its name is taken.
+    pub fn active(&self) -> bool {
+        self.removed.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1176,6 +1198,24 @@ impl State {
                     d.revoked = Some(e.id);
                 }
             }
+            "phone.paired" => self.phones.push(PhoneState {
+                paired: e.id,
+                name: text("name"),
+                paired_at: e.time_ms,
+                code_hash: text("code_hash"),
+                claimed: None,
+                removed: None,
+            }),
+            "phone.claimed" => {
+                if let Some(p) = self.active_phone_mut(&text("name")) {
+                    p.claimed = Some((e.id, text("session_hash")));
+                }
+            }
+            "phone.unpaired" => {
+                if let Some(p) = self.active_phone_mut(&text("name")) {
+                    p.removed = Some(e.id);
+                }
+            }
             "tool.registered" => {
                 // Version 1 named no network: the same as not declared.
                 self.tool_networks
@@ -1442,6 +1482,18 @@ impl State {
             .unwrap_or(DEFAULT_CLASS3_DELAY_S)
     }
 
+    /// How many days a paired phone may go unused (D-104).
+    pub fn phone_idle_days(&self) -> u64 {
+        use crate::policy::{DEFAULT_PHONE_IDLE_DAYS, PHONE_IDLE_DAYS};
+        self.policy
+            .get(&(
+                Scope::Kernel.as_str().to_owned(),
+                PHONE_IDLE_DAYS.to_owned(),
+            ))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(DEFAULT_PHONE_IDLE_DAYS)
+    }
+
     /// How long a challenge prepared for signing stays valid (D-66).
     pub fn challenge_seconds(&self) -> u64 {
         use crate::policy::{DEFAULT_SIGNING_CHALLENGE_S, SIGNING_CHALLENGE};
@@ -1663,6 +1715,17 @@ impl State {
             model_calls: get(BUDGET_CALLS),
             actions: get(BUDGET_ACTIONS),
         }
+    }
+
+    /// The phone of that name that is paired and not removed (D-104).
+    pub fn active_phone(&self, name: &str) -> Option<&PhoneState> {
+        self.phones.iter().find(|p| p.active() && p.name == name)
+    }
+
+    fn active_phone_mut(&mut self, name: &str) -> Option<&mut PhoneState> {
+        self.phones
+            .iter_mut()
+            .find(|p| p.active() && p.name == name)
     }
 
     /// The timer of `purpose` watching `subject`, if one was set.

@@ -375,6 +375,15 @@ fn every_catalogue_type_accepts_a_valid_payload() {
             "authority.refused",
             json!({ "operation": "set_policy", "reason": "r", "device": "laptop" }),
         ),
+        (
+            "phone.paired",
+            json!({ "name": "pixel", "code_hash": hash, "claim_by_ms": 600_000, "signed": signed.clone() }),
+        ),
+        (
+            "phone.claimed",
+            json!({ "name": "pixel", "session_hash": hash }),
+        ),
+        ("phone.unpaired", json!({ "name": "pixel", "reason": "r" })),
     ]);
     let types: Vec<(String, u32)> = t
         .log

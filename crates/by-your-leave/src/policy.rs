@@ -92,6 +92,11 @@ pub const DEFAULT_CLASS3_DELAY_S: u64 = 600;
 pub const SIGNING_CHALLENGE: &str = "signing.challenge_seconds";
 pub const DEFAULT_SIGNING_CHALLENGE_S: u64 = 300;
 
+/// D-104: how many days a paired phone may go unused before the dashboard
+/// removes it. For the whole installation only.
+pub const PHONE_IDLE_DAYS: &str = "phone_idle_days";
+pub const DEFAULT_PHONE_IDLE_DAYS: u64 = 30;
+
 /// P-26: how long a proof of the tool sandbox holds, measured between event
 /// timestamps. Past it, the next sandboxed action proves it again. For the
 /// whole installation only.
@@ -109,6 +114,7 @@ pub fn global_key(key: &str) -> bool {
             | RETENTION_DAYS
             | CLASS3_DELAY
             | SIGNING_CHALLENGE
+            | PHONE_IDLE_DAYS
             | TOOL_SANDBOX_MAX_AGE
             | OPEN_ROOT_SPEND
             | OPEN_ROOT_CALLS
@@ -122,6 +128,7 @@ pub fn only_global(key: &str) -> bool {
         key,
         RETENTION_DAYS
             | SIGNING_CHALLENGE
+            | PHONE_IDLE_DAYS
             | TOOL_SANDBOX_MAX_AGE
             | OPEN_ROOT_SPEND
             | OPEN_ROOT_CALLS
@@ -183,6 +190,12 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
                 "`{SIGNING_CHALLENGE}` must be a whole number of seconds from 1 to 86400"
             )),
         },
+        PHONE_IDLE_DAYS => match value.as_u64() {
+            Some(v) if (1..=3650).contains(&v) => Ok(()),
+            _ => Err(format!(
+                "`{PHONE_IDLE_DAYS}` must be a whole number of days from 1 to 3650"
+            )),
+        },
         SAMPLE_RATE => match value.as_f64() {
             Some(v) if (0.0..=1.0).contains(&v) => Ok(()),
             _ => Err(format!(
@@ -196,7 +209,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             }
         }
         other => Err(format!(
-            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {SAMPLE_RATE}, {RETENTION_DAYS}, {CLASS3_DELAY}, {SIGNING_CHALLENGE}, {TOOL_SANDBOX_MAX_AGE}, {OPEN_ROOT_SPEND}, {OPEN_ROOT_CALLS}, {OPEN_ROOT_ACTIONS}, {CUMULATIVE}<tool> and {RATE}<tool>"
+            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {SAMPLE_RATE}, {RETENTION_DAYS}, {CLASS3_DELAY}, {SIGNING_CHALLENGE}, {PHONE_IDLE_DAYS}, {TOOL_SANDBOX_MAX_AGE}, {OPEN_ROOT_SPEND}, {OPEN_ROOT_CALLS}, {OPEN_ROOT_ACTIONS}, {CUMULATIVE}<tool> and {RATE}<tool>"
         )),
     }
 }
@@ -482,6 +495,17 @@ mod tests {
         assert!(check_value(SIGNING_CHALLENGE, &json!(0)).is_err());
         assert!(only_global(SIGNING_CHALLENGE) && global_key(CLASS3_DELAY));
         assert!(!only_global(CLASS3_DELAY));
+    }
+
+    /// D-104: a phone's idle days are the installation's, 1 to 3650.
+    #[test]
+    fn phone_idle_days_is_global_only_and_a_number_of_days() {
+        assert!(only_global(PHONE_IDLE_DAYS) && global_key(PHONE_IDLE_DAYS));
+        assert!(check_value(PHONE_IDLE_DAYS, &json!(30)).is_ok());
+        assert!(check_value(PHONE_IDLE_DAYS, &json!(3650)).is_ok());
+        assert!(check_value(PHONE_IDLE_DAYS, &json!(0)).is_err());
+        assert!(check_value(PHONE_IDLE_DAYS, &json!(3651)).is_err());
+        assert!(check_value(PHONE_IDLE_DAYS, &json!("30")).is_err());
     }
 
     #[test]
