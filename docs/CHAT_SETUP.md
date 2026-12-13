@@ -141,6 +141,219 @@ Stage B's last exit criterion is this check, made by hand, with what you saw rec
 4. **From a task with no one at the keyboard,** for example one Task Scheduler runs as you whether you are signed in or not, `byleave answer ... approve` waits at a prompt no one answers, and nothing is approved. The prompt still appears on your screen: leave it. The same request sent on the pipe without a signature is refused and logged as `authority.refused`.
 5. `byleave verify --data DIR` reports the signatures it checked.
 
+## The phone and the private network (stage C part 4)
+
+The dashboard reaches your phone over a private network of your own, a mesh, and nowhere else (D-103 to D-106). The parts:
+
+- **Headscale**, the mesh's coordination server, with its own relay, on a small server you rent.
+- **The Tailscale client** on the desktop and on the phone.
+- **A second dashboard server** on the desktop, listening only on its mesh address.
+
+Nothing at home is open to the internet. Follow the steps once, in order. Every name, address and key below is a placeholder: put in your own, and keep them out of anything you share.
+
+| Placeholder | What it is |
+|---|---|
+| `headscale.example.net` | The rented server's public name, pointing at its address. |
+| `mesh.internal` | The mesh's own domain. It must not contain the server's name. |
+| `desk` | The desktop's name on the mesh. Its full name is `desk.mesh.internal`. |
+| `100.64.0.7` | The desktop's mesh address, from `tailscale ip -4`. |
+| `8123` | The network dashboard's port. |
+| `D:\byleave\data` | The kernel's data folder. |
+
+### 1. Headscale on the rented server
+
+Any small Linux server with a public IPv4 address will do. The commands are for Debian or Ubuntu.
+
+1. **Open only what Headscale needs:**
+   - 443/TCP, for the clients and the relay;
+   - 80/TCP, for its certificate;
+   - 3478/UDP, for STUN;
+   - your SSH port.
+
+   ```sh
+   sudo ufw allow 22/tcp && sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw allow 3478/udp
+   sudo ufw enable
+   ```
+
+2. **Install Headscale** from the `.deb` on its releases page (github.com/juanfont/headscale/releases), checking the file against the release's checksums:
+
+   ```sh
+   sudo apt install ./headscale_<VERSION>_linux_amd64.deb
+   ```
+
+3. **Configure it** in `/etc/headscale/config.yaml`. Set these keys, leave the rest as shipped, then run `sudo systemctl restart headscale`:
+
+   ```yaml
+   server_url: https://headscale.example.net
+   listen_addr: 0.0.0.0:443
+   tls_letsencrypt_hostname: headscale.example.net
+   tls_letsencrypt_challenge_type: HTTP-01
+   tls_letsencrypt_listen: ":http"
+   derp:
+     server:
+       enabled: true            # the relay runs here
+       region_id: 999
+       region_code: "own"
+       region_name: "Own relay"
+       stun_listen_addr: "0.0.0.0:3478"
+       automatically_add_embedded_derp_region: true
+     urls: []                   # Tailscale's relays off
+     paths: []
+   dns:
+     magic_dns: true
+     base_domain: mesh.internal
+   ```
+
+   With `derp.urls` empty, the clients use only your relay. No vendor is in the path.
+
+4. **Make the one user** the devices belong to:
+
+   ```sh
+   sudo headscale users create owner
+   sudo headscale users list
+   ```
+
+   Note the user's ID; recent releases take the ID where older ones took the name.
+
+**What the server sees, and what it does not.**
+- **Sees:** which devices are on the mesh, their names and mesh addresses, the public addresses they connect from, and when.
+- **Does not see:** the traffic itself. Your devices' private keys never leave them, and the relay carries only WireGuard's ciphertext.
+- **Can do:** whoever controls the server can add a device to the mesh. That is why being on the mesh does not open the dashboard: a pairing does (D-104).
+
+**Keep it patched.** Turn on the system's security updates, and update Headscale when it releases a fix: install the new `.deb` the same way, then restart.
+
+```sh
+sudo apt install unattended-upgrades
+sudo dpkg-reconfigure -plow unattended-upgrades
+```
+
+### 2. The desktop and the phone join the mesh
+
+**The desktop.**
+
+1. Install the Tailscale client for Windows from tailscale.com.
+2. On the server, make a key that works once, for an hour:
+
+   ```sh
+   sudo headscale preauthkeys create --user <USER-ID> --expiration 1h
+   ```
+
+3. In PowerShell on the desktop, join with it:
+
+   ```powershell
+   tailscale up --login-server https://headscale.example.net --authkey <KEY> --hostname desk
+   tailscale ip -4
+   ```
+
+   The last line prints the desktop's mesh address, such as `100.64.0.7`.
+
+**The phone (Android, no Google components).**
+
+1. Install Tailscale from F-Droid, package `com.tailscale.ipn`: F-Droid builds it from Tailscale's source.
+2. In the app, before signing in, open the menu and choose the alternate server (the item's wording changes between releases). Enter `https://headscale.example.net`.
+3. The app shows a registration key. Register it on the server:
+
+   ```sh
+   sudo headscale nodes register --user <USER-ID> --key <KEY-FROM-THE-PHONE>
+   ```
+
+4. Check both devices are listed with `sudo headscale nodes list`.
+
+### 3. The network dashboard
+
+This is a second server, beside the one `byleave dashboard` starts. It listens only on the mesh address and answers only that address and the names you give it:
+
+```powershell
+byleave-dashboard --data D:\byleave\data --listen 100.64.0.7:8123 --host desk.mesh.internal --host desk
+```
+
+- **Its link:** it writes `dashboard-network.json` into the data folder. The desktop dashboard reads its link from there to pair a phone.
+- **When the mesh is not up:** the address is not yet the machine's, so it exits with an error naming the address. Start it again once the mesh is up; the sign-in task below does this for you.
+
+Let it through Windows' firewall, from the mesh only. In an administrator PowerShell:
+
+```powershell
+New-NetFirewallRule -DisplayName "By Your Leave network dashboard" -Direction Inbound -Action Allow `
+  -Program "$env:USERPROFILE\.cargo\bin\byleave-dashboard.exe" -Protocol TCP -LocalPort 8123 `
+  -LocalAddress 100.64.0.0/10 -RemoteAddress 100.64.0.0/10
+```
+
+What a paired phone can and cannot do (D-105):
+- **Can:** read the dashboard, chat, enter and cancel goals, answer a role's question, and engage the kill switch.
+- **Cannot:** decide anything. An approval shows as pending, with "Decide on the desktop", and releasing the kill switch stays on the desktop.
+
+### 4. Pairing a phone, and removing one
+
+1. On the desktop, open the dashboard (`byleave dashboard --data D:\byleave\data`) and choose **Phones**.
+2. Under **Add a phone**, give the phone a name and press the button. `byleave` opens in a window of its own; with a device enrolled, Windows Hello asks you to confirm the pairing.
+3. Once you confirm, the page shows a QR code and a link, valid for 10 minutes. Scan it with the phone, with Tailscale connected: the dashboard opens there, and the list shows the phone as in use.
+   - If you close the window without confirming, no pairing is made and the code expires unused.
+4. **To remove a phone,** press **Remove** beside it: there is no prompt. Its open pages lose their stream, and its next request is refused with "This phone is no longer paired".
+
+A phone left unused for longer than `phone_idle_days` (30 by default) is removed by itself. To change the limit:
+
+```powershell
+byleave policy --data D:\byleave\data set phone_idle_days 14 --global
+```
+
+### 5. Coming back by itself after a restart (D-106)
+
+After a reboot or a power cut, the machine signs you in by itself and locks at once. One task at sign-in then starts the kernel, the model server and the network dashboard.
+
+1. **Automatic sign-in.** Use Sysinternals Autologon (learn.microsoft.com/sysinternals), run as administrator:
+   - enter your account and its password (for a Microsoft account, that account's password);
+   - Autologon stores the password encrypted, as an LSA secret, not in plain text in the registry, but anyone with administrator rights on the machine can read it;
+   - if Settings › Accounts › Sign-in options has "only allow Windows Hello sign-in" on, turn it off first, or the automatic sign-in is ignored.
+
+   That stored password is the price of coming back unattended (D-106).
+
+2. **The start script.** Save this as `C:\byleave\start.ps1`, with your paths and your model server's arguments:
+
+   ```powershell
+   # Lock first: the session is signed in, never left open.
+   rundll32.exe user32.dll,LockWorkStation
+   $bin  = "$env:USERPROFILE\.cargo\bin"
+   $data = 'D:\byleave\data'
+   Start-Process -WindowStyle Minimized 'C:\llama.cpp\llama-server.exe' `
+     -ArgumentList '-m','C:\models\model.gguf','--host','127.0.0.1','--port','8080'
+   Start-Process -WindowStyle Minimized "$bin\byleave.exe" `
+     -ArgumentList 'run','--data',$data,'--config','C:\byleave\config.json'
+   # The network dashboard exits while the mesh is not up: start it again.
+   while ($true) {
+     & "$bin\byleave-dashboard.exe" --data $data --listen 100.64.0.7:8123 --host desk.mesh.internal --host desk
+     Start-Sleep -Seconds 30
+   }
+   ```
+
+3. **The task at sign-in**, in PowerShell as yourself:
+
+   ```powershell
+   $action   = New-ScheduledTaskAction -Execute powershell.exe `
+     -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File C:\byleave\start.ps1'
+   $trigger  = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) `
+     -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+   Register-ScheduledTask -TaskName 'By Your Leave' -Action $action -Trigger $trigger -Settings $settings
+   ```
+
+4. **Sleep off,** on mains power:
+
+   ```powershell
+   powercfg /change standby-timeout-ac 0
+   powercfg /change hibernate-timeout-ac 0
+   ```
+
+5. **Power on after a power cut.** This is in the firmware, not in Windows. Open the firmware's setup at boot and set the option for AC power loss to power on. It is often named "Restore on AC Power Loss" or "After Power Failure".
+
+The kernel needs no setting for this: it resumes pending work from its log, as after any stop.
+
+### Known limits
+
+- **No Tailnet Lock.** As far as was found, Headscale has nothing like it. Whoever controls the rented server can add a device to the mesh. Such a device still cannot use the dashboard without a pairing, which only you make, on the desktop (D-103).
+- **A break-in runs as you.** Someone who breaks into the network dashboard runs as your account. They can do what you can do without a signature, and read your files, as any program of yours could. Once a device is enrolled, every decision still needs Windows Hello on the desktop (D-105).
+- **Idle time restarts with the server.** The network dashboard counts a phone's idle time from its last request, and from the server's own start after a restart. A restart gives every paired phone its full `phone_idle_days` again.
+- **The password is stored.** Automatic sign-in keeps your password on the machine (D-106).
+
 ## Troubleshooting
 
 - **"no By Your Leave kernel serves ...":** the kernel is not running, or the pipe name is from another data folder.

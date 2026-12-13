@@ -918,7 +918,7 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     let status: StatusView = parse(ask(&data, HumanRequest::Status)?)?;
                     if let Some(days) = status.phone_idle_days {
                         println!(
-                            "installation: a paired phone unused for {days} days is removed                              (phone_idle_days)"
+                            "installation: a paired phone unused for {days} days is removed (phone_idle_days)"
                         );
                     }
                 }
