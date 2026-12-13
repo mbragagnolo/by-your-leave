@@ -429,6 +429,7 @@ fn the_pages_ask_only_for_the_server_s_routes() {
     let routes = [
         "/api/status",
         "/api/tree",
+        "/api/result",
         "/api/trace",
         "/api/search",
         "/api/events",
