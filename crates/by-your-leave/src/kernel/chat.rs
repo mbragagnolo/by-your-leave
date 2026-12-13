@@ -319,7 +319,10 @@ impl Kernel {
             "chat.goal_finished" => {
                 let id = p["goal"].as_str().unwrap_or_default();
                 let mut goal = json!({ "id": id, "outcome": p["outcome"] });
-                if let Some(reason) = p["reason"].as_str() {
+                let withheld = self.withheld_from_chatbot(id);
+                if withheld {
+                    goal["withheld"] = json!("sensitive");
+                } else if let Some(reason) = p["reason"].as_str() {
                     goal["reason"] = json!(reason);
                 }
                 if let Some(g) = id.parse::<GoalId>().ok().and_then(|g| {
@@ -330,7 +333,7 @@ impl Kernel {
                 }) {
                     goal["pack"] = json!(g.1);
                     goal["description"] = json!(g.2);
-                    if let Some((_, Some(work))) = self.goal_result(g.0)? {
+                    if !withheld && let Some((_, Some(work))) = self.goal_result(g.0)? {
                         // What the goal's roles made from the environment
                         // (invariant 10).
                         goal["result"] = json!({ "untrusted": true, "data": cut_value(work) });
@@ -340,6 +343,27 @@ impl Kernel {
             }
             _ => return Ok(None),
         }))
+    }
+
+    /// Whether a goal reaches the chatbot as the fact that it ended and no
+    /// more: a sensitive pack's goal, to a hosted chatbot (D-108,
+    /// FR-SENS-3).
+    fn withheld_from_chatbot(&self, goal: &str) -> bool {
+        goal.parse::<GoalId>().is_ok_and(|g| self.sensitive_goal(g)) && self.hosted_caller(CHATBOT)
+    }
+
+    /// The payload of the event that woke the chatbot, as its context gives
+    /// it: a withheld goal's `chat.goal_finished` without its reason. The
+    /// event in the log keeps it, for the owner.
+    fn chat_trigger(&self, trigger: Event) -> Value {
+        let mut payload = trigger.payload;
+        if trigger.event_type == "chat.goal_finished"
+            && self.withheld_from_chatbot(payload["goal"].as_str().unwrap_or_default())
+            && let Some(p) = payload.as_object_mut()
+        {
+            p.remove("reason");
+        }
+        payload
     }
 
     /// The chatbot's context (D-90): the conversation up to the turn's
@@ -379,7 +403,7 @@ impl Kernel {
                 .as_ref()
                 .map(|t| t.event_type.clone())
                 .unwrap_or_default(),
-            trigger_payload: trigger.map(|t| t.payload).unwrap_or(Value::Null),
+            trigger_payload: trigger.map_or(Value::Null, |t| self.chat_trigger(t)),
             previous_rejections: self.state.previous_rejections(invocation),
             history: vec![],
             work: None,

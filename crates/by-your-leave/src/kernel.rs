@@ -65,6 +65,7 @@ mod open_roots;
 mod replay;
 mod retention;
 mod sampling;
+mod sensitive;
 mod tool_box;
 
 #[derive(Debug, thiserror::Error)]
@@ -4623,11 +4624,29 @@ impl Kernel {
         };
         let operation = operation_name(&request);
         match request {
+            HumanRequest::GoalEvents { goal }
+                if self.hosted_caller(client)
+                    && goal.parse::<GoalId>().is_ok_and(|g| self.sensitive_goal(g)) =>
+            {
+                self.refuse(
+                    client,
+                    operation,
+                    sensitive::SENSITIVE_GOAL.into(),
+                    Some(goal),
+                )
+            }
             HumanRequest::Status
             | HumanRequest::Escalations
             | HumanRequest::GoalResult { .. }
-            | HumanRequest::GoalEvents { .. }
-            | HumanRequest::Packs => self.human_op(request),
+            | HumanRequest::GoalEvents { .. } => {
+                let answer = self.human_op(request.clone())?;
+                Ok(if self.hosted_caller(client) {
+                    self.withheld_from_hosted(&request, answer)
+                } else {
+                    answer
+                })
+            }
+            HumanRequest::Packs => self.human_op(request),
             HumanRequest::SubmitGoal {
                 description,
                 project,

@@ -1572,6 +1572,14 @@ impl Config {
         Ok(())
     }
 
+    /// Whether the model binding `model` runs on a local adapter (D-108).
+    pub fn model_local(&self, model: &str) -> bool {
+        self.models
+            .get(model)
+            .and_then(|b| self.adapters.get(&b.adapter))
+            .is_some_and(AdapterConfig::local)
+    }
+
     /// Why a sensitive pack's role may not call `model` (D-108).
     pub fn sensitive_refusal(&self, pack: &str, role: &str, model: &str) -> Option<String> {
         if !self.sensitive_packs.contains(pack) {
