@@ -924,27 +924,48 @@ fn the_packs_read_carries_each_pack_s_sensitive_mark() {
     assert_eq!(pack(&back, "errands")["sensitive"], json!(false));
 }
 
+/// A kernel the test started, stopped when the test ends, passed or failed:
+/// one left running would outlive the test run.
+#[cfg(windows)]
+struct Stopped(std::process::Child);
+
+#[cfg(windows)]
+impl Drop for Stopped {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Start `byleave run` on `<root>/data` and run `byleave status` against
 /// it; the status's output.
 #[cfg(windows)]
 fn byleave_status(root: &Path, cfg: &Path) -> String {
     let data = root.join("data");
     bin("byleave-agent");
-    let mut kernel = Command::new(bin("byleave"))
-        .args(["run", "--data"])
-        .arg(&data)
-        .arg("--config")
-        .arg(cfg)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut kernel = Stopped(
+        Command::new(bin("byleave"))
+            .args(["run", "--data"])
+            .arg(&data)
+            .arg("--config")
+            .arg(cfg)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
     let deadline = Instant::now() + Duration::from_secs(60);
     while human::connect(&data).is_err() {
-        if let Ok(Some(status)) = kernel.try_wait() {
+        if let Ok(Some(status)) = kernel.0.try_wait() {
             let mut err = String::new();
             use std::io::Read;
-            kernel.stderr.take().unwrap().read_to_string(&mut err).ok();
+            kernel
+                .0
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut err)
+                .ok();
             panic!("the kernel stopped ({status}): {err}");
         }
         assert!(Instant::now() < deadline, "the kernel did not start");
@@ -955,8 +976,7 @@ fn byleave_status(root: &Path, cfg: &Path) -> String {
         .arg(&data)
         .output()
         .unwrap();
-    let _ = kernel.kill();
-    let _ = kernel.wait();
+    drop(kernel);
     assert!(
         out.status.success(),
         "byleave status failed: {}",
