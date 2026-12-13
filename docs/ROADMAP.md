@@ -4,7 +4,7 @@ Eight milestones. Each one ends in something that runs and can be checked. Do th
 
 The order follows one rule: build the kernel as a thin slice driven by a real pack, prove it with a second pack in a different domain, and only then build the orchestrator on top.
 
-The milestones are built. Next comes long-running work under one root goal (D-79 to D-82). Beside the milestones runs the chat track: stages A to G of `CHAT_REQUIREMENTS.md`, from the end of this file. After stage B comes the hardening track, after the chat track.
+The milestones are built. Next comes long-running work under one root goal (D-79 to D-82). Beside the milestones runs the chat track: stages A to G of `CHAT_REQUIREMENTS.md`, from the end of this file. Its rest ships as two releases, the dashboard (0.17.0) and then the phone (0.18.0), with the rented server after both (D-107). After stage B comes the hardening track, after the chat track.
 
 ## From the first day
 
@@ -361,7 +361,7 @@ D-64 to D-69 cover this stage.
 
 ### Stage C. Private dashboard and phone chat
 
-**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 to 3 are built (B-108 to B-110); part 4 is not. Parts 1 to 4 build toward 0.17.0, as the product owner set when v0.16.0 was tagged (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's open points were settled on 2026-12-12 (D-103 to D-106), and its build list and exit criteria are written below.
+**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 to 3 are built (B-108 to B-110) and ship in 0.17.0, the dashboard release, with stage E and the rule for an unanswered escalation (D-107). Part 4 is built in pull request #67, held unmerged until 0.17.0 is tagged; it ships in 0.18.0, the phone release (D-107). Before D-107, parts 1 to 4 built toward 0.17.0 (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's open points were settled on 2026-12-12 (D-103 to D-106), and its build list and exit criteria are written below.
 
 **Background:**
 - The human channel is a pipe that only the owner's account can open, and every front end is a separate client of it (D-32). The dashboard's server is one more client, running as the owner, as `byleave` does (D-95). The kernel gains no listener on the network (D-25) and no third channel.
@@ -523,12 +523,20 @@ D-64 to D-69 cover this stage.
 
 ### Later stages
 
-| Stage | Content | Requirements |
+The product owner grouped the rest of the chat track into two releases on 2026-12-13, the dashboard first (D-107). Each stage's open questions are settled before it is built, as part 4's were.
+
+| Release | What it holds | Where it stands |
 |---|---|---|
-| D. Notifications | Self-hosted, content-free notifications. Rules for unanswered escalations. | FR-NTF-1 to FR-NTF-5 |
-| E. Sensitive packs and local-only bindings | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
-| F. Approvals on the phone | A signing key on the phone, enrolled from the desktop, with revocation. | FR-DEV-3, FR-DEV-4, FR-OWN-6 in full |
-| G. Rented server, if wanted | The kernel moved, with sensitive packs and local models left at home. | NFR-CHAT-3 |
+| 0.17.0, the dashboard | Stage C parts 1 to 3; stage E; from stage D, the rule for an unanswered escalation (FR-NTF-5) | Parts 1 to 3 built. Stage E and the rule wait for their questions (Q-25, Q-24) |
+| 0.18.0, the phone | Stage C part 4; stage D's notifications (FR-NTF-1 to FR-NTF-4); stage F | Part 4 built in pull request #67, held until 0.17.0 is tagged; its manual check waits for the rented server and the phone |
+| After both | Stage G | Not planned |
+
+| Stage | Content | Requirements | Release |
+|---|---|---|---|
+| D. Notifications | Self-hosted, content-free notifications. Rules for unanswered escalations. | FR-NTF-1 to FR-NTF-4; FR-NTF-5 | 0.18.0; FR-NTF-5 in 0.17.0 |
+| E. Sensitive packs and local-only bindings | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 | 0.17.0 |
+| F. Approvals on the phone | A signing key on the phone, enrolled from the desktop, with revocation. | FR-DEV-3, FR-DEV-4, FR-OWN-6 in full | 0.18.0 |
+| G. Rented server, if wanted | The kernel moved, with sensitive packs and local models left at home. | NFR-CHAT-3 | After both |
 
 ## Hardening track
 

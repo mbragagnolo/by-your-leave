@@ -165,6 +165,8 @@ In stage A, the chat's own turns are not in the log either. Claude Code calls it
 
 ## 7. Stages
 
+The stages after C ship as two releases, the dashboard (stage E and FR-NTF-5) and then the phone (stage C's phone part, stage D's notifications and stage F), with stage G after both (D-107; `ROADMAP.md`).
+
 | Stage | Content | Requirements |
 |---|---|---|
 | A. Terminal | MCP server with Claude Code as the chatbot, under its own account. Per-client identity and limits. Read-only view of pending approvals; answers to clarifying questions only; cancel of the client's own goals. Class 3 actions rejected. Hosted chatbot, for packs that are not sensitive; its turns are not logged. | FR-MCP-1 to FR-MCP-6, FR-MCP-8 to FR-MCP-10, FR-AUTH-1, FR-AUTH-9 to FR-AUTH-11 |
