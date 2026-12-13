@@ -261,7 +261,7 @@ async function overview() {
       s.escalations.length
         ? el('div', { class: 'cards' }, s.escalations.map(card))
         : el('p', { class: 'muted' }, 'None.')),
-    el('section', {}, el('h2', {}, 'Goals'), goalsTable(s.goals)),
+    el('section', {}, el('h2', {}, 'Goals'), goalsTable(s.goals, s)),
     el('section', {}, el('h2', {}, 'Open roots'), rootsTable(s.open_roots || [], s.goals)),
     el('section', {}, el('h2', {}, 'Use today (UTC)'), daysTable(s.days || [])));
 }
@@ -291,11 +291,17 @@ async function handOver(body, what) {
   refresh();
 }
 
-function goalsTable(goals) {
+// Whether the owner marked `pack` sensitive (D-108), by the status read. A
+// kernel older than the marks sends none.
+function sensitivePack(status, pack) {
+  return Array.isArray(status && status.sensitive_packs) && status.sensitive_packs.includes(pack);
+}
+
+function goalsTable(goals, status) {
   return table(['Goal', 'Pack', 'Description', 'Status', 'Parent', 'Root', 'Filed under'],
     goals.map((g) => el('tr', {},
       el('td', {}, goalLink(g.id)),
-      el('td', {}, text(g.pack)),
+      el('td', {}, text(g.pack), sensitivePack(status, g.pack) ? ' (sensitive)' : ''),
       el('td', {}, text(g.description)),
       el('td', {}, text(g.status), g.detail ? el('div', { class: 'muted' }, text(g.detail)) : ''),
       el('td', {}, goalLink(g.parent)),
@@ -384,6 +390,7 @@ async function goalView(id) {
   const tree = await api('/api/tree?goal=' + encodeURIComponent(id));
   const result = await api('/api/result?goal=' + encodeURIComponent(id));
   const log = await api('/api/search?limit=200&goal=' + encodeURIComponent(id));
+  const status = await api('/api/status');
   const g = tree.goal || {};
   const open = !['completed', 'failed', 'cancelled'].includes(g.status);
   return el('div', { class: 'tree' },
@@ -391,6 +398,7 @@ async function goalView(id) {
     el('h2', {}, 'Goal ', el('span', { class: 'id' }, plain(id))),
     open ? el('p', {}, el('button', { type: 'button', onclick: () => go('cancel', id) }, 'Cancel this goal…')) : '',
     goalNode(tree),
+    sensitivePack(status, g.pack) ? el('p', { class: 'muted' }, 'Sensitive pack: its content reaches no hosted model.') : '',
     resultCard(result),
     el('h2', {}, 'Its events, and those of the goals beneath it'),
     eventsTable(log.events),
@@ -650,6 +658,7 @@ async function chatView() {
   return el('div', {},
     el('h2', {}, 'Chat'),
     chatbotLine(s.chatbot),
+    chatbotKind(s),
     stream,
     waiting,
     el('form', { class: 'act', onsubmit: send }, words,
@@ -663,6 +672,18 @@ function chatbotLine(c) {
   if (!c) return el('p', { class: 'muted' }, 'This installation has no chatbot.');
   return el('p', { class: c.leaves_machine ? 'reader leaves' : 'reader' },
     'The chatbot runs on ', text(c.model), c.adapter ? [' through ', text(c.adapter)] : '', '. ', text(c.reader));
+}
+
+// Whether the chatbot is told sensitive results (D-108): by its adapter's
+// `local` mark in the status read. Nothing for a handler, or from a kernel
+// older than the mark.
+function chatbotKind(s) {
+  const c = s.chatbot;
+  const a = c && c.adapter ? (s.adapters || []).find((x) => x.name === c.adapter) : null;
+  if (!a || typeof a.local !== 'boolean') return '';
+  return el('p', { class: 'muted' }, a.local
+    ? "The chatbot's model is local: it is told sensitive results."
+    : "The chatbot's model is hosted: sensitive results reach it only as the fact that the goal ended.");
 }
 
 // One `chat.*` event of the log, drawn by its type.

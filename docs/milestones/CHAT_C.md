@@ -59,6 +59,13 @@ Event numbers are those of the check's log.
 - **The model's first request after the server starts took about two minutes.** Later ones took seconds.
 - **`--chat-template-kwargs` is deprecated in this llama.cpp release.** It suggests `--reasoning off` to turn thinking off.
 
+## Sensitive packs (dashboard release, step 2): not made yet
+
+Step 2 (D-108, issues #72 to #76) is built and its exit criteria are tested. Its manual check is not made yet:
+- On the owner's installation, mark a pack sensitive and bind its roles to a local model, with a hosted chatbot.
+- Run one of its goals, and read its result in full on the dashboard.
+- Read the chatbot's logged input for its goal-end turn (`role.started`), and find the result and the failure reason absent: only the goal's id, pack, description and outcome.
+
 ## Not made
 
 - **Part 1's manual check:** from the chat's client account, a request to the dashboard server is refused. The product owner chose not to make it (D-101).

@@ -375,6 +375,18 @@ Every agent process starts on By Your Leave's private desktop, in a job with the
 
 AppContainer alone does not reliably block localhost; that depends on which firewall owns the machine. So By Your Leave installs its own Windows Filtering Platform block on the container, once, with admin rights. The kernel checks the whole boundary at startup and refuses to run if any route is open (NFR-SEC-4). The kernel listens on no TCP port. The one By Your Leave program that does is the dashboard's server (D-95), on the loopback address, and it answers only a request carrying the session its one-time link gave the owner's browser, so even a failed block exposes nothing to an agent. The human channel (D-32) is a named pipe that only the user's account can open; an agent runs as that user but inside the container, and the self-test proves it is refused. The Linux backend arrives with Linux support (D-26).
 
+### Sensitive packs (D-108)
+
+The owner marks a pack sensitive in the installation's configuration (`sensitive_packs`); a pack cannot mark itself. A model is local when its adapter declares a `network` of loopback or mesh (`100.64.0.0/10`) addresses only, and hosted otherwise, undeclared included. A sensitive pack's roles must be bound to local models: the configuration is refused at start and at a pack's load, and the model gateway refuses the call. The kernel then closes each path by which a sensitive pack's content could reach a hosted model:
+- **A hosted chatbot** is told that a sensitive goal ended, with its pack, description and outcome, and no result or failure reason. Its reads of a sensitive goal give the status alone.
+- **A model client** (`byleave-mcp`, the client channel) is always hosted. It reads a sensitive goal's status alone, marked `withheld`; its events read is refused; and a sensitive escalation's question and what it quotes are replaced.
+- **Earlier results:** a hosted role of a later goal is listed a sensitive earlier goal with its outcome and no text, is given a sensitive goal it comes after without its work, and is refused a request to load either.
+- **A need:** a sensitive pack's need is not given to a hosted orchestrator. A local orchestrator may route it only to sensitive packs.
+- **The learner:** a hosted learner is not woken by a sensitive pack's failed checks. They stay counted for a learner made local.
+- **Replay:** a replay on a hosted binding of an invocation whose input held sensitive content is refused.
+
+The owner sees everything, on the dashboard and on the command line.
+
 ## 11. Replay
 
 Because roles are stateless and every input is logged, any past invocation can be rebuilt exactly. Replay serves two purposes: explaining a decision, and running the same recorded history against another model to compare them. Replay never executes real actions, and its results are stored apart from the original history.
