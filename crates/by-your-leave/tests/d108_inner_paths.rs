@@ -1044,8 +1044,9 @@ fn a_hosted_learner_is_not_woken_by_a_sensitive_packs_failures() {
 
 /// Non-goal: "Do not drop a sensitive pack's failures from the counts the
 /// learner keeps. Only the waking changes." The failures a hosted learner
-/// was not woken by are counted: once the learner is local, the next
-/// failure of the pattern wakes it, with them.
+/// was not woken by are counted: once the learner is local, it is woken
+/// with them (on start, as the kernel catches up on any hook it has not
+/// handled, or on the next failure: the brief does not say which).
 #[test]
 fn a_sensitive_packs_failures_still_count_once_the_learner_is_local() {
     let dir = tempfile::tempdir().unwrap();
@@ -1064,7 +1065,7 @@ fn a_sensitive_packs_failures_still_count_once_the_learner_is_local() {
     submit(&mut k, Some("health"), "Write another health note");
     let ev = events(&k);
     let learn = in_scope(&ev, "goal.submitted", "learner");
-    assert_eq!(learn.len(), 1, "one learner goal, on the first new failure");
+    assert!(!learn.is_empty(), "the local learner was not woken");
     assert_eq!(learn[0].payload["learn"]["pack"], "health");
     let given: Vec<&str> = learn[0].payload["learn"]["failures"]
         .as_array()
@@ -1072,7 +1073,6 @@ fn a_sensitive_packs_failures_still_count_once_the_learner_is_local() {
         .iter()
         .map(|f| f["event"].as_str().unwrap())
         .collect();
-    assert_eq!(given.len(), 4, "{given:?}");
     for f in &first {
         assert!(given.contains(&f.as_str()), "failure {f} was dropped");
     }
