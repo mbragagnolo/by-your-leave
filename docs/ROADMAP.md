@@ -581,7 +581,7 @@ The product owner grouped the rest of the chat track into two releases on 2026-1
 #### Step 2. Sensitive packs (D-108; FR-SENS-1 to FR-SENS-4, FR-MCP-7)
 
 **Build:**
-- **Which models are local:** a model adapter's entry in the configuration says `"local": true` when its model runs on a machine of the owner's. It must then declare its network (D-77). Like the network, the mark is recorded in `model_adapter.registered` and shown by `byleave status`, and is trusted, not enforced. Every other adapter is hosted. A binding is local when its adapter is.
+- **Which models are local, worked out from where the adapter connects:** the kernel judges from the network the adapter declares (D-77), not from the program, since one chat-completions adapter reaches llama.cpp or a hosted provider alike (D-34). An adapter is local when it declares a network and every destination in it is the machine itself (`localhost`, `127.0.0.0/8`, `::1`) or on the private mesh (`100.64.0.0/10`, the addresses Headscale gives, D-103). Anything else, or a network left undeclared, is hosted; so the Anthropic and Claude Code adapters are hosted. A binding is local when its adapter is. One adapter serving both a local server and a hosted one is hosted: the owner gives each its own entry. The result is recorded in `model_adapter.registered` and shown by `byleave status`. Like the declaration, it is trusted, not enforced (P-35).
 - **The marking:** `"sensitive_packs": [...]` in the configuration, empty by default. Each pack loaded is logged with whether it is sensitive, again when that changes. `byleave status` and the dashboard show it. A pack's own definition has no such field, and one that adds it is refused (D-108).
 - **Local-only bindings:** the kernel refuses to start when a role of a sensitive pack is bound to a hosted model, naming the role and the binding. The model gateway also refuses such a call, as a second check (FR-SENS-2).
 - **What counts as sensitive:** everything a sensitive pack's roles wrote or read: results, work, needs, failures, escalation contents, and the inputs that held them. The kernel gives it to no hosted model, by every path in the background above:
@@ -597,7 +597,7 @@ The product owner grouped the rest of the chat track into two releases on 2026-1
 **Exit criteria**
 - With no `sensitive_packs`, every existing test passes unchanged.
 - A configuration binding a sensitive pack's role to a hosted model is refused at start, naming both. A gateway call for that role on a hosted binding is refused and logged.
-- `"local": true` with no network declared is refused at start. The mark is logged once, and again when it changes.
+- An adapter declaring only `localhost:8080`, or a `100.64.0.0/10` address, is local. One declaring `api.anthropic.com:443`, one declaring nothing, and one declaring a local and a hosted destination are each hosted. The judgement is logged once, and again when the declaration changes.
 - A sensitive goal submitted by the chatbot ends with a hosted chatbot bound. The chatbot's logged input holds the goal's outcome and none of its result. A `goal_result` read gives the same. The dashboard's card shows the result.
 - The same goal with a local chatbot bound: its logged input holds the result (FR-SENS-4).
 - A client fetches a sensitive goal's result over the client channel, and through the MCP server: a reference and the outcome, no content.
