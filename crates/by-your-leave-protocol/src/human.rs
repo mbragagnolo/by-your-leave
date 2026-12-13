@@ -534,6 +534,11 @@ pub struct EscalationView {
     pub basis: Option<String>,
     /// The raw events from the goal to this escalation, oldest first.
     pub events: Vec<Value>,
+    /// When it fails if nobody answers, in milliseconds since the epoch:
+    /// the `fires_at_ms` of its deadline's `timer.set` (D-109). None while
+    /// it has no deadline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fails_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1274,8 +1274,14 @@ impl Kernel {
             "timer.fired",
             json!({ "timer_id": t.timer_id }),
         ))?;
-        let hours = self.config.deadlines.escalation_s as f64 / 3600.0;
-        let reason = format!("no answer from the human within {hours} hours (D-36)");
+        // The deadline the timer was set for: the pack's, or the
+        // installation's for the kernel's own escalations.
+        let after = self
+            .pack_of(&set)
+            .map_or(self.config.deadlines.escalation_s, |p| {
+                p.deadlines.escalation_s
+            });
+        let reason = deadline_reason(after);
         let about_failed_task = self
             .state
             .reviews
@@ -2111,7 +2117,41 @@ impl Kernel {
         if self.goal_finished(goal.goal_id) {
             return Ok(());
         }
+        // An action rejected because nobody answered by its deadline ends
+        // its line of work: the task fails and the human is asked about it,
+        // and the role is not invoked again (D-109). Done here, from the
+        // rejection, so that a restart between the two still fails it.
+        if event.event_type == "action.rejected" && self.rejected_at_deadline(event)? {
+            let task_failed = goal
+                .task_id
+                .and_then(|t| self.state.tasks.get(&t))
+                .is_some_and(|t| t.failed.is_some());
+            if task_failed {
+                return Ok(());
+            }
+            let reason = event.payload["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            return self.fail(event, reason);
+        }
         self.invoke_again(event, &role, goal)
+    }
+
+    /// Whether `rejected` (an `action.rejected`) came from an escalation's
+    /// deadline: its cause is that timer's `timer.fired`.
+    fn rejected_at_deadline(&self, rejected: &Event) -> Result<bool, KernelError> {
+        let Some(cause) = rejected.caused_by else {
+            return Ok(false);
+        };
+        let Some(fired) = self.log.get(cause)? else {
+            return Ok(false);
+        };
+        Ok(fired.event_type == "timer.fired"
+            && fired
+                .caused_by
+                .and_then(|set| self.state.timers.get(&set))
+                .is_some_and(|t| t.purpose == ESCALATION_DEADLINE))
     }
 
     /// Invoke `role` again toward `goal`, caused by `event`, unless the goal
@@ -5695,6 +5735,10 @@ impl Kernel {
             .map(|e| e.scope.as_str().to_owned())
             .filter(|s| s != Scope::Kernel.as_str());
         let events: Vec<Value> = events.iter().map(event_json).collect();
+        let fails_at_ms = self
+            .state
+            .timer_for(id, ESCALATION_DEADLINE)
+            .map(|(_, t)| t.fires_at_ms);
 
         if let Some(r) = self.state.reviews.get(&id) {
             return Ok(EscalationView {
@@ -5719,6 +5763,7 @@ impl Kernel {
                 class: None,
                 basis: None,
                 events,
+                fails_at_ms,
             });
         }
         if let Some(q) = self.state.questions.get(&id) {
@@ -5736,6 +5781,7 @@ impl Kernel {
                 class: None,
                 basis: None,
                 events,
+                fails_at_ms,
             });
         }
         let a = self
@@ -5768,6 +5814,7 @@ impl Kernel {
             class,
             basis,
             events,
+            fails_at_ms,
         })
     }
 
@@ -6251,6 +6298,24 @@ fn lock_dir(data_dir: &Path) -> Result<File, KernelError> {
 
 /// A length of time in whole seconds, for a person: `1 h 5 min`, `4 min
 /// 10 s`, `30 s`.
+/// Why an escalation that went unanswered ended (D-109): its deadline, in
+/// hours, as the owner set it.
+pub fn deadline_reason(escalation_s: u64) -> String {
+    let hours = escalation_s as f64 / 3600.0;
+    let text = if hours.fract() == 0.0 {
+        format!("{hours}")
+    } else {
+        let t = format!("{hours:.4}");
+        t.trim_end_matches('0').trim_end_matches('.').to_owned()
+    };
+    let unit = if escalation_s == 3600 {
+        "hour"
+    } else {
+        "hours"
+    };
+    format!("no answer from the human within {text} {unit} (D-109)")
+}
+
 pub fn duration_text(secs: i64) -> String {
     let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
     match (h, m) {
@@ -6461,6 +6526,32 @@ fn tool_sandbox_images(
 #[cfg(test)]
 mod time_tests {
     use super::{duration_text, utc_text};
+
+    /// D-109: the reason an unanswered escalation ends names its hours.
+    #[test]
+    fn a_deadline_s_reason_names_its_hours_and_d_109() {
+        use super::deadline_reason;
+        assert_eq!(
+            deadline_reason(14_400),
+            "no answer from the human within 4 hours (D-109)"
+        );
+        assert_eq!(
+            deadline_reason(3_600),
+            "no answer from the human within 1 hour (D-109)"
+        );
+        assert_eq!(
+            deadline_reason(5_400),
+            "no answer from the human within 1.5 hours (D-109)"
+        );
+        assert_eq!(
+            deadline_reason(900),
+            "no answer from the human within 0.25 hours (D-109)"
+        );
+        assert_eq!(
+            deadline_reason(3),
+            "no answer from the human within 0.0008 hours (D-109)"
+        );
+    }
 
     #[test]
     fn times_are_written_in_utc_to_the_second() {

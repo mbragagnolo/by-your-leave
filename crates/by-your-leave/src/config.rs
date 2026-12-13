@@ -407,7 +407,7 @@ impl Default for Deadlines {
         Self {
             invocation_s: 15 * 60,
             action_s: 10 * 60,
-            escalation_s: 24 * 60 * 60,
+            escalation_s: 4 * 60 * 60,
             need_s: 24 * 60 * 60,
         }
     }
@@ -495,6 +495,18 @@ impl Price {
             )
             + rate(r.output_tokens, self.output_micros_per_mtok);
         u64::try_from(total.div_ceil(1_000_000)).unwrap_or(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::Deadlines;
+
+    /// D-109: an escalation waits 4 hours unless the installation or its pack
+    /// says otherwise.
+    #[test]
+    fn an_escalation_waits_four_hours_by_default() {
+        assert_eq!(Deadlines::default().escalation_s, 4 * 60 * 60);
     }
 }
 
