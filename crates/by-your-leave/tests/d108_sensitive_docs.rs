@@ -182,17 +182,21 @@ fn the_architecture_names_the_paths_the_sensitive_rule_closes() {
 /// Done when: "`docs/milestones/CHAT_C.md` gains step 2's manual check, "not
 /// made yet": a pack marked sensitive on the owner's installation, run on a
 /// local model with a hosted chatbot; its result read on the dashboard; the
-/// chatbot's logged input read for its absence."
+/// chatbot's logged input read for its absence." Once the check is made, the
+/// note records it as made instead, so either holds.
 #[test]
-fn chat_c_records_step_2_s_manual_check_as_not_made_yet() {
+fn chat_c_records_step_2_s_manual_check() {
     let text = doc("milestones/CHAT_C.md");
-    let at = text
-        .to_lowercase()
-        .match_indices("not made yet")
+    let lower = text.to_lowercase();
+    let at = ["not made yet", "were made on"]
+        .iter()
+        .flat_map(|anchor| lower.match_indices(anchor))
         .map(|(i, _)| i)
         .find(|&i| says(section_at(&text, i), "sensitive"))
         .unwrap_or_else(|| {
-            panic!("docs/milestones/CHAT_C.md records no sensitive-pack check as \"not made yet\"")
+            panic!(
+                "docs/milestones/CHAT_C.md records no sensitive-pack check, made or \"not made yet\""
+            )
         });
     let section = section_at(&text, at);
     for words in [
