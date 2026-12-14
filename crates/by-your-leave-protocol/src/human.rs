@@ -389,6 +389,9 @@ pub struct StatusView {
     /// and who can read the conversation (FR-ENC-5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chatbot: Option<ChatbotView>,
+    /// The loaded packs the owner marked sensitive (D-108).
+    #[serde(default)]
+    pub sensitive_packs: Vec<String>,
 }
 
 /// The chatbot's binding as the owner is told of it (FR-ENC-5, D-99).
@@ -454,6 +457,11 @@ pub struct AdapterView {
     pub sandbox: bool,
     /// Each `host:port`; `[]`: no network; `None`: not declared.
     pub network: Option<Vec<String>>,
+    /// A model adapter's judgement (D-108): local when every destination it
+    /// declares is on this machine or the owner's mesh, or it declares no
+    /// network. Always false for a tool adapter, which is not judged.
+    #[serde(default)]
+    pub local: bool,
 }
 
 /// The tool sandbox's state (P-26). A sandboxed action runs only while it
@@ -566,4 +574,7 @@ pub struct PackView {
     /// Its goals that are not finished.
     pub open_goals: u64,
     pub policy: PolicyView,
+    /// Whether the owner marked it sensitive (D-108).
+    #[serde(default)]
+    pub sensitive: bool,
 }
