@@ -265,18 +265,18 @@ mod tests {
 
     #[test]
     fn a_sensitive_need_may_be_routed_only_to_sensitive_packs() {
-        let sensitive = |p: &str| p == "health" || p == "finance";
+        let sensitive = |p: &str| p.starts_with('s');
         let goals = |packs: &[&str]| -> Vec<Value> {
             packs
                 .iter()
                 .map(|p| json!({ "pack": p, "description": "d" }))
                 .collect()
         };
-        assert!(sensitive_need_errors(&goals(&["health", "finance"]), &sensitive).is_empty());
-        let errors = sensitive_need_errors(&goals(&["health", "notes", "errands"]), &sensitive);
+        assert!(sensitive_need_errors(&goals(&["s1", "s2"]), &sensitive).is_empty());
+        let errors = sensitive_need_errors(&goals(&["s1", "n1", "n2"]), &sensitive);
         assert_eq!(errors.len(), 2, "{errors:?}");
-        assert!(errors[0].contains("`notes`"), "{errors:?}");
-        assert!(errors[1].contains("`errands`"), "{errors:?}");
+        assert!(errors[0].contains("`n1`"), "{errors:?}");
+        assert!(errors[1].contains("`n2`"), "{errors:?}");
     }
 
     #[test]
