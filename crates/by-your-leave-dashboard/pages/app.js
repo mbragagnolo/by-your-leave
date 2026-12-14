@@ -232,6 +232,8 @@ async function draw() {
     else if (route.view === 'kill') view = killView();
     else if (route.view === 'cancel') view = cancelView(route.id);
     else if (route.view === 'chat') view = await chatView();
+    else if (route.view === 'replays') view = await replaysView();
+    else if (route.view === 'replay') view = await replayRunView(route.id);
     else view = await overview();
     if (connected) main.replaceChildren(view);
   } catch (e) {
@@ -716,6 +718,89 @@ function turn(e) {
   }
 }
 
+// -- chat replay runs (FR-BOT-4) ---------------------------------------------
+// Read only: a run starts on the command line. Every reply, trigger and
+// reason is a model's or the owner's text, drawn as text.
+
+function utcDay(ms) {
+  return new Date(Number(ms || 0)).toISOString().slice(0, 10);
+}
+
+function utcMinute(ms) {
+  const s = new Date(Number(ms || 0)).toISOString();
+  return s.slice(0, 10) + ' ' + s.slice(11, 16) + ' UTC';
+}
+
+// A candidate's totals: "N replies · F failed or refused · L left out · T
+// tokens · S s".
+function replayTotals(name, totals) {
+  const t = (totals || {})[name] || {};
+  const n = (k) => Number(t[k] || 0);
+  return el('div', {}, text(name), ': ',
+    `${n('replies')} ${n('replies') === 1 ? 'reply' : 'replies'} · `
+    + `${n('failed_or_refused')} failed or refused · ${n('left_out')} left out · `
+    + `${n('tokens')} tokens · ${(n('time_ms') / 1000).toFixed(1)} s`);
+}
+
+function startsOnTheCommandLine() {
+  return el('p', { class: 'muted' }, 'A run starts on the command line, with ',
+    el('code', {}, 'byleave replay --chat'), '. This view only reads them.');
+}
+
+async function replaysView() {
+  const runs = await api('/api/replay-runs');
+  const body = runs.length
+    ? table(['Started', 'Window', 'Candidates', 'Status'], runs.map((r) => el('tr', {},
+      el('td', {}, el('button', { class: 'link', type: 'button', onclick: () => go('replay', r.id) },
+        utcMinute(r.time_ms))),
+      el('td', {}, `${utcDay(r.since_ms)} to ${utcDay(r.until_ms)}`),
+      el('td', {}, (r.models || []).map((m) => replayTotals(m, r.totals))),
+      el('td', {}, text(r.status)))))
+    : el('p', {}, 'No replay runs. Start one with ', el('code', {}, 'byleave replay --chat'), '.');
+  return el('div', {}, el('h2', {}, 'Replays'), startsOnTheCommandLine(), body);
+}
+
+async function replayRunView(id) {
+  const r = await api('/api/replay-run?run=' + encodeURIComponent(id));
+  const models = r.models || [];
+  return el('div', {},
+    el('h2', {}, 'Replay run'),
+    el('p', {}, `${utcDay(r.since_ms)} to ${utcDay(r.until_ms)}, started ${utcMinute(r.time_ms)}: `,
+      text(r.status)),
+    el('p', { class: 'muted' }, 'Nothing a replayed reply asked for was done.'),
+    el('section', {}, el('h3', {}, 'Totals'), models.map((m) => replayTotals(m, r.totals))),
+    el('section', {}, el('h3', {}, 'Turns'),
+      (r.turns || []).map((t, i) => replayTurn(t, i, models))));
+}
+
+// One turn: what woke it, then the recorded reply beside each candidate's.
+function replayTurn(t, i, models) {
+  const trigger = t.trigger || {};
+  const recorded = t.recorded || {};
+  return el('article', { class: 'replay-turn' },
+    el('p', { class: 'muted' }, `Turn ${i + 1}, ${utcMinute(t.time_ms)}`),
+    el('p', {}, trigger.from === 'owner' ? 'Owner: ' : 'Kernel: ', text(trigger.text)),
+    el('div', { class: 'replay-cols' },
+      el('div', { class: 'replay-col' }, el('h4', {}, 'Recorded: '),
+        recorded.reply !== undefined
+          ? text(recorded.reply, 'p')
+          : el('p', { class: 'refused' }, 'failed: ', text(recorded.failed))),
+      models.map((m) => el('div', { class: 'replay-col' }, el('h4', {}, text(m)),
+        candidateReply((t.candidates || {})[m] || {})))));
+}
+
+function candidateReply(c) {
+  if (c.reply !== undefined) {
+    const ops = (c.requests || []).map((r) => r.op);
+    return [text(c.reply, 'p'),
+      ops.length ? el('p', { class: 'muted' }, 'Not carried out: ', text(ops.join(', '))) : ''];
+  }
+  if (c.failed !== undefined) return el('p', { class: 'refused' }, 'failed: ', text(c.failed));
+  if (c.refused !== undefined) return el('p', { class: 'refused' }, 'refused: ', text(c.refused));
+  if (c.left_out !== undefined) return el('p', { class: 'muted' }, 'left out: ', text(c.left_out));
+  return el('p', { class: 'muted' }, 'not replayed yet');
+}
+
 // A card from one of the kernel's events: never from a model's text.
 function kernelCard(title, body, e) {
   return el('article', { class: 'card kernel' },
@@ -729,6 +814,7 @@ document.getElementById('nav-overview').addEventListener('click', () => { said =
 document.getElementById('nav-chat').addEventListener('click', () => go('chat'));
 document.getElementById('nav-new').addEventListener('click', () => go('new'));
 document.getElementById('nav-log').addEventListener('click', () => go('log'));
+document.getElementById('nav-replays').addEventListener('click', () => go('replays'));
 
 if (!session) {
   document.getElementById('connection').replaceChildren('No session');

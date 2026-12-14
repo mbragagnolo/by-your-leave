@@ -399,6 +399,13 @@ How it is built (M8):
 - The model exchanges and the proposal go to a replay store beside the log (`replays.db`). The log gains only `replay.finished`, from the human, with the model calls and their cost, which count toward the day's spend.
 - An invocation from before M8 has no recorded input, and one whose payloads have expired (D-60) cannot be replayed; the kernel says which.
 
+**Chat replay runs** (FR-BOT-4, dashboard release step 3). `byleave replay --chat` replays every chatbot turn in a window against one or more candidate bindings, so the owner can compare chat models on their own use:
+- A turn is a chatbot invocation's first attempt. Its replays go through the path above, one at a time, so the log still gains only `replay.finished`.
+- A turn whose input names a sensitive goal is left out for a hosted candidate (D-108).
+- The run's record lives in the replay store, beside its replays: its turns, each turn's trigger and recorded reply, and what became of it on each candidate. It expires with them (D-60).
+- The run is not history. A restart stops it, and it is then read as `stopped`.
+- The dashboard's **Replays** view reads the runs and starts none.
+
 ## 12. Reference flows
 
 **Script and calendar.** The orchestrator submits two goals. The content pack plans, drafts with a script-writing skill, fails a length check on a second model, revises, passes. A scheduling pack reads the calendar (class 0), finds it full, and escalates with options. The human picks a slot. The pack creates the event (class 1, under threshold), a checker confirms it, and both goals complete.

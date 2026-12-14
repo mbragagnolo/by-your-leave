@@ -560,6 +560,17 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
             },
             None => refuse(400, "which goal: `goal=` and a goal's id"),
         },
+        // Chat replay runs (FR-BOT-4), read only: a run starts on the
+        // command line.
+        (Get, "/api/replay-runs") => read(shared, HumanRequest::ReplayRuns { run: None }),
+        (Get, "/api/replay-run") => match query(&url, "run").filter(|r| !r.is_empty()) {
+            // The kernel refuses a run only when no run has that id.
+            Some(run) => match read(shared, HumanRequest::ReplayRuns { run: Some(run) }) {
+                a if a.status_code().0 == 400 => refuse(404, "no such run"),
+                a => a,
+            },
+            None => refuse(400, "which run: `run=`"),
+        },
         (Get, "/api/trace") => match query(&url, "event") {
             Some(event) => read(shared, HumanRequest::Trace { event }),
             None => refuse(400, "which event: `event=`"),
@@ -620,7 +631,7 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
             _,
             "/api/events" | "/api/reconnect" | "/api/status" | "/api/tree" | "/api/result"
             | "/api/trace" | "/api/search" | "/api/goals" | "/api/cancel" | "/api/kill"
-            | "/api/handover" | "/api/say",
+            | "/api/handover" | "/api/say" | "/api/replay-runs" | "/api/replay-run",
         ) => refuse(405, "not with that method"),
         _ => refuse(404, "no such route"),
     };
@@ -841,6 +852,7 @@ pub fn may_send(request: &HumanRequest) -> bool {
             | HumanRequest::GoalResult { .. }
             | HumanRequest::Trace { .. }
             | HumanRequest::SearchLog { .. }
+            | HumanRequest::ReplayRuns { .. }
             | HumanRequest::Subscribe { .. }
             | HumanRequest::SubmitGoal { .. }
             | HumanRequest::FileGoal { .. }

@@ -228,6 +228,24 @@ pub enum HumanRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invocation: Option<String>,
     },
+    /// Replay every chatbot turn in a window against candidate bindings
+    /// (FR-BOT-4), one replay at a time: a chat replay run. With `plan`, say
+    /// what the run would do and start nothing. Times are milliseconds
+    /// since the epoch, both ends included.
+    ChatReplay {
+        since_ms: i64,
+        until_ms: i64,
+        models: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+        #[serde(default)]
+        plan: bool,
+    },
+    /// The chat replay runs kept, or one of them with its turns.
+    ReplayRuns {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
+    },
     /// Check the log's hash chain (FR-LOG-6), and every device signature in
     /// it (FR-AUTH-5).
     Verify,
@@ -277,7 +295,7 @@ impl HumanRequest {
     /// The name, as `op`, of every operation (#56): what a schema offers a
     /// model that may ask for any of them, for the kernel to refuse the ones
     /// it may not.
-    pub const OPERATIONS: [&'static str; 40] = [
+    pub const OPERATIONS: [&'static str; 42] = [
         "submit_goal",
         "open_root",
         "file_goal",
@@ -311,6 +329,8 @@ impl HumanRequest {
         "revert_knowledge",
         "replay",
         "replays",
+        "chat_replay",
+        "replay_runs",
         "verify",
         "devices",
         "enrol_device",

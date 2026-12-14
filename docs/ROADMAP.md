@@ -527,7 +527,7 @@ The product owner grouped the rest of the chat track into two releases on 2026-1
 
 | Release | What it holds | Where it stands |
 |---|---|---|
-| 0.17.0, the dashboard | Stage C parts 1 to 3; stage E; from stage D, the rule for an unanswered escalation (FR-NTF-5) | Parts 1 to 3 built. Stage E and the rule are settled (D-108, D-109); their build is below, in three steps |
+| 0.17.0, the dashboard | Stage C parts 1 to 3; stage E; from stage D, the rule for an unanswered escalation (FR-NTF-5) | Built, and its manual checks made on 2026-12-14; to be tagged |
 | 0.18.0, the phone | Stage C part 4; stage D's notifications (FR-NTF-1 to FR-NTF-4); stage F | Part 4 built in pull request #67, held until 0.17.0 is tagged; its manual check waits for the rented server and the phone |
 | After both | Stage G | Not planned |
 
@@ -540,7 +540,7 @@ The product owner grouped the rest of the chat track into two releases on 2026-1
 
 ### The dashboard release, 0.17.0 (D-107 to D-109)
 
-**Status:** settled; not built. It holds stage C parts 1 to 3 (built), stage E and the rule for an unanswered escalation (D-107). It is built in three steps, in this order, each usable when it lands and each one's exit criteria written as tests first. 0.17.0 is tagged once all three are built and their manual checks made. Then pull request #67 (stage C part 4) is brought up to date with `main` for the phone release.
+**Status:** built, and its manual checks made on 2026-12-14 (`milestones/CHAT_C.md`); not yet tagged. Step 1 is B-118, step 2 B-119 to B-122, step 3 B-124 and B-125. It holds stage C parts 1 to 3 (built), stage E and the rule for an unanswered escalation (D-107). It is built in three steps, in this order, each usable when it lands and each one's exit criteria written as tests first. 0.17.0 is tagged once all three are built and their manual checks made. Then pull request #67 (stage C part 4) is brought up to date with `main` for the phone release.
 
 **Background:**
 - The dashboard shows a goal's tree, its tasks and its events, but not its result. The chat view's card for a finished goal names the goal and its outcome only. Today a result reaches the owner through `byleave result`, or in the chatbot's own words (D-100).
