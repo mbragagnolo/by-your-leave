@@ -58,6 +58,7 @@ use crate::tools::Registry;
 
 mod authority;
 mod chat;
+mod chat_replay;
 mod console;
 mod earlier;
 mod learner;
@@ -237,6 +238,11 @@ pub enum Command {
         outcome: replay::ReplayOutcome,
         reply: Sender<HumanResponse>,
     },
+    /// From the thread of a chat replay run's replay (FR-BOT-4): its
+    /// outcome, or none if the replay stopped without one.
+    ChatRunReplayDone {
+        outcome: Option<replay::ReplayOutcome>,
+    },
     /// From a tool run's thread: the adapter's reply, and the project syncs
     /// it took (D-44).
     ToolDone {
@@ -412,6 +418,9 @@ pub struct Kernel {
     /// While a signed operation runs: the signature it was made under, for
     /// the event that records the decision (FR-AUTH-5).
     signed: Option<Value>,
+    /// The chat replay run in hand (FR-BOT-4), one at a time. In memory: a
+    /// restart stops it.
+    chat_run: Option<chat_replay::ChatRun>,
     _lock: File,
 }
 
@@ -601,6 +610,7 @@ impl Kernel {
             versioning_guard,
             challenges: BTreeMap::new(),
             signed: None,
+            chat_run: None,
             _lock: lock,
         };
         kernel.register_tools()?;
@@ -1072,6 +1082,31 @@ impl Kernel {
                     let _ = reply.send(HumanResponse::Error { message });
                 }
             },
+            // A chat replay run goes on replay by replay, on threads; the
+            // owner is answered once it has begun, and reads its end from
+            // its record.
+            Command::Human {
+                request:
+                    HumanRequest::ChatReplay {
+                        since_ms,
+                        until_ms,
+                        models,
+                        limit,
+                        plan: false,
+                    },
+                reply,
+                ..
+            } => match self.start_chat_run(since_ms, until_ms, &models, limit) {
+                Ok(plan) => {
+                    if !plan["run"].is_null() {
+                        self.drive_chat_run();
+                    }
+                    let _ = reply.send(HumanResponse::Ok { result: plan });
+                }
+                Err(message) => {
+                    let _ = reply.send(HumanResponse::Error { message });
+                }
+            },
             Command::Human {
                 request,
                 reply,
@@ -1112,8 +1147,24 @@ impl Kernel {
                 };
                 let _ = reply.send(response);
             }
+            Command::ChatRunReplayDone { outcome } => {
+                self.chat_run_replayed(outcome);
+                self.drive_chat_run();
+            }
         }
         Ok(())
+    }
+
+    /// Start the chat replay run's next replay on its own thread, whose
+    /// outcome comes back as a command; or end the run.
+    fn drive_chat_run(&mut self) {
+        if let chat_replay::RunStep::Replaying(rx) = self.chat_run_step() {
+            let tx = self.commands_tx.clone();
+            std::thread::spawn(move || {
+                let outcome = rx.recv().ok();
+                let _ = tx.send(Command::ChatRunReplayDone { outcome });
+            });
+        }
     }
 
     fn drain_queue(&mut self) -> Result<(), KernelError> {
@@ -5208,6 +5259,20 @@ impl Kernel {
                 self.replay_now(&invocation, model.as_deref())
             }
             HumanRequest::Replays { invocation } => self.replays(invocation.as_deref()),
+            HumanRequest::ChatReplay {
+                since_ms,
+                until_ms,
+                models,
+                limit,
+                plan,
+            } => {
+                if plan {
+                    self.chat_replay_plan(since_ms, until_ms, &models, limit)
+                } else {
+                    self.chat_replay_now(since_ms, until_ms, &models, limit)
+                }
+            }
+            HumanRequest::ReplayRuns { run } => self.replay_runs(run.as_deref()),
             HumanRequest::Verify => self
                 .log
                 .verify()
@@ -6189,6 +6254,8 @@ fn operation_name(request: &HumanRequest) -> &'static str {
         HumanRequest::RevertKnowledge { .. } => "revert_knowledge",
         HumanRequest::Replay { .. } => "replay",
         HumanRequest::Replays { .. } => "replays",
+        HumanRequest::ChatReplay { .. } => "chat_replay",
+        HumanRequest::ReplayRuns { .. } => "replay_runs",
         HumanRequest::Verify => "verify",
         HumanRequest::Devices => "devices",
         HumanRequest::EnrolDevice { .. } => "enrol_device",
