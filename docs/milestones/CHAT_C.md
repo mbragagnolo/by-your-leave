@@ -8,6 +8,8 @@ Part 1's manual check, a request to the dashboard server from the chat's client 
 
 Part 4 is not built. This note covers what is checked so far, not the whole stage.
 
+It also records the manual checks of the dashboard release's three steps, made on 2026-12-14; see "The dashboard release (0.17.0)" below.
+
 ## The installation
 
 - **Machine:** the owner's Windows 11 Pro machine, under the owner's account. The kernel ran unelevated.
@@ -59,18 +61,59 @@ Event numbers are those of the check's log.
 - **The model's first request after the server starts took about two minutes.** Later ones took seconds.
 - **`--chat-template-kwargs` is deprecated in this llama.cpp release.** It suggests `--reasoning off` to turn thinking off.
 
-## Sensitive packs (dashboard release, step 2): not made yet
+## The dashboard release (0.17.0): the checks of steps 1 to 3
 
-Step 2 (D-108, issues #72 to #76) is built and its exit criteria are tested. Its manual check is not made yet:
-- On the owner's installation, mark a pack sensitive and bind its roles to a local model, with a hosted chatbot.
-- Run one of its goals, and read its result in full on the dashboard.
-- Read the chatbot's logged input for its goal-end turn (`role.started`), and find the result and the failure reason absent: only the goal's id, pack, description and outcome.
+These checks were made on 2026-12-14, from the branch of pull request #81, with all three steps built:
+- step 1, results and deadlines (D-109, B-118);
+- step 2, sensitive packs (D-108, B-119 to B-122);
+- step 3, chat replay (FR-BOT-4, B-124, B-125).
 
-## Replay to compare chat models (dashboard release, step 3): not made yet
+Every check passed.
 
-Step 3 (FR-BOT-4, issues #78 to #80) is built and its exit criteria are tested. Its manual check is not made yet:
-- On the owner's installation, replay the owner's own chat of a recent week against two local models with `byleave replay --chat`.
-- Read the run in the dashboard's Replays view: each turn's recorded reply beside each candidate's, and the totals.
+### The installations
+
+- **Steps 1 and 2:** a new data folder, with the configuration of the installation above and these changes:
+  - `writer` is listed in `sensitive_packs`, and still runs on Qwen3.5-9B through llama.cpp's server (a local model);
+  - the chatbot is bound to Claude Haiku 5.5 through `byleave-model-anthropic`, which declares `api.anthropic.com:443` (a hosted model). The key stayed in Windows Credential Manager;
+  - `deadlines.escalation_s` is first 120, then 600, so that a deadline falls while the owner watches;
+  - the workspace is a new folder under git.
+
+  `byleave status` named the pack as sensitive, and the adapters `chat` as local and `anthropic` as hosted.
+- **Step 3:** the installation above, with its log of 2026-12-11 (31 chat turns), and one more binding: `qwen25`, Ollama's `qwen2.5:7b` through `byleave-model-chat`, declaring `127.0.0.1:11434`. It has the recorded binding's `max_tokens` 800 and `context_tokens` 3,400. llama.cpp's server was stopped to free the GPU, and the model was unloaded after the run.
+
+### The checks
+
+Event numbers are those of each installation's log.
+
+| Step | What was done | Result |
+|---|---|---|
+| 2: a sensitive pack's result, read in full (FR-SENS-1) | From the chat: "Please write a haiku about the rain." The hosted chatbot submitted it to `writer` | The goal ran on the local model and completed (15 to 22). The owner read the haiku in full in the chat view's card and in the goal's view |
+| 1: a goal's result on the dashboard (D-109) | The same goal | Its result shown as a card in the goal's view and in the chat view's card for the finished goal, as text |
+| 2: the hosted chatbot's logged input (FR-SENS-3) | The input of the chatbot's goal-end turn (`role.started` 25) read from the log | The goal appears with its id, pack, description, `outcome: completed` and `withheld: sensitive`, and no result. Its `goal_result` read returned `output: null, withheld: "sensitive"` (28). The haiku and its summary are absent from all four of the chatbot's inputs in the check |
+| 2: asking the hosted chatbot for the result | "what did the haiku say?" | It answered that the result was withheld for sensitivity and that it would not guess (34) |
+| 1: an escalation's deadline on its card (D-109) | A `writer` goal to save `wind.md`. Its class 2 `workspace.write` escalated at 13:31:06 (120), with `deadlines.escalation_s` 600 | The card said it fails at 13:41:07 if unanswered, the time in its `timer.set` (121). The owner left it unanswered |
+| 1: the escalation goes unanswered (D-109) | Waited past 13:41:07 | At 13:41:07: `timer.fired`, then `action.rejected` by `policy`, "no answer from the human within 0.1667 hours (D-109)", then `goal.failed` with that reason (122 to 124). The writer was not invoked again, and nothing was written. An earlier try with a 2-minute deadline went the same way (88 to 92) |
+| 3: the owner's chat replayed (FR-BOT-4) | `byleave replay --chat --since 2026-12-11 --model qwen25` | 31 turns, 31 replies, none failed or refused, none left out; 52,602 tokens; 4 min 33 s. The log gained 31 `replay.finished` (283 to 313) and no goal or chat turn: nothing a reply asked for was done |
+| 3: the run read in the Replays view | The owner read it on the dashboard | Each turn showed the owner's words, the recorded reply and the candidate's, with the requests marked as not carried out. The owner's judgement: `qwen2.5:7b` does not suit this chatbot. It often wrote the piece itself and also asked to submit a goal for it, and asked for things nobody wanted, such as a goal for "whassup" and a `status` read for "how are you today?" |
+
+**One candidate, not two.** The roadmap's check names two local models. The owner chose to compare one, `qwen2.5:7b`, against the recorded replies of Qwen3.5-9B. The recorded chat is the baseline, and the GPU holds one model at a time.
+
+**The goal had no task.** `writer` has no planner, so its goal has no tasks. A rejection at the deadline therefore failed the goal itself, and no retry, skip or stop card followed. A pack whose goals have tasks fails the task and asks the owner about it; `d109_escalation_deadlines.rs` tests that.
+
+### Found on the way
+
+- **The writer often skipped the save and claimed it.**
+  - Asked to save a note, Qwen3.5-9B handed in its work, with a summary saying the file was saved. It did so 3 times through the chat and once from the command line.
+  - The log was right each time: no action was proposed, the workspace kept only its first commit, and the goal ended as `produced` with no checker to catch it.
+  - Two things made the difference:
+    - The server's thinking flag. With `--reasoning off` the model skipped the save every time. With `--chat-template-kwargs '{"enable_thinking":false}'`, as on 2026-12-11, it proposed the write on the first try. So the deprecated flag in the list above is the one that worked, and the two flags are not the same for this model.
+    - The goal's wording, even with that flag. "…save it to wind.md in the workspace", as the chatbot worded it, was skipped; "…save it to wind.md", submitted with `byleave submit`, was proposed.
+  - This is the claim noted above ("A small model can claim an action it never asked for"), seen again.
+- **A cancelled goal's escalation deadline still fires** (issue #83).
+  - Starting the step 3 installation's kernel logged `action.rejected` by policy for the `rain.md` save of 2026-12-11. Its goal was cancelled that day.
+  - The reason said "4 hours", today's default, though that timer was set for 24.
+  - It had no other effect.
+- **The reason's hours read oddly for a short deadline:** "within 0.0333 hours" for 2 minutes. At the default it reads "within 4 hours".
 
 ## Not made
 
