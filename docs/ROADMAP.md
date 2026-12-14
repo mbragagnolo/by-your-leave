@@ -361,7 +361,7 @@ D-64 to D-69 cover this stage.
 
 ### Stage C. Private dashboard and phone chat
 
-**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 to 3 are built (B-108 to B-110) and ship in 0.17.0, the dashboard release, with stage E and the rule for an unanswered escalation (D-107). Part 4 is built in pull request #67, held unmerged until 0.17.0 is tagged; it ships in 0.18.0, the phone release (D-107). Before D-107, parts 1 to 4 built toward 0.17.0 (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's open points were settled on 2026-12-12 (D-103 to D-106), and its build list and exit criteria are written below.
+**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 to 3 are built (B-108 to B-110) and are in v0.17.0, the dashboard release, with stage E and the rule for an unanswered escalation (D-107). Part 4 is built in pull request #67, held unmerged until 0.17.0 was tagged and now to be brought up to date with `main`; it ships in 0.18.0, the phone release (D-107). Before D-107, parts 1 to 4 built toward 0.17.0 (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's open points were settled on 2026-12-12 (D-103 to D-106), and its build list and exit criteria are written below.
 
 **Background:**
 - The human channel is a pipe that only the owner's account can open, and every front end is a separate client of it (D-32). The dashboard's server is one more client, running as the owner, as `byleave` does (D-95). The kernel gains no listener on the network (D-25) and no third channel.
@@ -410,7 +410,7 @@ D-64 to D-69 cover this stage.
 
 #### Part 1. The dashboard on the desktop, read-only (D-93, D-95)
 
-**Status:** built, toward 0.17.0 (B-108). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part1_exit_criteria.rs`, against a stand-in kernel on every platform, and in `tests/chat_c1_dashboard.rs`, against the real kernel on Windows. The pages as a real browser draws them are checked by an ignored test in the same file, run on request, since CI installs no browser. The manual check from the chat's client account was not made: the product owner chose not to make it (D-101; `milestones/CHAT_C.md`).
+**Status:** built (v0.17.0; B-108). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part1_exit_criteria.rs`, against a stand-in kernel on every platform, and in `tests/chat_c1_dashboard.rs`, against the real kernel on Windows. The pages as a real browser draws them are checked by an ignored test in the same file, run on request, since CI installs no browser. The manual check from the chat's client account was not made: the product owner chose not to make it (D-101; `milestones/CHAT_C.md`).
 
 **Build:**
 - the dashboard's server: a program of its own, a client of the human channel, which listens on this computer's loopback address, offers the kernel's reads over HTTP and serves the pages as files;
@@ -439,7 +439,7 @@ D-64 to D-69 cover this stage.
 
 #### Part 2. Actions from the dashboard (D-94)
 
-**Status:** built, toward 0.17.0 (B-109). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part2_exit_criteria.rs`, against a stand-in kernel and a stand-in for `byleave` on every platform, and in `tests/chat_c2_dashboard.rs`, against the real kernel and the real `byleave` on Windows, with no device enrolled. The cards' buttons as a real browser draws them are checked by part 1's ignored browser test. The manual check was made on 2026-12-11: an action and a release of the kill switch approved from the dashboard with the Windows Hello prompt, and a hand-over abandoned at the prompt; see `milestones/CHAT_C.md`.
+**Status:** built (v0.17.0; B-109). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part2_exit_criteria.rs`, against a stand-in kernel and a stand-in for `byleave` on every platform, and in `tests/chat_c2_dashboard.rs`, against the real kernel and the real `byleave` on Windows, with no device enrolled. The cards' buttons as a real browser draws them are checked by part 1's ignored browser test. The manual check was made on 2026-12-11: an action and a release of the kill switch approved from the dashboard with the Windows Hello prompt, and a hand-over abandoned at the prompt; see `milestones/CHAT_C.md`.
 
 **Build:**
 - entering a goal directly, filing one under an open root, cancelling a goal, and engaging the kill switch, from the pages;
@@ -490,7 +490,7 @@ D-64 to D-69 cover this stage.
 
 **Not part of it:** replay to compare models (stage E); results of a sensitive pack kept from a hosted chatbot (stage E). Which model the chatbot uses is a distribution's choice (D-99).
 
-**Status:** built, toward 0.17.0 (B-110). Its exit criteria are tested in `tests/chat_c3_chatbot.rs`, against the real kernel with scripted models on Windows, in `tests/chat_c3_dashboard.rs`, with two dashboard sessions on the real kernel, and in `crates/by-your-leave-dashboard/tests/part3_exit_criteria.rs`, on every platform. The MCP server and its tests are unchanged. The chatbot runs in the agent sandbox as every role does, whose isolation the invariant tests check from inside; its input is checked to carry no tool. The manual check was made on 2026-12-11, in a real browser, with the chatbot and the pack on a local model (Qwen3.5-9B on llama.cpp's server); see `milestones/CHAT_C.md`. It found issue #56, fixed by B-112.
+**Status:** built (v0.17.0; B-110). Its exit criteria are tested in `tests/chat_c3_chatbot.rs`, against the real kernel with scripted models on Windows, in `tests/chat_c3_dashboard.rs`, with two dashboard sessions on the real kernel, and in `crates/by-your-leave-dashboard/tests/part3_exit_criteria.rs`, on every platform. The MCP server and its tests are unchanged. The chatbot runs in the agent sandbox as every role does, whose isolation the invariant tests check from inside; its input is checked to carry no tool. The manual check was made on 2026-12-11, in a real browser, with the chatbot and the pack on a local model (Qwen3.5-9B on llama.cpp's server); see `milestones/CHAT_C.md`. It found issue #56, fixed by B-112.
 
 #### Part 4. The private network and the phone
 
@@ -527,8 +527,8 @@ The product owner grouped the rest of the chat track into two releases on 2026-1
 
 | Release | What it holds | Where it stands |
 |---|---|---|
-| 0.17.0, the dashboard | Stage C parts 1 to 3; stage E; from stage D, the rule for an unanswered escalation (FR-NTF-5) | Built, and its manual checks made on 2026-12-14; to be tagged |
-| 0.18.0, the phone | Stage C part 4; stage D's notifications (FR-NTF-1 to FR-NTF-4); stage F | Part 4 built in pull request #67, held until 0.17.0 is tagged; its manual check waits for the rented server and the phone |
+| 0.17.0, the dashboard | Stage C parts 1 to 3; stage E; from stage D, the rule for an unanswered escalation (FR-NTF-5) | Released, v0.17.0, 2026-12-14 |
+| 0.18.0, the phone | Stage C part 4; stage D's notifications (FR-NTF-1 to FR-NTF-4); stage F | Part 4 built in pull request #67, to be brought up to date with `main` now that 0.17.0 is tagged; its manual check waits for the rented server and the phone |
 | After both | Stage G | Not planned |
 
 | Stage | Content | Requirements | Release |
@@ -540,7 +540,7 @@ The product owner grouped the rest of the chat track into two releases on 2026-1
 
 ### The dashboard release, 0.17.0 (D-107 to D-109)
 
-**Status:** built, and its manual checks made on 2026-12-14 (`milestones/CHAT_C.md`); not yet tagged. Step 1 is B-118, step 2 B-119 to B-122, step 3 B-124 and B-125. It holds stage C parts 1 to 3 (built), stage E and the rule for an unanswered escalation (D-107). It is built in three steps, in this order, each usable when it lands and each one's exit criteria written as tests first. 0.17.0 is tagged once all three are built and their manual checks made. Then pull request #67 (stage C part 4) is brought up to date with `main` for the phone release.
+**Status:** released as v0.17.0 on 2026-12-14 (B-126), after its manual checks were made the same day (`milestones/CHAT_C.md`). Step 1 is B-118, step 2 B-119 to B-122, step 3 B-124 and B-125. It holds stage C parts 1 to 3 (built), stage E and the rule for an unanswered escalation (D-107). It is built in three steps, in this order, each usable when it lands and each one's exit criteria written as tests first. 0.17.0 is tagged once all three are built and their manual checks made. Then pull request #67 (stage C part 4) is brought up to date with `main` for the phone release.
 
 **Background:**
 - The dashboard shows a goal's tree, its tasks and its events, but not its result. The chat view's card for a finished goal names the goal and its outcome only. Today a result reaches the owner through `byleave result`, or in the chatbot's own words (D-100).
