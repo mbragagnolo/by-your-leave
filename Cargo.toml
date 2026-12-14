@@ -24,7 +24,7 @@ version = "0.17.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mbragagnolo/by-your-leave"
-# Each crate that is published says so (README: Install from crates.io).
+# Each crate that is published says so (README: section 1, Install).
 publish = false
 
 # The crates of this workspace, at the one version they are released at.
