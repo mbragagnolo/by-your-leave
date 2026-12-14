@@ -66,6 +66,12 @@ Step 2 (D-108, issues #72 to #76) is built and its exit criteria are tested. Its
 - Run one of its goals, and read its result in full on the dashboard.
 - Read the chatbot's logged input for its goal-end turn (`role.started`), and find the result and the failure reason absent: only the goal's id, pack, description and outcome.
 
+## Replay to compare chat models (dashboard release, step 3): not made yet
+
+Step 3 (FR-BOT-4, issues #78 to #80) is built and its exit criteria are tested. Its manual check is not made yet:
+- On the owner's installation, replay the owner's own chat of a recent week against two local models with `byleave replay --chat`.
+- Read the run in the dashboard's Replays view: each turn's recorded reply beside each candidate's, and the totals.
+
 ## Not made
 
 - **Part 1's manual check:** from the chat's client account, a request to the dashboard server is refused. The product owner chose not to make it (D-101).
