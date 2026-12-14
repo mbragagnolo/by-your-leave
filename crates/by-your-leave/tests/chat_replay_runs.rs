@@ -704,10 +704,11 @@ fn totals(out: &str, candidate: &str) -> Totals {
     let head = format!("`{candidate}`:");
     let line = out
         .lines()
-        .find(|l| l.trim_start().starts_with(&head) && l.contains("replies"))
+        .find(|l| l.trim_start().starts_with(&head) && l.contains(" repl"))
         .unwrap_or_else(|| panic!("no totals for `{candidate}` in:\n{out}"));
     Totals {
-        replies: number_before(line, " replies"),
+        // "1 reply" and "2 replies" both count replies.
+        replies: number_before(line, " repl"),
         failed_or_refused: number_before(line, " failed or refused"),
         left_out: number_before(line, " left out"),
         tokens: number_before(line, " tokens"),
