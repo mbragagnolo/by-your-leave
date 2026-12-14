@@ -144,17 +144,19 @@ fn the_architecture_s_replay_section_names_chat_runs() {
 // -- docs/milestones/CHAT_C.md ------------------------------------------------
 
 /// Done when: "`docs/milestones/CHAT_C.md` lists step 3's manual check as
-/// not made yet." Step 3 is the replay to compare chat models.
+/// not made yet." Step 3 is the replay to compare chat models. Once the
+/// check is made, the note records it as made instead, so either holds.
 #[test]
-fn chat_c_records_step_3_s_manual_check_as_not_made_yet() {
+fn chat_c_records_step_3_s_manual_check() {
     let text = doc("milestones/CHAT_C.md");
-    let found = text
-        .to_lowercase()
-        .match_indices("not made yet")
+    let lower = text.to_lowercase();
+    let found = ["not made yet", "were made on"]
+        .iter()
+        .flat_map(|anchor| lower.match_indices(anchor))
         .map(|(i, _)| section_at(&text, i))
         .any(|s| says(s, "replay"));
     assert!(
         found,
-        "docs/milestones/CHAT_C.md records no replay check as \"not made yet\""
+        "docs/milestones/CHAT_C.md records no replay check, made or \"not made yet\""
     );
 }
