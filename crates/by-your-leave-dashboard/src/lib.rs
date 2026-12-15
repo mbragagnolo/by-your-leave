@@ -88,6 +88,9 @@ pub struct Options {
     /// What starts `byleave` for a decision (D-94). Without one, a decision
     /// is refused and starts nothing.
     pub launcher: Option<Arc<dyn Launcher>>,
+    /// The one settings file the pages may read and replace (D-111).
+    /// Without one, `/api/settings` is not found.
+    pub settings: Option<PathBuf>,
 }
 
 /// What a page may hand over to `byleave` (D-94): what is decided, and
@@ -180,6 +183,25 @@ pub struct Dashboard {
 impl Dashboard {
     /// Listen on the loopback address and serve `kernel`'s reads.
     pub fn start(kernel: Arc<dyn Kernel>, options: Options) -> Result<Self, String> {
+        if let Some(settings) = &options.settings {
+            let folder = settings_folder(settings);
+            if !folder.is_dir() {
+                return Err(format!(
+                    "no folder for the settings file at {}",
+                    folder.display()
+                ));
+            }
+            if let Some(pages) = &options.pages
+                && inside_pages(settings, pages)?
+            {
+                return Err(format!(
+                    "the settings file {} is inside the folder of pages {}, \
+                     which would serve it as a page",
+                    settings.display(),
+                    pages.display()
+                ));
+            }
+        }
         let bind = SocketAddr::from((Ipv4Addr::LOCALHOST, options.port));
         let server = tiny_http::Server::http(bind).map_err(|e| format!("listen on {bind}: {e}"))?;
         let addr = server
@@ -197,6 +219,8 @@ impl Dashboard {
             session: Mutex::new(None),
             pages: options.pages,
             launcher: options.launcher,
+            settings: options.settings,
+            settings_lock: Mutex::new(()),
         });
         let server = Arc::new(server);
         let accept = {
@@ -251,6 +275,10 @@ struct Shared {
     session: Mutex<Option<String>>,
     pages: Option<PathBuf>,
     launcher: Option<Arc<dyn Launcher>>,
+    /// The settings file (D-111), and the lock that keeps its reads and
+    /// writes one at a time.
+    settings: Option<PathBuf>,
+    settings_lock: Mutex<()>,
 }
 
 // -- the one subscription --------------------------------------------------
@@ -410,7 +438,11 @@ fn common_headers() -> Vec<Header> {
 type Answer = tiny_http::Response<std::io::Cursor<Vec<u8>>>;
 
 fn answer(status: u16, content_type: &str, body: Vec<u8>) -> Answer {
-    let mut r = tiny_http::Response::from_data(body).with_status_code(status);
+    // The length is known, so it is sent as `Content-Length`, never in
+    // chunks, however long the body (a settings file is up to 64 KiB).
+    let mut r = tiny_http::Response::from_data(body)
+        .with_status_code(status)
+        .with_chunked_threshold(usize::MAX);
     for h in common_headers() {
         r.add_header(h);
     }
@@ -539,8 +571,13 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
         ));
         return;
     }
-    use tiny_http::Method::{Get, Post};
+    use tiny_http::Method::{Get, Post, Put};
     let reply = match (&method, path.as_str()) {
+        (_, "/api/settings") if shared.settings.is_none() => refuse(404, "no such route"),
+        (Get, "/api/settings") => read_settings(shared, shared.settings.as_deref().unwrap()),
+        (Put, "/api/settings") => {
+            write_settings(shared, shared.settings.as_deref().unwrap(), &mut request)
+        }
         (Get, "/api/events") => return stream(shared, request),
         (Post, "/api/reconnect") => {
             shared.hub.ask();
@@ -632,7 +669,8 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
             _,
             "/api/events" | "/api/reconnect" | "/api/status" | "/api/tree" | "/api/result"
             | "/api/trace" | "/api/search" | "/api/goals" | "/api/cancel" | "/api/kill"
-            | "/api/handover" | "/api/say" | "/api/replay-runs" | "/api/replay-run",
+            | "/api/handover" | "/api/say" | "/api/replay-runs" | "/api/replay-run"
+            | "/api/settings",
         ) => refuse(405, "not with that method"),
         _ => refuse(404, "no such route"),
     };
@@ -938,9 +976,113 @@ fn page(shared: &Shared, path: &str) -> Answer {
     }
 }
 
+/// Whether the settings file `settings` would lie inside the folder of
+/// pages, where it would be served as a page (D-111). Both are resolved on
+/// disk, so `sub/..` and links count. The file need not exist; its folder
+/// must.
+fn inside_pages(settings: &Path, pages: &Path) -> Result<bool, String> {
+    let resolve =
+        |p: &Path| std::fs::canonicalize(p).map_err(|e| format!("resolve {}: {e}", p.display()));
+    let name = settings
+        .file_name()
+        .ok_or_else(|| format!("the settings file {} has no name", settings.display()))?;
+    let file = resolve(settings_folder(settings))?.join(name);
+    Ok(file.starts_with(resolve(pages)?))
+}
+
+/// The folder the settings file is in: its parent, or the current folder.
+fn settings_folder(settings: &Path) -> &Path {
+    match settings.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+/// The most a settings file may hold (D-111).
+const SETTINGS_LIMIT: u64 = 64 * 1024;
+
+/// The settings file's JSON, or `null` when there is none (D-111).
+fn read_settings(shared: &Shared, path: &Path) -> Answer {
+    let _one_at_a_time = shared.settings_lock.lock().unwrap();
+    match std::fs::read(path) {
+        Ok(raw) => match serde_json::from_slice::<Value>(&raw) {
+            Ok(v) => json_answer(200, &v),
+            Err(e) => refuse(500, &format!("the settings file is not JSON: {e}")),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json_answer(200, &Value::Null),
+        Err(e) => refuse(500, &format!("read the settings file: {e}")),
+    }
+}
+
+/// Replace the settings file with the request's JSON object, whole: it is
+/// written beside the file, then renamed over it (D-111).
+fn write_settings(shared: &Shared, path: &Path, request: &mut tiny_http::Request) -> Answer {
+    let mut raw = Vec::new();
+    if let Err(e) = request
+        .as_reader()
+        .take(SETTINGS_LIMIT + 1)
+        .read_to_end(&mut raw)
+    {
+        return refuse(400, &format!("read the request: {e}"));
+    }
+    if raw.len() as u64 > SETTINGS_LIMIT {
+        return refuse(413, "the settings are at most 64 KiB");
+    }
+    let value = match serde_json::from_slice::<Value>(&raw) {
+        Ok(v) if v.is_object() => v,
+        _ => return refuse(400, "the settings are one JSON object"),
+    };
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.tmp", secret()));
+    let temp = path.with_file_name(name);
+    let _one_at_a_time = shared.settings_lock.lock().unwrap();
+    let written = std::fs::File::create(&temp)
+        .and_then(|mut f| {
+            f.write_all(value.to_string().as_bytes())?;
+            f.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&temp, path));
+    match written {
+        Ok(()) => answer(204, "text/plain; charset=utf-8", Vec::new()),
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            refuse(500, &format!("write the settings file: {e}"))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D-111: the settings file is never served as a page.
+    #[test]
+    fn a_settings_file_inside_the_pages_folder_is_found_however_it_is_named() {
+        let root = std::env::temp_dir().join(format!("byleave-inside-{}", secret()));
+        let pages = root.join("pages");
+        std::fs::create_dir_all(pages.join("sub")).unwrap();
+        for inside in [
+            pages.join("s.json"),
+            pages.join("sub").join("s.json"),
+            pages.join("sub").join("..").join("s.json"),
+        ] {
+            assert_eq!(
+                inside_pages(&inside, &pages),
+                Ok(true),
+                "{}",
+                inside.display()
+            );
+        }
+        for outside in [root.join("s.json"), pages.join("..").join("s.json")] {
+            assert_eq!(
+                inside_pages(&outside, &pages),
+                Ok(false),
+                "{}",
+                outside.display()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// A goal id is a UUID's text form, and nothing else (#70).
     #[test]
