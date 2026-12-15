@@ -291,6 +291,8 @@ const REWORK: &str = "rework ";
 /// may try another way (B-27); `stop` rejects the action and stops the goal
 /// (#59).
 const ACTION_ANSWERS: [&str; 3] = ["approve", "reject", "stop"];
+/// The answers to a need the orchestrator could not route (D-112).
+const NEED_ANSWERS: [&str; 3] = ["answer", "retry", "stop"];
 
 #[derive(Debug, Clone, PartialEq)]
 enum Hook {
@@ -1317,9 +1319,9 @@ impl Kernel {
                 s.questions
                     .get(&subject)
                     .is_some_and(|q| q.answered.is_none())
-                    || s.reviews
-                        .get(&subject)
-                        .is_some_and(|r| r.answered.is_none())
+                    || s.reviews.get(&subject).is_some_and(|r| {
+                        r.answered.is_none() && r.need.is_none_or(|n| self.need_open(n))
+                    })
             }
         };
         if !waiting {
@@ -1372,13 +1374,13 @@ impl Kernel {
         if cause.scope.as_str() == CHATBOT && cause.goal.is_none() {
             return self.chat_failed(cause, reason);
         }
-        // The orchestrator could not route a need: the need is not met, and
-        // the role that had it goes on (D-48).
+        // The orchestrator could not route a need: the human is asked what
+        // to do with it, and the role waits (D-112, amends D-48).
         if cause.scope.as_str() == ORCHESTRATOR
             && let Some(need) = self.need_routed_by(cause)
         {
             let reason = format!("the orchestrator could not route it: {reason}");
-            return self.resume_need(need, cause, false, vec![], Some(reason));
+            return self.ask_about_need(need, cause, &reason);
         }
         let in_task = cause.goal.is_some_and(|g| g.task_id.is_some());
         let event_type = if in_task {
@@ -1886,7 +1888,9 @@ impl Kernel {
                     Some(need) => s.needs.get(&need).is_none_or(|n| n.resumed.is_some()),
                     None => r.goal.is_some_and(|g| self.goal_finished(g.goal_id)),
                 });
-                settled || (r.is_some() && n > 0 && self.ready_items(event).is_empty())
+                settled
+                    || s.need_asked.contains(&event.id)
+                    || (r.is_some() && n > 0 && self.ready_items(event).is_empty())
             }
             Hook::Settle => {
                 let Some(goal) = event.goal.map(|g| g.goal_id) else {
@@ -2637,8 +2641,7 @@ impl Kernel {
         } else {
             event.caused_by.filter(|c| s.invocations.contains_key(c))
         }?;
-        let trigger = s.invocations[&inv].trigger;
-        s.needs.contains_key(&trigger).then_some(trigger)
+        s.need_of_trigger(s.invocations[&inv].trigger)
     }
 
     /// Wake the orchestrator on a need (D-48): its invocation is in the
@@ -2709,6 +2712,8 @@ impl Kernel {
         };
         if let Some((why, need)) = stop {
             return match need {
+                // No pack can meet it: only the human can (D-112).
+                Some(need) if proposals.is_empty() => self.ask_about_need(need, routed, &why),
                 Some(need) => self.resume_need(need, routed, false, vec![], Some(why)),
                 None => {
                     let mut new = kernel_event(routed, "goal.failed", json!({ "reason": why }));
@@ -2951,6 +2956,20 @@ impl Kernel {
         outcomes: Vec<Value>,
         reason: Option<String>,
     ) -> Result<(), KernelError> {
+        self.resume_need_with(need, cause, met, outcomes, reason, None)
+    }
+
+    /// Resume the task blocked on `need`, with the human's `answer` when
+    /// they answered it themselves (`task.resumed` version 3, D-112).
+    fn resume_need_with(
+        &mut self,
+        need: EventId,
+        cause: &Event,
+        met: bool,
+        outcomes: Vec<Value>,
+        reason: Option<String>,
+        answer: Option<&str>,
+    ) -> Result<(), KernelError> {
         let Some(n) = self.state.needs.get(&need).cloned() else {
             return Ok(());
         };
@@ -2964,17 +2983,136 @@ impl Kernel {
         if let Some(r) = reason {
             payload["reason"] = json!(r);
         }
+        if let Some(a) = answer {
+            payload["answer"] = json!(a);
+        }
         let mut new = NewEvent::new(
             "task.resumed",
             blocked.scope.clone(),
             Actor::Kernel,
             payload,
         )
-        .schema_version(2)
+        .schema_version(if answer.is_some() { 3 } else { 2 })
         .caused_by(cause.id);
         new.goal = n.goal;
         self.append(new)?;
         Ok(())
+    }
+
+    /// Whether a need is still open: not resumed, not timed out, and its
+    /// goal not finished.
+    fn need_open(&self, need: EventId) -> bool {
+        self.state.needs.get(&need).is_some_and(|n| {
+            n.resumed.is_none()
+                && n.timed_out.is_none()
+                && n.goal.is_none_or(|g| !self.goal_finished(g.goal_id))
+        })
+    }
+
+    /// The orchestrator could not route `need` (D-112): it failed, or no
+    /// pack can meet the need. Ask the human, in the task's pack and goal,
+    /// whether to answer it, retry the routing or stop the goal. The role
+    /// is not invoked while the question waits. Once per `cause`.
+    fn ask_about_need(
+        &mut self,
+        need: EventId,
+        cause: &Event,
+        reason: &str,
+    ) -> Result<(), KernelError> {
+        if self.state.need_asked.contains(&cause.id) || !self.need_open(need) {
+            return Ok(());
+        }
+        let Some(n) = self.state.needs.get(&need).cloned() else {
+            return Ok(());
+        };
+        let Some(blocked) = self.log.get(need)? else {
+            return Ok(());
+        };
+        let task = n
+            .goal
+            .and_then(|g| g.task_id)
+            .and_then(|t| self.state.tasks.get(&t))
+            .map_or_else(
+                || format!("role `{}`", n.role),
+                |t| format!("task `{}` ({})", t.item, t.role),
+            );
+        // The need and the reason are quoted apart from the kernel's own
+        // question (D-96).
+        let question = format!(
+            "The orchestrator could not route a need of {task}, quoted with the reason. \
+             Answer it yourself (`answer`, with a note: the note is given to the role as \
+             the answer), retry the routing (`retry`), or stop the goal (`stop`)?"
+        );
+        let mut new = NewEvent::new(
+            "escalation.raised",
+            blocked.scope.clone(),
+            Actor::Kernel,
+            json!({
+                "question": question,
+                "quoted": [n.text, reason],
+                "options": NEED_ANSWERS,
+                "need": need.to_string(),
+            }),
+        )
+        .schema_version(5)
+        .caused_by(cause.id);
+        new.goal = n.goal;
+        self.append(new)?;
+        Ok(())
+    }
+
+    /// The human's answer about a need the orchestrator could not route
+    /// (D-112): resume the task with their answer, invoke the orchestrator
+    /// again, or stop the goal.
+    fn answer_need(&mut self, answered: &Event, need: EventId) -> Result<(), KernelError> {
+        if !self.need_open(need) {
+            return Ok(());
+        }
+        let note = answered.payload["note"].as_str();
+        match answered.payload["answer"].as_str() {
+            Some("answer") => {
+                let Some(note) = note else { return Ok(()) };
+                self.resume_need_with(need, answered, true, vec![], None, Some(note))
+            }
+            Some("retry") => {
+                let Some(goal) = self.state.needs.get(&need).and_then(|n| n.goal) else {
+                    return Ok(());
+                };
+                // The orchestrator's invocations count against the goal's
+                // cap, as its first one did.
+                let used = self
+                    .state
+                    .thread_invocations
+                    .get(&goal.thread())
+                    .copied()
+                    .unwrap_or(0);
+                let max = self
+                    .pack_of(answered)
+                    .map_or(self.config.max_invocations_per_goal, |p| {
+                        p.max_invocations_per_goal
+                    });
+                if used >= max {
+                    return self.fail(
+                        answered,
+                        format!("the goal used its {max} role invocations without finishing"),
+                    );
+                }
+                let mut new = NewEvent::new(
+                    "role.invoked",
+                    Scope::pack(ORCHESTRATOR)?,
+                    Actor::Kernel,
+                    json!({ "role": ORCHESTRATOR, "attempt": 1 }),
+                )
+                .caused_by(answered.id);
+                new.goal = Some(goal);
+                self.append(new)?;
+                Ok(())
+            }
+            _ => self.stop_goal(
+                answered,
+                note.unwrap_or("the human stopped it: the orchestrator could not route a need"),
+            ),
+        }
     }
 
     /// A need's deadline: unless it is settled, the task times out and
@@ -3341,6 +3479,7 @@ impl Kernel {
                         .and_then(|r| r.2["outcomes"].as_array().cloned())
                         .unwrap_or_default(),
                     reason: resumed.and_then(|r| r.2["reason"].as_str().map(str::to_owned)),
+                    answer: resumed.and_then(|r| r.2["answer"].as_str().map(str::to_owned)),
                 });
             }
         }
@@ -4483,6 +4622,13 @@ impl Kernel {
     }
 
     fn apply_answer(&mut self, answered: &Event) -> Result<(), KernelError> {
+        let need = answered
+            .caused_by
+            .and_then(|c| self.state.reviews.get(&c))
+            .and_then(|r| r.need);
+        if let Some(need) = need {
+            return self.answer_need(answered, need);
+        }
         let sandbox = answered
             .caused_by
             .and_then(|c| self.state.reviews.get(&c))
@@ -5543,6 +5689,16 @@ impl Kernel {
                     r.options.join(", ")
                 )));
             }
+            if let Some(need) = r.need {
+                if !self.need_open(need) {
+                    return Err(bad("that need is already settled"));
+                }
+                if answer == "answer" && note.as_ref().is_none_or(|n| n.trim().is_empty()) {
+                    return Err(bad(
+                        "answer `answer` with a note: the note is what the role is given",
+                    ));
+                }
+            }
             if let Some((role, _)) = &r.hold
                 && answer == "continue"
                 && let Some(g) = r.goal
@@ -5874,7 +6030,9 @@ impl Kernel {
         if let Some(r) = self.state.reviews.get(&id) {
             return Ok(EscalationView {
                 id: id.to_string(),
-                kind: if r.hold.is_some() {
+                kind: if r.need.is_some() {
+                    "need".into()
+                } else if r.hold.is_some() {
                     "budget".into()
                 } else if r.sandbox.is_some() {
                     "tool_sandbox".into()
