@@ -159,8 +159,8 @@ pub enum HumanRequest {
     },
     /// Search the log (FR-HUM-2): events of a type (`action.*` for a
     /// prefix), of a goal or its tree, or whose payload or actor holds
-    /// `text`, after `after_seq`, at most `limit` (default 100). The result
-    /// says whether there are `more`.
+    /// `text`, after `after_seq` (or before `before_seq`, D-110), at most
+    /// `limit` (default 100). The result says whether there are `more`.
     SearchLog {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         event_type: Option<String>,
@@ -170,6 +170,10 @@ pub enum HumanRequest {
         text: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_seq: Option<u64>,
+        /// Page backwards instead: the newest matches below this, oldest
+        /// first, with `more` when older ones exist. Not with `after_seq`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_seq: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u64>,
     },

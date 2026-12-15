@@ -93,11 +93,12 @@
 //!     Withdraw the approval of a class 3 action still in its delay.
 //!
 //! The dashboard (stage C, D-93 to D-95):
-//! byleave dashboard --data DIR [--pages DIR] [--no-browser]
+//! byleave dashboard --data DIR [--pages DIR] [--settings FILE] [--no-browser]
 //!     Start the dashboard's server, a program of its own on this computer's
 //!     loopback address, and open the browser with a link that works once.
-//!     --pages serves another folder of pages (D-93); --no-browser prints
-//!     the link instead. On its pages you enter, file and cancel goals and
+//!     --pages serves another folder of pages (D-93); --settings names the
+//!     one file those pages may read and replace (D-111); --no-browser
+//!     prints the link instead. On its pages you enter, file and cancel goals and
 //!     engage the kill switch. A decision made there, an escalation's answer
 //!     or the release of the kill switch, opens `byleave` in a window of its
 //!     own (`byleave answer` or `byleave release` with `--window`), which
@@ -243,14 +244,16 @@ const USAGE: &str = "usage:
       decides something is signed with Windows Hello.
   byleave withdraw --data DIR ACTION --reason TEXT
       Withdraw the approval of a class 3 action still in its delay.
-  byleave dashboard --data DIR [--pages DIR] [--no-browser]
+  byleave dashboard --data DIR [--pages DIR] [--settings FILE] [--no-browser]
       Open the dashboard in your browser. A decision made on it opens byleave
-      in a window of its own, to show what is decided and sign it.";
+      in a window of its own, to show what is decided and sign it.
+      --settings FILE: one JSON file the pages may read and replace.";
 
 /// Flags that take a value.
-const VALUED: [&str; 21] = [
+const VALUED: [&str; 22] = [
     "--under",
     "--pages",
+    "--settings",
     "--spend-micros",
     "--model-calls",
     "--actions",
@@ -1055,6 +1058,7 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     goal: flag(args, "--goal"),
                     text: flag(args, "--text"),
                     after_seq: number("--after")?,
+                    before_seq: None,
                     limit: number("--limit")?,
                 },
             )?;
@@ -1358,6 +1362,9 @@ fn dashboard(args: &[String]) -> Result<(), String> {
     cmd.arg("--data").arg(&data).arg("--with-parent");
     if let Some(pages) = flag(args, "--pages") {
         cmd.arg("--pages").arg(pages);
+    }
+    if let Some(settings) = flag(args, "--settings") {
+        cmd.arg("--settings").arg(settings);
     }
     let mut child = cmd
         .stdin(Stdio::piped())
