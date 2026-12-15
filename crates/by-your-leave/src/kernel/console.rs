@@ -18,15 +18,20 @@ impl Kernel {
     /// Events matching every filter given, in log order (FR-HUM-2). A type
     /// ending in `*` matches by prefix; a goal matches its own events and
     /// those of the goals beneath it; text matches the payload or the actor,
-    /// whatever the case.
+    /// whatever the case. A page is the first matches after `after_seq`, or
+    /// the last before `before_seq` (D-110), oldest first either way.
     pub(super) fn search_log(
         &self,
         event_type: Option<&str>,
         goal: Option<&str>,
         text: Option<&str>,
         after_seq: Option<u64>,
+        before_seq: Option<u64>,
         limit: Option<u64>,
     ) -> Result<Value, String> {
+        if after_seq.is_some() && before_seq.is_some() {
+            return Err("page forward (`after_seq`) or backward (`before_seq`), not both".into());
+        }
         let goal: Option<GoalId> = match goal {
             Some(g) => Some(g.parse().map_err(|_| "not a goal id".to_owned())?),
             None => None,
@@ -45,30 +50,25 @@ impl Kernel {
             .log
             .read_after(after_seq.unwrap_or(0), usize::MAX)
             .map_err(|e| e.to_string())?;
-        let mut found = Vec::new();
-        let mut more = false;
-        for e in &events {
-            if !type_matches(&e.event_type) {
-                continue;
-            }
-            if let Some(tree) = &tree
-                && !e.goal.is_some_and(|g| tree.contains(&g.goal_id))
-            {
-                continue;
-            }
-            if let Some(t) = &text {
-                let actor = serde_json::to_string(&e.actor).unwrap_or_default();
-                let haystack = format!("{} {actor}", e.payload).to_lowercase();
-                if !haystack.contains(t.as_str()) {
-                    continue;
+        let matching = events
+            .iter()
+            .take_while(|e| before_seq.is_none_or(|b| e.seq < b))
+            .filter(|e| type_matches(&e.event_type))
+            .filter(|e| match &tree {
+                Some(tree) => e.goal.is_some_and(|g| tree.contains(&g.goal_id)),
+                None => true,
+            })
+            .filter(|e| match &text {
+                Some(t) => {
+                    let actor = serde_json::to_string(&e.actor).unwrap_or_default();
+                    format!("{} {actor}", e.payload)
+                        .to_lowercase()
+                        .contains(t.as_str())
                 }
-            }
-            if found.len() == limit {
-                more = true;
-                break;
-            }
-            found.push(event_json(e));
-        }
+                None => true,
+            });
+        let (found, more) = page(matching, limit, before_seq.is_some());
+        let found: Vec<Value> = found.into_iter().map(event_json).collect();
         Ok(json!({ "events": found, "more": more }))
     }
 
@@ -204,5 +204,50 @@ impl Kernel {
             "tasks": tasks,
             "goals": goals,
         })
+    }
+}
+
+/// One page of `matching`, which is in log order: its first `limit`, or
+/// with `backward` its last `limit`, oldest first either way; and whether a
+/// match was left out on the far side (`more`).
+fn page<T>(mut matching: impl Iterator<Item = T>, limit: usize, backward: bool) -> (Vec<T>, bool) {
+    if !backward {
+        let found: Vec<T> = matching.by_ref().take(limit).collect();
+        return (found, matching.next().is_some());
+    }
+    let mut found = std::collections::VecDeque::with_capacity(limit + 1);
+    let mut more = false;
+    for m in matching {
+        found.push_back(m);
+        if found.len() > limit {
+            found.pop_front();
+            more = true;
+        }
+    }
+    (found.into(), more)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page;
+
+    #[test]
+    fn forward_takes_the_first_and_says_more_when_one_is_left() {
+        assert_eq!(page(1..=5, 2, false), (vec![1, 2], true));
+        assert_eq!(page(1..=2, 2, false), (vec![1, 2], false));
+        assert_eq!(page(1..=1, 2, false), (vec![1], false));
+    }
+
+    #[test]
+    fn backward_takes_the_last_oldest_first_and_says_more_when_one_is_left_below() {
+        assert_eq!(page(1..=5, 2, true), (vec![4, 5], true));
+        assert_eq!(page(1..=2, 2, true), (vec![1, 2], false));
+        assert_eq!(page(1..=1, 2, true), (vec![1], false));
+    }
+
+    #[test]
+    fn nothing_matching_gives_an_empty_page_and_no_more() {
+        assert_eq!(page(std::iter::empty::<u64>(), 3, false), (vec![], false));
+        assert_eq!(page(std::iter::empty::<u64>(), 3, true), (vec![], false));
     }
 }

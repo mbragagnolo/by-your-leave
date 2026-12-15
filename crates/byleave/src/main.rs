@@ -1055,6 +1055,7 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     goal: flag(args, "--goal"),
                     text: flag(args, "--text"),
                     after_seq: number("--after")?,
+                    before_seq: None,
                     limit: number("--limit")?,
                 },
             )?;

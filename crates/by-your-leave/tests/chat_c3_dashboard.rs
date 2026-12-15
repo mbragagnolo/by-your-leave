@@ -242,6 +242,7 @@ fn a_second_session_shows_the_same_conversation() {
             goal: None,
             text: None,
             after_seq: None,
+            before_seq: None,
             limit: None,
         },
     )

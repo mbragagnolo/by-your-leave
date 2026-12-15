@@ -585,6 +585,7 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
                     goal: text("goal"),
                     text: text("text"),
                     after_seq: number("after"),
+                    before_seq: number("before"),
                     limit: number("limit"),
                 },
             )

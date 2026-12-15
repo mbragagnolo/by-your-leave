@@ -279,6 +279,7 @@ fn the_dashboard_shows_the_kernel_and_its_changes_without_a_reload() {
             goal: None,
             text: None,
             after_seq: None,
+            before_seq: None,
             limit: Some(1000),
         },
     )
