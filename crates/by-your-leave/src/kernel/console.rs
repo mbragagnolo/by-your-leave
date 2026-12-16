@@ -135,8 +135,8 @@ impl Kernel {
         Ok(out)
     }
 
-    /// A goal, the tasks of its plan in plan order, and the goals submitted
-    /// for it, each as a tree of its own (FR-HUM-2).
+    /// A goal, whether it is finished, the tasks of its plan in plan order,
+    /// and the goals submitted for it, each as a tree of its own (FR-HUM-2).
     pub(super) fn goal_tree(&self, goal: &str) -> Result<Value, String> {
         let id: GoalId = goal.parse().map_err(|_| "not a goal id".to_owned())?;
         if !self.state.goals.contains_key(&id) {
@@ -201,6 +201,10 @@ impl Kernel {
         };
         json!({
             "goal": self.goal_view(id).map(to_value).unwrap_or(Value::Null),
+            // Whether the kernel holds the goal finished, as the result read
+            // says it: a goal produced with no checker is, though its status
+            // reads `produced` (#82). The page offers no cancel for it.
+            "finished": self.goal_finished(id),
             "tasks": tasks,
             "goals": goals,
         })
