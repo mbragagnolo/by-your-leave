@@ -595,13 +595,13 @@ mod pack_projects_tests {
     }
 
     fn packs() -> BTreeMap<String, ()> {
-        BTreeMap::from([("game".to_owned(), ()), ("notes".to_owned(), ())])
+        BTreeMap::from([("studio".to_owned(), ()), ("notes".to_owned(), ())])
     }
 
     #[test]
     fn a_loaded_pack_and_a_project_name_are_kept() {
-        let got = pack_projects(&raw(json!({ "game": "rain" })), &packs()).unwrap();
-        assert_eq!(got, BTreeMap::from([("game".into(), "rain".into())]));
+        let got = pack_projects(&raw(json!({ "studio": "rain" })), &packs()).unwrap();
+        assert_eq!(got, BTreeMap::from([("studio".into(), "rain".into())]));
         assert!(pack_projects(&raw(json!({})), &packs()).unwrap().is_empty());
     }
 
@@ -621,9 +621,9 @@ mod pack_projects_tests {
             json!(42),
             json!(null),
         ] {
-            let e = pack_projects(&raw(json!({ "game": bad })), &packs()).unwrap_err();
+            let e = pack_projects(&raw(json!({ "studio": bad })), &packs()).unwrap_err();
             assert!(
-                e.contains("pack_projects") && e.contains("game"),
+                e.contains("pack_projects") && e.contains("studio"),
                 "{bad}: {e}"
             );
         }

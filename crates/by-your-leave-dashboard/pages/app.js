@@ -339,7 +339,7 @@ function daysTable(days) {
 
 // A pending escalation, drawn from its kind and its fields. Its options are
 // offered as buttons; choosing one hands it to `byleave` (D-94).
-const KINDS = { action: 'An action waits for your approval', question: 'A role asks you', review: 'Work failed its checks', task_failed: 'A task failed' };
+const KINDS = { action: 'An action waits for your approval', question: 'A role asks you', review: 'Work failed its checks', task_failed: 'A task failed', need: 'A need no pack could meet' };
 const QUOTING = ['review', 'task_failed'];
 
 function card(e) {
@@ -385,7 +385,8 @@ function choices(e) {
     el('p', {}, options.map((o) => el('button', { type: 'button', onclick: () => handOver({ escalation: e.id, answer: o }, `the answer \u201c${plain(o)}\u201d`) }, plain(o)))),
     chosen !== undefined
       ? el('p', { class: 'note' }, 'Handed to byleave: ', text(chosen), '. It waits for you there.')
-      : el('p', { class: 'muted' }, 'A choice opens byleave in a window of its own. It shows what the kernel prepared and, with a device enrolled, Windows Hello asks you to confirm.'));
+      : el('p', { class: 'muted' }, 'A choice opens byleave in a window of its own. It shows what the kernel prepared and, with a device enrolled, Windows Hello asks you to confirm.',
+        e.kind === 'need' ? ' For \u201canswer\u201d, it asks you there for the answer the role is given.' : ''));
 }
 
 async function goalView(id) {

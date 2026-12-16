@@ -115,6 +115,7 @@ use by_your_leave::sandbox::{self, Sandbox};
 use by_your_leave::state::GoalStatus;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -888,12 +889,26 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
             let [id, answer, ..] = pos.as_slice() else {
                 return Err("usage: byleave answer --data DIR ID ANSWER [--note TEXT]".into());
             };
+            let mut note = flag(args, "--note");
+            // The dashboard hands over no note (D-94): the window it opens
+            // asks for the answer to a need here (D-112).
+            if asks_for_note(answer, note.as_deref(), std::io::stdin().is_terminal()) {
+                println!(
+                    "Your answer to the need. It is given to the role as your answer; type it, \
+                     then press Enter:"
+                );
+                let mut line = String::new();
+                std::io::stdin()
+                    .read_line(&mut line)
+                    .map_err(|e| format!("cannot read your answer: {e}"))?;
+                note = Some(line.trim().to_owned()).filter(|l| !l.is_empty());
+            }
             ask(
                 &data,
                 HumanRequest::Answer {
                     escalation: id.clone(),
                     answer: answer.clone(),
-                    note: flag(args, "--note"),
+                    note,
                 },
             )?;
             println!("answered");
@@ -1977,6 +1992,13 @@ fn open_roots_any(b: &RootBudgets) -> bool {
     b.spend_micros.is_some() || b.model_calls.is_some() || b.actions.is_some()
 }
 
+/// Whether `byleave answer` asks for the note at its console: the answer
+/// `answer` to a need takes one (D-112), and none was given, and someone is
+/// there to type it.
+fn asks_for_note(answer: &str, note: Option<&str>, interactive: bool) -> bool {
+    answer == "answer" && note.is_none() && interactive
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2038,5 +2060,16 @@ mod tests {
         assert_eq!(count(1, "model call", "model calls"), "1 model call");
         assert_eq!(count(2, "model call", "model calls"), "2 model calls");
         assert_eq!(count(0, "action", "actions"), "0 actions");
+    }
+
+    /// D-112: the window the dashboard opens asks for the answer to a need,
+    /// and nothing else; a note given, or no console, asks nothing.
+    #[test]
+    fn only_an_answer_to_a_need_without_a_note_at_a_console_asks_for_one() {
+        assert!(super::asks_for_note("answer", None, true));
+        assert!(!super::asks_for_note("answer", Some("rain"), true));
+        assert!(!super::asks_for_note("answer", None, false));
+        assert!(!super::asks_for_note("retry", None, true));
+        assert!(!super::asks_for_note("approve", None, true));
     }
 }
