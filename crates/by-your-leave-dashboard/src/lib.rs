@@ -1097,8 +1097,8 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
             _,
             "/api/events" | "/api/me" | "/api/reconnect" | "/api/status" | "/api/tree"
             | "/api/result" | "/api/trace" | "/api/search" | "/api/goals" | "/api/cancel"
-            | "/api/kill" | "/api/handover" | "/api/say" | "/api/replay-runs"
-            | "/api/replay-run" | "/api/settings",
+            | "/api/kill" | "/api/handover" | "/api/say" | "/api/replay-runs" | "/api/replay-run"
+            | "/api/settings",
         ) => refuse(405, "not with that method"),
         _ => refuse(404, "no such route"),
     };
