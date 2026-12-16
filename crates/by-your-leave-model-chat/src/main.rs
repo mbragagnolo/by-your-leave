@@ -16,7 +16,8 @@
 //! `api_key_credential`, the key is read from that Windows Credential Manager
 //! entry and sent only as a header; it never appears in what is returned to
 //! the kernel. `connect_wait_s` is how long to wait for a server that is not
-//! listening yet, such as one the kernel has just started (D-37). `extra` is
+//! ready yet, such as one the kernel has just started (D-37): not listening,
+//! or answering 503 while it loads its model (#87). `extra` is
 //! merged into the request body as is, for options a
 //! server has and this adapter does not name.
 
@@ -224,16 +225,22 @@ fn call_api(call: &AdapterCall) -> AdapterReply {
         req.send(by_your_leave_protocol::ordered::to_string(&body))
     };
     // A local server the kernel has just started (D-37) may not be listening
-    // yet: wait for it, up to `connect_wait_s`.
+    // yet, or may be listening and still loading its model (llama-server
+    // answers 503 until then, #87): wait for it, up to `connect_wait_s` from
+    // the first try. A hosted provider's 503 waits the same bounded time.
     let wait = Duration::from_secs(s["connect_wait_s"].as_u64().unwrap_or(30));
     let started = Instant::now();
     let sent = loop {
-        match send() {
-            Err(e) if refused(&e) && started.elapsed() < wait => {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            other => break other,
+        let sent = send();
+        let not_ready = match &sent {
+            Err(e) => refused(e),
+            Ok(r) => r.status().as_u16() == 503,
+        };
+        if !not_ready || started.elapsed() >= wait {
+            break sent;
         }
+        drop(sent);
+        std::thread::sleep(Duration::from_millis(250));
     };
     let latency_ms = started.elapsed().as_millis() as u64;
     drop(key);
@@ -317,9 +324,26 @@ mod tests {
     /// A one-shot server speaking just enough HTTP: it records the request
     /// body and answers with `reply`.
     fn serve_once(status: u16, reply: Value) -> (String, std::thread::JoinHandle<Value>) {
+        serve(vec![(status, reply)])
+    }
+
+    /// A server answering one request per reply, in order, on a connection
+    /// each: it records the last request's body.
+    fn serve(replies: Vec<(u16, Value)>) -> (String, std::thread::JoinHandle<Value>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/v1", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
+            let mut last = Value::Null;
+            for (status, reply) in replies {
+                last = answer(&listener, status, &reply);
+            }
+            last
+        });
+        (base, handle)
+    }
+
+    fn answer(listener: &TcpListener, status: u16, reply: &Value) -> Value {
+        {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut length = 0usize;
@@ -350,8 +374,7 @@ mod tests {
             let mut got: Value = serde_json::from_slice(&body).unwrap();
             got["_path"] = json!(path);
             got
-        });
-        (base, handle)
+        }
     }
 
     #[test]
@@ -389,6 +412,32 @@ mod tests {
             ),
             (12, 5)
         );
+    }
+
+    /// #87: llama-server answers 503 "Loading model" until its model is
+    /// loaded; the call waits for it, within `connect_wait_s`.
+    #[test]
+    fn a_server_still_loading_its_model_is_waited_for() {
+        let loading = json!({ "error": { "code": 503, "message": "Loading model", "type": "unavailable_error" } });
+        let (base, server) = serve(vec![
+            (503, loading.clone()),
+            (503, loading),
+            (
+                200,
+                json!({
+                    "model": "m",
+                    "choices": [{ "message": { "role": "assistant", "content": "{}" }, "finish_reason": "stop" }],
+                    "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
+                }),
+            ),
+        ]);
+        let reply = call_api(&call(
+            json!({ "base_url": base, "model": "m", "connect_wait_s": 10 }),
+        ));
+        // Asserted first: a call that does not wait leaves the server
+        // waiting for requests that never come.
+        assert!(matches!(reply, AdapterReply::Ok { .. }), "{reply:?}");
+        server.join().unwrap();
     }
 
     #[test]
