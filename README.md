@@ -182,7 +182,7 @@ An adapter holds its own credential. The kernel never sees it, and neither does 
 }
 ```
 
-The kernel gives the program a small environment of its own and writes its output to `services\<name>.log` in the data folder. A llama.cpp server started this way answers "Loading model" for its first seconds, and a goal that calls it then fails. So start `llama-server` from the same sign-in task as the kernel (section 8), a little before it.
+The kernel gives the program a small environment of its own and writes its output to `services\<name>.log` in the data folder. A llama.cpp server started this way answers "Loading model" until its model is loaded. A call made meanwhile waits for it, up to the binding's `connect_wait_s` (30 s by default). A first load from disk can take a minute: if a role's first attempt fails with `HTTP 503: Loading model`, raise `connect_wait_s`, or start `llama-server` from the same sign-in task as the kernel (section 8), a little before it.
 
 `examples/models.json` has a binding of each kind.
 
