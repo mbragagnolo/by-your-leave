@@ -327,6 +327,8 @@ A goal names the project it works in. When a pack's roles work in one project on
 
 Each key must be a pack the configuration loads, and each value a project name, or the kernel refuses to start. A goal that names a project keeps its own. `byleave pack` shows each pack's project. As for sensitive packs, this is your call: a pack's own `pack.json` cannot name a project, so the pack stays usable in any project.
 
+The key needs version 0.17.2 or later. An earlier kernel refuses `pack_projects` as a field it does not know and does not start, so upgrade the binaries before you add it to the configuration.
+
 ## Every field
 
 `pack.json`, with every field the kernel reads. Only `format`, `name`, `version`, `description` and `roles` are required. Here a planner hands items to a researcher and a writer; the writer's work is checked by a criterion, whose failures go back to the researcher, and then by a reviewer that is a program instead of a model.
