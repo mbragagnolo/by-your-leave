@@ -456,11 +456,13 @@ fn a_need_with_no_outcome_by_its_deadline_times_out() {
     );
 }
 
+/// D-112 (amends D-48): a need no pack can meet no longer resumes at once
+/// as not met; it goes to the human, and the role waits for the answer.
 #[test]
-fn a_need_no_pack_can_meet_resumes_at_once_as_not_met() {
+fn a_need_no_pack_can_meet_goes_to_the_human() {
     let dir = tempfile::tempdir().unwrap();
     let rules = json!([
-        { "when_contains": "It was not met.", "text": work(json!({ "summary": "done without" })) },
+        { "when_contains": "the human answered it: the moon can wait", "text": work(json!({ "summary": "done without" })) },
         { "when_contains": "NEED-MOON", "text": route(json!([])) },
         { "when_contains": NOTES, "text": need("NEED-MOON: a trip to the moon") }
     ]);
@@ -469,10 +471,24 @@ fn a_need_no_pack_can_meet_resumes_at_once_as_not_met() {
     let goal = submit(&mut k, Some("notes"), "Write about the trip");
     k.run_until_idle().unwrap();
     let ev = events(&k);
-    let resumed = of_type(&ev, "task.resumed");
-    assert_eq!(resumed.len(), 1);
-    assert_eq!(resumed[0].payload["met"], false);
-    assert_eq!(resumed[0].payload["reason"], "no pack can meet this need");
+    assert!(of_type(&ev, "task.resumed").is_empty(), "resumed at once");
+    let asked: Vec<&Event> = of_type(&ev, "escalation.raised")
+        .into_iter()
+        .filter(|e| e.payload.get("need").is_some())
+        .collect();
+    assert_eq!(asked.len(), 1);
+    assert!(
+        asked[0].payload["quoted"]
+            .to_string()
+            .contains("no pack can meet this need")
+    );
+    let r = k.handle_human(HumanRequest::Answer {
+        escalation: asked[0].id.to_string(),
+        answer: "answer".into(),
+        note: Some("the moon can wait".into()),
+    });
+    assert!(matches!(r, HumanResponse::Ok { .. }), "{r:?}");
+    k.run_until_idle().unwrap();
     assert_eq!(result(&mut k, goal)["output"]["summary"], "done without");
 }
 

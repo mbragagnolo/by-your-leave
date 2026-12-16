@@ -429,6 +429,7 @@ fn the_pages_ask_only_for_the_server_s_routes() {
     let routes = [
         "/api/status",
         "/api/tree",
+        "/api/result",
         "/api/trace",
         "/api/search",
         "/api/events",
@@ -443,6 +444,8 @@ fn the_pages_ask_only_for_the_server_s_routes() {
         "/api/phones/add",
         "/api/phones/qr",
         "/api/phones/remove",
+        "/api/replay-runs",
+        "/api/replay-run",
     ];
     let mut asked = Vec::new();
     for (i, _) in js.match_indices("'/api/") {

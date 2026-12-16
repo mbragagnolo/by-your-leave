@@ -249,6 +249,7 @@ impl Stream {
 pub const ROUTES: &[&str] = &[
     "/api/status",
     "/api/tree?goal=g1",
+    "/api/result?goal=a1111111-1111-7111-8111-111111111111",
     "/api/trace?event=e1",
     "/api/search?type=action.*",
     "/api/events",

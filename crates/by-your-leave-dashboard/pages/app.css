@@ -50,6 +50,9 @@ form.act textarea { min-height: 6rem; font: inherit; }
 .bubble .who { font-size: 12px; color: var(--muted); }
 .card.kernel { border-width: 2px; }
 .card.kernel h3 { font-size: .9rem; }
+.result p:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
+.result pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.deadline { font-weight: 600; }
 .refused { color: var(--bad); }
 .reader.leaves { color: var(--warn); }
 .option { font-weight: 600; }
@@ -71,3 +74,11 @@ form.act textarea { min-height: 6rem; font: inherit; }
 /* The Phones view's QR code: dark on light whatever the theme, so a camera reads it. */
 .qr { display: inline-block; background: #fff; padding: .5rem; border-radius: 6px; }
 .qr img { display: block; width: 15rem; max-width: 100%; height: auto; }
+.replay-turn { border-top: 1px solid var(--line); padding-top: .5rem; margin-bottom: 1rem; }
+.replay-cols { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 1rem; }
+.replay-col { min-width: 0; overflow-wrap: anywhere; }
+.replay-col h4 { margin: 0 0 .25rem; font-size: .85rem; }
+.replay-col p { margin: 0 0 .25rem; }
+@media (max-width: 40rem) {
+  .replay-cols { grid-auto-flow: row; grid-auto-columns: auto; }
+}

@@ -19,9 +19,42 @@ Three things to know before you start:
 
 - **The chat is recorded as itself, not as you.** Its goals and answers have the client as actor (FR-AUTH-10), so the log always shows which decisions were yours.
 - **Its own turns are not in the log.** Claude Code calls its model itself, not through By Your Leave's model gateway, so the log holds only what the chat asked of the kernel (D-59).
-- **Its model is hosted.** Anthropic, which runs Claude Code's model, can read the conversation, including whatever By Your Leave's tools return to it. Keep sensitive work out of the chat (D-59). Until packs can be marked sensitive (chat stage E), the kernel cannot do this for you.
+- **Its model is hosted.** Anthropic, which runs Claude Code's model, can read the conversation, including whatever By Your Leave's tools return to it (D-59). For work it should not see, mark the pack sensitive: see "Sensitive packs" below.
+
+## Sensitive packs
+
+A pack you mark sensitive keeps its content from every hosted model, the chat's included (D-108). The chat can still submit its goals. It reads only each goal's id, pack, description and status, marked `withheld`, and never its result, its failure reason, its events or what its questions quote. You read all of it on the dashboard and on the command line.
+
+1. **Mark the pack** in the installation's configuration:
+
+   ```json
+   "sensitive_packs": ["health"]
+   ```
+
+2. **Bind each of its roles to a local model**: one whose adapter declares a `network` of loopback or mesh addresses only, such as a llama.cpp server on this machine (`docs/PACKS.md`, "Sensitive packs"). The kernel refuses to start while a role of a sensitive pack is bound to a hosted model, and says which role and which binding.
+
+3. **Restart the kernel**, and check `byleave status`: the pack's line says `sensitive`, and each model adapter says `local` or `hosted`.
+
+The dashboard's own chatbot follows the same rule. On a hosted model, it is told only that a sensitive goal ended. On a local one, it is told the result.
 
 Until approvals are signed (chat stage B), no approval can come from the chat, and a class 3 action is rejected for everyone, the command line included (D-58).
+
+## Comparing chat models
+
+Before you move the chatbot to another model, you can replay your own recent conversation against it and read the replies side by side (FR-BOT-4):
+
+```
+byleave replay --chat --since 2026-12-07 --model qwen --model gemma --data DIR
+```
+
+- **The window:** `--since` and `--until` are days, `YYYY-MM-DD`, in UTC, both included. Without `--until`, the window runs to now.
+- **The candidates:** name each model binding with its own `--model`. Every chatbot turn in the window is replayed against each one, one replay at a time.
+- **Before it starts**, the command says how many turns it will replay and about how many model calls that is. The calls count toward the day's spend.
+- **Sensitive content:** a turn that held sensitive content is left out for a hosted candidate, and counted as left out. A local candidate is sent it (D-108).
+- **The limit:** `--limit N` keeps the earliest N turns, 50 by default, and says how many it left.
+- **Nothing is done:** a replayed reply that asks for a goal or answers a question is shown, not carried out. The log gains only one `replay.finished` per replay.
+- **Reading a run:** each candidate's totals are printed when the run ends. The dashboard's **Replays** view shows every run, and each turn's recorded reply beside each candidate's. `byleave replays --data DIR --runs` lists the runs, and `--run ID` prints one turn by turn.
+- **Stopping:** stopping the command leaves the run going in the kernel. The kill switch stops it.
 
 ## Why a separate account
 

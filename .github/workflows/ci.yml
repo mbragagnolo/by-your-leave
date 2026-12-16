@@ -95,7 +95,7 @@ jobs:
        github.event.action != 'opened' &&
        (github.event.action != 'labeled' || github.event.label.name == 'windows-ci'))
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust
@@ -112,5 +112,5 @@ jobs:
         timeout-minutes: 5
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
-        timeout-minutes: 20
+        timeout-minutes: 35
         run: cargo test --workspace --locked

@@ -382,6 +382,7 @@ fn goals_and_decisions_from_the_dashboard_reach_the_kernel_as_the_owner_s() {
             goal: Some(goal.clone()),
             text: None,
             after_seq: None,
+            before_seq: None,
             limit: None,
         },
     );

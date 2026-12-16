@@ -445,6 +445,7 @@ fn a_proposal_built_from_an_observation_waits_for_the_human_and_is_marked() {
             goal: None,
             text: None,
             after_seq: None,
+            before_seq: None,
             limit: None,
         },
         HumanRequest::Verify,
@@ -815,6 +816,7 @@ fn the_log_is_searched_and_any_event_followed_to_its_causes_effects_and_task_tre
             goal: g.map(|g| g.to_string()),
             text: text.map(str::to_owned),
             after_seq: None,
+            before_seq: None,
             limit: None,
         }))
     };
@@ -840,6 +842,7 @@ fn the_log_is_searched_and_any_event_followed_to_its_causes_effects_and_task_tre
         goal: None,
         text: None,
         after_seq: Some(2),
+        before_seq: None,
         limit: Some(3),
     }));
     assert_eq!(page["events"].as_array().unwrap().len(), 3);

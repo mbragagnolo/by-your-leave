@@ -196,7 +196,7 @@ fn tools() -> Value {
         },
         {
             "name": "goal_result",
-            "description": "One goal's status and result: its work once produced, or why it failed, with the goals beneath it.",
+            "description": "One goal's status and result: its work once produced, or why it failed, with the goals beneath it. A sensitive pack's goal gives its status alone, marked `withheld`: its content reaches no hosted model.",
             "inputSchema": { "type": "object", "properties": { "goal": goal }, "required": ["goal"] },
             "annotations": read
         },

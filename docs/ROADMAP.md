@@ -4,7 +4,7 @@ Eight milestones. Each one ends in something that runs and can be checked. Do th
 
 The order follows one rule: build the kernel as a thin slice driven by a real pack, prove it with a second pack in a different domain, and only then build the orchestrator on top.
 
-The milestones are built. Next comes long-running work under one root goal (D-79 to D-82). Beside the milestones runs the chat track: stages A to G of `CHAT_REQUIREMENTS.md`, from the end of this file. After stage B comes the hardening track, after the chat track.
+The milestones are built. Next comes long-running work under one root goal (D-79 to D-82). Beside the milestones runs the chat track: stages A to G of `CHAT_REQUIREMENTS.md`, from the end of this file. Its rest ships as two releases, the dashboard (0.17.0) and then the phone (0.18.0), with the rented server after both (D-107). After stage B comes the hardening track, after the chat track.
 
 ## From the first day
 
@@ -361,7 +361,7 @@ D-64 to D-69 cover this stage.
 
 ### Stage C. Private dashboard and phone chat
 
-**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 to 3 are built (B-108 to B-110). Part 4 is built (B-114 to B-117); its manual check waits for the rented server and the owner's phone (`milestones/CHAT_C.md`). Parts 1 to 4 build toward 0.17.0, as the product owner set when v0.16.0 was tagged (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's open points were settled on 2026-12-12 (D-103 to D-106), and its build list and exit criteria are written below.
+**Status:** in progress. The product owner put the chat track next on 2026-12-01, once the long-running work, D-87 and D-88 were on `main`, and settled the stage the same day as D-89 to D-97. The first step is built and is in v0.16.0. Parts 1 to 3 are built (B-108 to B-110) and are in v0.17.0, the dashboard release, with stage E and the rule for an unanswered escalation (D-107). Part 4 is built in pull request #67 (B-114 to B-117), brought up to date with `main` after v0.17.2; it ships in 0.18.0, the phone release (D-107), and its manual check waits for the rented server and the owner's phone (`milestones/CHAT_C.md`). Before D-107, parts 1 to 4 built toward 0.17.0 (B-107). It is built in this order: the first step, then parts 1 to 4 (D-89). Each is usable when it lands, and each one's exit criteria become tests first. Part 4's open points were settled on 2026-12-12 (D-103 to D-106), and its build list and exit criteria are written below.
 
 **Background:**
 - The human channel is a pipe that only the owner's account can open, and every front end is a separate client of it (D-32). The dashboard's server is one more client, running as the owner, as `byleave` does (D-95). The kernel gains no listener on the network (D-25) and no third channel.
@@ -410,7 +410,7 @@ D-64 to D-69 cover this stage.
 
 #### Part 1. The dashboard on the desktop, read-only (D-93, D-95)
 
-**Status:** built, toward 0.17.0 (B-108). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part1_exit_criteria.rs`, against a stand-in kernel on every platform, and in `tests/chat_c1_dashboard.rs`, against the real kernel on Windows. The pages as a real browser draws them are checked by an ignored test in the same file, run on request, since CI installs no browser. The manual check from the chat's client account was not made: the product owner chose not to make it (D-101; `milestones/CHAT_C.md`).
+**Status:** built (v0.17.0; B-108). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part1_exit_criteria.rs`, against a stand-in kernel on every platform, and in `tests/chat_c1_dashboard.rs`, against the real kernel on Windows. The pages as a real browser draws them are checked by an ignored test in the same file, run on request, since CI installs no browser. The manual check from the chat's client account was not made: the product owner chose not to make it (D-101; `milestones/CHAT_C.md`).
 
 **Build:**
 - the dashboard's server: a program of its own, a client of the human channel, which listens on this computer's loopback address, offers the kernel's reads over HTTP and serves the pages as files;
@@ -439,7 +439,7 @@ D-64 to D-69 cover this stage.
 
 #### Part 2. Actions from the dashboard (D-94)
 
-**Status:** built, toward 0.17.0 (B-109). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part2_exit_criteria.rs`, against a stand-in kernel and a stand-in for `byleave` on every platform, and in `tests/chat_c2_dashboard.rs`, against the real kernel and the real `byleave` on Windows, with no device enrolled. The cards' buttons as a real browser draws them are checked by part 1's ignored browser test. The manual check was made on 2026-12-11: an action and a release of the kill switch approved from the dashboard with the Windows Hello prompt, and a hand-over abandoned at the prompt; see `milestones/CHAT_C.md`.
+**Status:** built (v0.17.0; B-109). Its exit criteria are tested in `crates/by-your-leave-dashboard/tests/part2_exit_criteria.rs`, against a stand-in kernel and a stand-in for `byleave` on every platform, and in `tests/chat_c2_dashboard.rs`, against the real kernel and the real `byleave` on Windows, with no device enrolled. The cards' buttons as a real browser draws them are checked by part 1's ignored browser test. The manual check was made on 2026-12-11: an action and a release of the kill switch approved from the dashboard with the Windows Hello prompt, and a hand-over abandoned at the prompt; see `milestones/CHAT_C.md`.
 
 **Build:**
 - entering a goal directly, filing one under an open root, cancelling a goal, and engaging the kill switch, from the pages;
@@ -490,7 +490,7 @@ D-64 to D-69 cover this stage.
 
 **Not part of it:** replay to compare models (stage E); results of a sensitive pack kept from a hosted chatbot (stage E). Which model the chatbot uses is a distribution's choice (D-99).
 
-**Status:** built, toward 0.17.0 (B-110). Its exit criteria are tested in `tests/chat_c3_chatbot.rs`, against the real kernel with scripted models on Windows, in `tests/chat_c3_dashboard.rs`, with two dashboard sessions on the real kernel, and in `crates/by-your-leave-dashboard/tests/part3_exit_criteria.rs`, on every platform. The MCP server and its tests are unchanged. The chatbot runs in the agent sandbox as every role does, whose isolation the invariant tests check from inside; its input is checked to carry no tool. The manual check was made on 2026-12-11, in a real browser, with the chatbot and the pack on a local model (Qwen3.5-9B on llama.cpp's server); see `milestones/CHAT_C.md`. It found issue #56, fixed by B-112.
+**Status:** built (v0.17.0; B-110). Its exit criteria are tested in `tests/chat_c3_chatbot.rs`, against the real kernel with scripted models on Windows, in `tests/chat_c3_dashboard.rs`, with two dashboard sessions on the real kernel, and in `crates/by-your-leave-dashboard/tests/part3_exit_criteria.rs`, on every platform. The MCP server and its tests are unchanged. The chatbot runs in the agent sandbox as every role does, whose isolation the invariant tests check from inside; its input is checked to carry no tool. The manual check was made on 2026-12-11, in a real browser, with the chatbot and the pack on a local model (Qwen3.5-9B on llama.cpp's server); see `milestones/CHAT_C.md`. It found issue #56, fixed by B-112.
 
 #### Part 4. The private network and the phone
 
@@ -523,12 +523,110 @@ D-64 to D-69 cover this stage.
 
 ### Later stages
 
-| Stage | Content | Requirements |
+The product owner grouped the rest of the chat track into two releases on 2026-12-13, the dashboard first (D-107). Each stage's open questions are settled before it is built, as part 4's were.
+
+| Release | What it holds | Where it stands |
 |---|---|---|
-| D. Notifications | Self-hosted, content-free notifications. Rules for unanswered escalations. | FR-NTF-1 to FR-NTF-5 |
-| E. Sensitive packs and local-only bindings | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 |
-| F. Approvals on the phone | A signing key on the phone, enrolled from the desktop, with revocation. | FR-DEV-3, FR-DEV-4, FR-OWN-6 in full |
-| G. Rented server, if wanted | The kernel moved, with sensitive packs and local models left at home. | NFR-CHAT-3 |
+| 0.17.0, the dashboard | Stage C parts 1 to 3; stage E; from stage D, the rule for an unanswered escalation (FR-NTF-5) | Released, v0.17.0, 2026-12-14 |
+| 0.17.1, two requests from a distribution | The log search pages backwards (K-11, D-110); one settings file for a distribution's pages (K-12, D-111). Cut from `main` before the phone release, at the owner's choice (issue #90) | Released, v0.17.1, 2026-12-15 (B-127 to B-129) |
+| 0.17.2, two more requests from a distribution | An unroutable need goes to the human (K-13, D-112, amends D-48); the configuration names a pack's project (K-14, D-113). Cut from `main` before the phone release, at the owner's choice (issue #94) | Released, v0.17.2, 2026-12-16 (B-130 to B-132) |
+| 0.18.0, the phone | Stage C part 4; stage D's notifications (FR-NTF-1 to FR-NTF-4); stage F | Part 4 built in pull request #67 (B-114 to B-117), brought up to date with `main` after v0.17.2; its manual check waits for the rented server and the phone |
+| After both | Stage G | Not planned |
+
+| Stage | Content | Requirements | Release |
+|---|---|---|---|
+| D. Notifications | Self-hosted, content-free notifications. Rules for unanswered escalations. | FR-NTF-1 to FR-NTF-4; FR-NTF-5 | 0.18.0; FR-NTF-5 in 0.17.0 |
+| E. Sensitive packs and local-only bindings | Sensitive marking, local-only binding, results as cards, replay to compare models. Shares replay with M8. | FR-SENS-1 to FR-SENS-4, FR-MCP-7, FR-BOT-4 | 0.17.0 |
+| F. Approvals on the phone | A signing key on the phone, enrolled from the desktop, with revocation. | FR-DEV-3, FR-DEV-4, FR-OWN-6 in full | 0.18.0 |
+| G. Rented server, if wanted | The kernel moved, with sensitive packs and local models left at home. | NFR-CHAT-3 | After both |
+
+### The dashboard release, 0.17.0 (D-107 to D-109)
+
+**Status:** released as v0.17.0 on 2026-12-14 (B-126), after its manual checks were made the same day (`milestones/CHAT_C.md`). Step 1 is B-118, step 2 B-119 to B-122, step 3 B-124 and B-125. It holds stage C parts 1 to 3 (built), stage E and the rule for an unanswered escalation (D-107). It is built in three steps, in this order, each usable when it lands and each one's exit criteria written as tests first. 0.17.0 is tagged once all three are built and their manual checks made. Then pull request #67 (stage C part 4) is brought up to date with `main` for the phone release.
+
+**Background:**
+- The dashboard shows a goal's tree, its tasks and its events, but not its result. The chat view's card for a finished goal names the goal and its outcome only. Today a result reaches the owner through `byleave result`, or in the chatbot's own words (D-100).
+- An escalation's deadline is a `timer.set` event (B-36). When it fires unanswered, an action is rejected and the role goes on; a question or a review fails its task (D-36). The default is `deadlines.escalation_s` 86,400, which a pack can tighten.
+- Text written by a pack's roles travels beyond the pack along these paths:
+  - the chatbot's turn when a goal it submitted ends (D-100), and its `goal_result` read;
+  - the client channel's result, which the MCP server passes on (FR-MCP-2);
+  - earlier results under a root and after a routed goal (D-79, D-81);
+  - a need, which the orchestrator reads and turns into a goal (D-48);
+  - the learner, which is given a role's failures (FR-LRN-1);
+  - replay, which sends a recorded input to another binding (FR-AUD-2).
+  The sensitive rule has to close each of them.
+- A model adapter declares its network (D-77), recorded and not enforced. Nothing says yet whether a model is local.
+- Replay runs one recorded invocation again, against its recorded responses or another binding, and acts on nothing (`kernel/replay.rs`). A chat turn is an invocation of the chatbot's role, so its input is in the log.
+
+#### Step 1. Results and deadlines on the dashboard (D-109)
+
+**Build:**
+- a goal's result shown on the dashboard as a kernel card: in the goal's view, and in the chat view's card for a goal that ended. It is marked as untrusted data and rendered as text, as everything from the environment is (invariant 10);
+- an escalation's card showing when it fails if unanswered, as a time read from its `timer.set` (the pages run no timer, so it is a time, not a countdown);
+- D-109 in the kernel:
+  - `deadlines.escalation_s` defaults to 14,400;
+  - when an action's escalation goes unanswered, the action is rejected by policy and its task fails, so its role is not invoked again. A sandbox hold's escalation goes the same way;
+  - the reason logged names the hours and D-109;
+  - `PACKS.md` gives the new default.
+
+**Exit criteria**
+- A goal that completed shows its result in its view and in the chat view's card. Markup in the result is shown as text, not run.
+- A failed goal's card shows its reason and no result.
+- A waiting escalation's card shows the time its deadline falls. The time is the one in its `timer.set`.
+- With no `deadlines.escalation_s` set, an escalation's timer is 4 hours.
+- An action's escalation goes unanswered past its deadline: `action.rejected` by policy, then `task.failed`. The role is not invoked again for that task.
+- The failed task is put to the owner as any failed task is (retry, skip, stop). If that too goes unanswered, the goal stops at its deadline, as today.
+- A question's and a review's escalations end as before. A pack's tighter deadline still wins.
+
+**Manual check**, in `milestones/CHAT_C.md`: a real goal's result read in the goal's view and the chat view; an escalation left with a short deadline, its card's time checked, and its task seen failed at that time.
+
+#### Step 2. Sensitive packs (D-108; FR-SENS-1 to FR-SENS-4, FR-MCP-7)
+
+**Build:**
+- **Which models are local:** a model adapter's entry in the configuration says `"local": true` when its model runs on a machine of the owner's. It must then declare its network (D-77). Like the network, the mark is recorded in `model_adapter.registered` and shown by `byleave status`, and is trusted, not enforced. Every other adapter is hosted. A binding is local when its adapter is.
+- **The marking:** `"sensitive_packs": [...]` in the configuration, empty by default. Each pack loaded is logged with whether it is sensitive, again when that changes. `byleave status` and the dashboard show it. A pack's own definition has no such field, and one that adds it is refused (D-108).
+- **Local-only bindings:** the kernel refuses to start when a role of a sensitive pack is bound to a hosted model, naming the role and the binding. The model gateway also refuses such a call, as a second check (FR-SENS-2).
+- **What counts as sensitive:** everything a sensitive pack's roles wrote or read: results, work, needs, failures, escalation contents, and the inputs that held them. The kernel gives it to no hosted model, by every path in the background above:
+  - **the chatbot:** a hosted chatbot is told only that a sensitive goal ended, with its outcome. Its `goal_result` read returns the same. A local one is given the result as today (FR-SENS-3, FR-SENS-4);
+  - **the client channel:** a sensitive goal's result is a reference and its outcome, not the content. The MCP server passes that on unchanged (FR-MCP-7);
+  - **earlier results:** a hosted role is told a sensitive earlier goal ended and cannot load its result;
+  - **needs:** a sensitive role's need is routed only by a local orchestrator and only to sensitive packs. Otherwise it is not met, and the role is told why (D-48);
+  - **the learner:** it is given a sensitive pack's failures only when it is bound locally;
+  - **replay:** replaying a sensitive pack's invocation against a hosted binding is refused.
+- **The owner sees everything:** the dashboard and `byleave` show sensitive results in full. A sensitive goal is marked as such on its card.
+- **Settled defaults:** the documentation names health and finance as the usual candidates and marks nothing (D-108).
+
+**Exit criteria**
+- With no `sensitive_packs`, every existing test passes unchanged.
+- A configuration binding a sensitive pack's role to a hosted model is refused at start, naming both. A gateway call for that role on a hosted binding is refused and logged.
+- `"local": true` with no network declared is refused at start. The mark is logged once, and again when it changes.
+- A sensitive goal submitted by the chatbot ends with a hosted chatbot bound. The chatbot's logged input holds the goal's outcome and none of its result. A `goal_result` read gives the same. The dashboard's card shows the result.
+- The same goal with a local chatbot bound: its logged input holds the result (FR-SENS-4).
+- A client fetches a sensitive goal's result over the client channel, and through the MCP server: a reference and the outcome, no content.
+- A hosted role under the same root as a sensitive goal is listed that goal's end, and its request for the result is refused. A local role's is met.
+- A sensitive role's need with a hosted orchestrator is not met, and the role is told why. With a local orchestrator it is routed, and only to a sensitive pack.
+- A hosted learner is not woken by a sensitive pack's failures. A local one is.
+- `byleave replay` of a sensitive invocation against a hosted binding is refused. Against a local one it runs.
+
+**Manual check**, in `milestones/CHAT_C.md`: a pack marked sensitive on the owner's installation, run on a local model, with a hosted chatbot. Its result is read on the dashboard, and the chatbot's logged input is read for its absence.
+
+#### Step 3. Replay to compare chat models (FR-BOT-4)
+
+**Build:**
+- `byleave replay --chat --since DATE [--until DATE] --model BINDING` replays each chatbot turn in the window against the candidate binding, as one replay each. It acts on nothing, as replay never does, and logs `replay.finished` for each from the human. Before it starts it says how many model calls it will make. It is bounded by `--limit` (50 by default).
+- Turns whose input held sensitive content are not sent to a hosted candidate, and the run counts them as left out (step 2).
+- The dashboard's replay view, read-only: per turn, the owner's message, the recorded reply and each candidate's reply side by side. A run's totals: replies, failed or refused turns, tokens, and time. Starting a run stays on the command line.
+
+**Exit criteria**
+- A week of scripted chat turns replayed against two bindings: each turn has a reply from each, the totals add up, and the log gains only `replay.finished` events (FR-BOT-4).
+- No request a replayed reply makes is carried out: no goal submitted, no question answered.
+- A turn that held a sensitive result is left out for a hosted candidate and replayed for a local one.
+- `--limit` stops the run at its count, and says how many turns it left.
+- The replay view shows a run's turns side by side, with replies as text.
+
+**Manual check**, in `milestones/CHAT_C.md`: the owner's own chat of a recent week replayed against two local models, and the view read.
+
+**Not part of this release:** reminders for an unanswered escalation, and notifications (the phone release, D-107); enforcing an adapter's declared network (P-35); starting a replay from the dashboard; a pack marking itself sensitive (D-108).
 
 ## Hardening track
 

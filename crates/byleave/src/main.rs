@@ -69,6 +69,14 @@
 //! byleave replays --data DIR [--invocation ID]
 //!     Replay a role invocation, on its recorded responses or another model;
 //!     nothing it proposes is acted on (FR-AUD-1 to FR-AUD-3).
+//! byleave replay --data DIR --chat --since YYYY-MM-DD [--until YYYY-MM-DD]
+//!                --model BINDING [--model BINDING ...] [--limit N]
+//! byleave replays --data DIR --runs | --run ID
+//!     Replay every chatbot turn in the window (UTC days, both included)
+//!     against each candidate, one replay at a time, to compare chat models
+//!     (FR-BOT-4). It says what it will do first. A turn that held sensitive
+//!     content is left out for a hosted candidate (D-108). --limit keeps the
+//!     earliest N turns (50 by default).
 //! byleave verify --data DIR
 //!     Check the log's hash chain (FR-LOG-6), and every device signature in
 //!     it (FR-AUTH-5). With no kernel running it reads the log itself, so it
@@ -85,11 +93,12 @@
 //!     Withdraw the approval of a class 3 action still in its delay.
 //!
 //! The dashboard (stage C, D-93 to D-95):
-//! byleave dashboard --data DIR [--pages DIR] [--no-browser]
+//! byleave dashboard --data DIR [--pages DIR] [--settings FILE] [--no-browser]
 //!     Start the dashboard's server, a program of its own on this computer's
 //!     loopback address, and open the browser with a link that works once.
-//!     --pages serves another folder of pages (D-93); --no-browser prints
-//!     the link instead. On its pages you enter, file and cancel goals and
+//!     --pages serves another folder of pages (D-93); --settings names the
+//!     one file those pages may read and replace (D-111); --no-browser
+//!     prints the link instead. On its pages you enter, file and cancel goals and
 //!     engage the kill switch. A decision made there, an escalation's answer
 //!     or the release of the kill switch, opens `byleave` in a window of its
 //!     own (`byleave answer` or `byleave release` with `--window`), which
@@ -110,6 +119,7 @@ use by_your_leave::sandbox::{self, Sandbox};
 use by_your_leave::state::GoalStatus;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -227,6 +237,11 @@ const USAGE: &str = "usage:
                      | revert SKILL --reason TEXT]
   byleave replay --data DIR INVOCATION [--model BINDING]
   byleave replays --data DIR [--invocation ID]
+  byleave replay --data DIR --chat --since YYYY-MM-DD [--until YYYY-MM-DD]
+                 --model BINDING [--model BINDING ...] [--limit N]
+      Replay every chat turn in the window (UTC days) against each candidate,
+      to compare chat models. Nothing a replayed reply asks for is done.
+  byleave replays --data DIR --runs | --run ID
   byleave verify --data DIR
   byleave device --data DIR [enrol NAME [--recover] | revoke NAME --reason TEXT]
       The owner devices that sign. Enrol the first one, or recover, from a
@@ -234,17 +249,19 @@ const USAGE: &str = "usage:
       decides something is signed with Windows Hello.
   byleave withdraw --data DIR ACTION --reason TEXT
       Withdraw the approval of a class 3 action still in its delay.
-  byleave dashboard --data DIR [--pages DIR] [--no-browser]
+  byleave dashboard --data DIR [--pages DIR] [--settings FILE] [--no-browser]
       Open the dashboard in your browser. A decision made on it opens byleave
       in a window of its own, to show what is decided and sign it.
+      --settings FILE: one JSON file the pages may read and replace.
   byleave pair-phone --data DIR NAME --code-hash HEX [--window]
       Started by the dashboard when you add a phone: signs its pairing.";
 
 /// Flags that take a value.
-const VALUED: [&str; 19] = [
+const VALUED: [&str; 23] = [
     "--under",
     "--code-hash",
     "--pages",
+    "--settings",
     "--spend-micros",
     "--model-calls",
     "--actions",
@@ -261,12 +278,24 @@ const VALUED: [&str; 19] = [
     "--limit",
     "--model",
     "--invocation",
+    "--since",
+    "--until",
+    "--run",
 ];
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
         .position(|a| a == name)
         .and_then(|i| args.get(i + 1).cloned())
+}
+
+/// Every value of a flag given more than once.
+fn flags(args: &[String], name: &str) -> Vec<String> {
+    args.iter()
+        .enumerate()
+        .filter(|(_, a)| *a == name)
+        .filter_map(|(i, _)| args.get(i + 1).cloned())
+        .collect()
 }
 
 fn has(args: &[String], name: &str) -> bool {
@@ -829,8 +858,13 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                 );
             }
             for p in &v.packs {
+                let sensitive = if v.sensitive_packs.contains(&p.pack) {
+                    " (sensitive: reaches no hosted model)"
+                } else {
+                    ""
+                };
                 println!(
-                    "pack `{}`: actions of class {} and above wait for you",
+                    "pack `{}`{sensitive}: actions of class {} and above wait for you",
                     p.pack, p.threshold
                 );
             }
@@ -878,12 +912,26 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
             let [id, answer, ..] = pos.as_slice() else {
                 return Err("usage: byleave answer --data DIR ID ANSWER [--note TEXT]".into());
             };
+            let mut note = flag(args, "--note");
+            // The dashboard hands over no note (D-94): the window it opens
+            // asks for the answer to a need here (D-112).
+            if asks_for_note(answer, note.as_deref(), std::io::stdin().is_terminal()) {
+                println!(
+                    "Your answer to the need. It is given to the role as your answer; type it, \
+                     then press Enter:"
+                );
+                let mut line = String::new();
+                std::io::stdin()
+                    .read_line(&mut line)
+                    .map_err(|e| format!("cannot read your answer: {e}"))?;
+                note = Some(line.trim().to_owned()).filter(|l| !l.is_empty());
+            }
             ask(
                 &data,
                 HumanRequest::Answer {
                     escalation: id.clone(),
                     answer: answer.clone(),
-                    note: flag(args, "--note"),
+                    note,
                 },
             )?;
             println!("answered");
@@ -964,6 +1012,9 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     );
                     if let Some(d) = &p.description {
                         println!("  {d}");
+                    }
+                    if let Some(project) = &p.project {
+                        println!("  project `{project}` for goals submitted without one");
                     }
                 }
             }
@@ -1056,6 +1107,7 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     goal: flag(args, "--goal"),
                     text: flag(args, "--text"),
                     after_seq: number("--after")?,
+                    before_seq: None,
                     limit: number("--limit")?,
                 },
             )?;
@@ -1234,6 +1286,7 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                 );
             }
         },
+        "replay" if has(args, "--chat") => chat_replay(&data, args)?,
         "replay" => {
             let [invocation] = pos.as_slice() else {
                 return Err("usage: byleave replay --data DIR INVOCATION [--model BINDING]".into());
@@ -1246,6 +1299,24 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                 },
             )?;
             print_replay(&r);
+        }
+        "replays" if has(args, "--runs") => {
+            let r = ask(&data, HumanRequest::ReplayRuns { run: None })?;
+            let runs = r.as_array().cloned().unwrap_or_default();
+            if runs.is_empty() {
+                println!("No chat replay runs. Start one with `byleave replay --chat`.");
+            }
+            for run in &runs {
+                print_run(run);
+            }
+        }
+        "replays" if has(args, "--run") => {
+            let Some(id) = flag(args, "--run") else {
+                return Err("usage: byleave replays --data DIR --runs | --run ID".into());
+            };
+            let r = ask(&data, HumanRequest::ReplayRuns { run: Some(id) })?;
+            print_run(&r);
+            print_run_turns(&r);
         }
         "replays" => {
             let r = ask(
@@ -1341,6 +1412,9 @@ fn dashboard(args: &[String]) -> Result<(), String> {
     if let Some(pages) = flag(args, "--pages") {
         cmd.arg("--pages").arg(pages);
     }
+    if let Some(settings) = flag(args, "--settings") {
+        cmd.arg("--settings").arg(settings);
+    }
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1434,10 +1508,70 @@ fn adapter_line(a: &AdapterView) -> String {
         Some([]) => "no network".to_owned(),
         Some(d) => format!("reaches {}", d.join(", ")),
     };
-    format!("{} adapter `{}`{sandboxed}: {network}", a.kind, a.name)
+    let judged = match (a.kind.as_str(), a.local) {
+        ("model", true) => ", local",
+        ("model", false) => ", hosted",
+        _ => "",
+    };
+    format!(
+        "{} adapter `{}`{sandboxed}: {network}{judged}",
+        a.kind, a.name
+    )
 }
 
 /// `1 model call`, `2 model calls`.
+const DAY_MS: i64 = 86_400_000;
+
+/// The start of a `YYYY-MM-DD` day in UTC, in milliseconds since the epoch.
+fn day_start_ms(date: &str) -> Option<i64> {
+    let b = date.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let part = &date[r];
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let (y, m, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days_in = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=days_in).contains(&d) {
+        return None;
+    }
+    // Days from the civil date (H. Hinnant's `days_from_civil`).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146_097 + doe - 719_468) * DAY_MS)
+}
+
+/// The UTC day of `ms`, as `YYYY-MM-DD`.
+fn day_of(ms: i64) -> String {
+    // The civil date from days (H. Hinnant's `civil_from_days`).
+    let z = ms.div_euclid(DAY_MS) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 fn count(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -1539,6 +1673,222 @@ fn print_tree(t: &Value, depth: usize) {
     for child in t["goals"].as_array().into_iter().flatten() {
         print_tree(child, depth + 1);
     }
+}
+
+const CHAT_USAGE: &str = "usage: byleave replay --data DIR --chat --since YYYY-MM-DD \
+     [--until YYYY-MM-DD] --model BINDING [--model BINDING ...] [--limit N]";
+
+/// `byleave replay --chat`: start the run, say what it will do, and follow
+/// it to its end (FR-BOT-4). Stopped meanwhile, the run goes on in the
+/// kernel.
+fn chat_replay(data: &Path, args: &[String]) -> Result<(), String> {
+    let models = flags(args, "--model");
+    if models.is_empty() {
+        return Err(format!(
+            "name a candidate with --model BINDING\n{CHAT_USAGE}"
+        ));
+    }
+    let since = flag(args, "--since")
+        .ok_or_else(|| format!("give the first day with --since YYYY-MM-DD\n{CHAT_USAGE}"))?;
+    let since_ms = day_start_ms(&since)
+        .ok_or_else(|| format!("--since: `{since}` is not a day: write YYYY-MM-DD"))?;
+    let until = flag(args, "--until");
+    let until_ms = match &until {
+        Some(u) => {
+            let start = day_start_ms(u)
+                .ok_or_else(|| format!("--until: `{u}` is not a day: write YYYY-MM-DD"))?;
+            if start < since_ms {
+                return Err(format!("--until {u} is before --since {since}"));
+            }
+            start + DAY_MS - 1
+        }
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0),
+    };
+    let limit = match flag(args, "--limit") {
+        Some(l) => Some(
+            l.parse::<u32>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| format!("--limit: `{l}` is not a number of turns"))?,
+        ),
+        None => None,
+    };
+    let plan = ask(
+        data,
+        HumanRequest::ChatReplay {
+            since_ms,
+            until_ms,
+            models: models.clone(),
+            limit,
+            plan: false,
+        },
+    )?;
+    let n = plan["turns"].as_u64().unwrap_or(0);
+    let named: Vec<String> = models.iter().map(|m| format!("`{m}`")).collect();
+    let against = match named.as_slice() {
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [] => String::new(),
+    };
+    println!(
+        "Replaying {} ({since} to {}) against {against}: about {}.",
+        count(n, "chat turn", "chat turns"),
+        day_of(until_ms),
+        count(
+            plan["calls"].as_u64().unwrap_or(0),
+            "model call",
+            "model calls"
+        )
+    );
+    for m in &models {
+        if let Some(left) = plan["left_out"][m.as_str()].as_u64() {
+            println!(
+                "Left out for `{m}`, which is hosted: {} that held sensitive content.",
+                count(left, "turn", "turns")
+            );
+        }
+    }
+    println!(
+        "Left by --limit: {}.",
+        count(plan["left_by_limit"].as_u64().unwrap_or(0), "turn", "turns")
+    );
+    let Some(id) = plan["run"].as_str() else {
+        println!("Nothing to replay.");
+        return Ok(());
+    };
+    let run = loop {
+        let run = ask(
+            data,
+            HumanRequest::ReplayRuns {
+                run: Some(id.to_owned()),
+            },
+        )?;
+        if run["status"] != "running" {
+            break run;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    };
+    let id = run["id"].as_str().unwrap_or("?");
+    let took = run["ended_ms"].as_i64().unwrap_or(0) - run["time_ms"].as_i64().unwrap_or(0);
+    match run["status"].as_str() {
+        Some("finished") => println!("Run {id} finished in {}.", span(took)),
+        _ => println!(
+            "Run {id} stopped after {}: the kill switch was engaged.",
+            span(took)
+        ),
+    }
+    print_totals(&run);
+    println!("Read it turn by turn: byleave replays --data DIR --run {id}");
+    Ok(())
+}
+
+/// A length of time, as the owner reads it.
+fn span(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    match s {
+        0..60 => format!("{:.1} s", ms.max(0) as f64 / 1000.0),
+        60..3600 => format!("{} min {} s", s / 60, s % 60),
+        _ => format!("{} h {} min", s / 3600, s / 60 % 60),
+    }
+}
+
+/// Each candidate's totals in a run.
+fn print_totals(run: &Value) {
+    for m in run["models"].as_array().into_iter().flatten() {
+        let m = m.as_str().unwrap_or("?");
+        let t = &run["totals"][m];
+        let n = |k: &str| t[k].as_u64().unwrap_or(0);
+        println!(
+            "  `{m}`: {}, {} failed or refused, {} left out, {} tokens, {}",
+            count(n("replies"), "reply", "replies"),
+            n("failed_or_refused"),
+            n("left_out"),
+            n("tokens"),
+            span(n("time_ms") as i64)
+        );
+    }
+}
+
+/// A chat replay run: its window, candidates, status and totals.
+fn print_run(run: &Value) {
+    let models: Vec<String> = run["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| format!("`{}`", m.as_str().unwrap_or("?")))
+        .collect();
+    println!(
+        "Run {}: {} to {}, against {}; {}, started {}",
+        run["id"].as_str().unwrap_or("?"),
+        day_of(run["since_ms"].as_i64().unwrap_or(0)),
+        day_of(run["until_ms"].as_i64().unwrap_or(0)),
+        models.join(", "),
+        run["status"].as_str().unwrap_or("?"),
+        utc_minute(run["time_ms"].as_i64().unwrap_or(0))
+    );
+    print_totals(run);
+}
+
+/// A run's turns: what woke each, how it ended when it ran, and each
+/// candidate's reply or why it has none.
+fn print_run_turns(run: &Value) {
+    for (i, turn) in run["turns"].as_array().into_iter().flatten().enumerate() {
+        println!();
+        println!(
+            "Turn {}, {}",
+            i + 1,
+            utc_minute(turn["time_ms"].as_i64().unwrap_or(0))
+        );
+        let who = match turn["trigger"]["from"].as_str() {
+            Some("owner") => "Owner",
+            _ => "Kernel",
+        };
+        println!(
+            "  {who}: {}",
+            turn["trigger"]["text"].as_str().unwrap_or("")
+        );
+        let recorded = &turn["recorded"];
+        match recorded["reply"].as_str() {
+            Some(text) => println!("  Recorded: {text}"),
+            None => println!(
+                "  Recorded: failed: {}",
+                recorded["failed"].as_str().unwrap_or("")
+            ),
+        }
+        for m in run["models"].as_array().into_iter().flatten() {
+            let m = m.as_str().unwrap_or("?");
+            let c = &turn["candidates"][m];
+            if let Some(text) = c["reply"].as_str() {
+                println!("  `{m}`: {text}");
+                let ops: Vec<&str> = c["requests"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|r| r["op"].as_str().unwrap_or("?"))
+                    .collect();
+                if !ops.is_empty() {
+                    println!("    Not carried out: {}", ops.join(", "));
+                }
+            } else if let Some(e) = c["failed"].as_str() {
+                println!("  `{m}`: failed: {e}");
+            } else if let Some(e) = c["refused"].as_str() {
+                println!("  `{m}`: refused: {e}");
+            } else if c["left_out"].is_string() {
+                println!("  `{m}`: left out: sensitive");
+            } else {
+                println!("  `{m}`: not replayed");
+            }
+        }
+    }
+}
+
+/// A time to the minute, in UTC.
+fn utc_minute(ms: i64) -> String {
+    let in_day = ms.rem_euclid(DAY_MS) / 60_000;
+    format!("{} {:02}:{:02} UTC", day_of(ms), in_day / 60, in_day % 60)
 }
 
 fn print_replay(r: &Value) {
@@ -1673,9 +2023,55 @@ fn open_roots_any(b: &RootBudgets) -> bool {
     b.spend_micros.is_some() || b.model_calls.is_some() || b.actions.is_some()
 }
 
+/// Whether `byleave answer` asks for the note at its console: the answer
+/// `answer` to a need takes one (D-112), and none was given, and someone is
+/// there to type it.
+fn asks_for_note(answer: &str, note: Option<&str>, interactive: bool) -> bool {
+    answer == "answer" && note.is_none() && interactive
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_starts_at_midnight_utc() {
+        assert_eq!(day_start_ms("1970-01-01"), Some(0));
+        assert_eq!(day_start_ms("1970-01-02"), Some(DAY_MS));
+        assert_eq!(day_start_ms("2000-03-01"), Some(951_868_800_000));
+        assert_eq!(day_start_ms("2026-12-14"), Some(1_797_206_400_000));
+        assert_eq!(day_start_ms("2024-02-29"), Some(1_709_164_800_000));
+    }
+
+    #[test]
+    fn a_malformed_or_impossible_day_is_none() {
+        for bad in [
+            "12/07/2026",
+            "2026-13-01",
+            "2026-12",
+            "2026-12-1",
+            "2026-00-10",
+            "2026-02-29",
+            "2025-04-31",
+            "tomorrow",
+            "",
+            "2026-12-14x",
+            "+026-12-14",
+        ] {
+            assert_eq!(day_start_ms(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_time_reads_as_its_utc_day() {
+        assert_eq!(day_of(0), "1970-01-01");
+        assert_eq!(day_of(DAY_MS - 1), "1970-01-01");
+        assert_eq!(day_of(1_797_206_400_000 + 5), "2026-12-14");
+        assert_eq!(day_of(1_709_164_800_000), "2024-02-29");
+        for d in ["2000-02-29", "1999-12-31", "2026-01-01", "2100-03-01"] {
+            assert_eq!(day_of(day_start_ms(d).unwrap()), d);
+        }
+    }
 
     #[test]
     fn a_diff_shows_the_changed_lines_with_two_lines_around_them() {
@@ -1695,5 +2091,16 @@ mod tests {
         assert_eq!(count(1, "model call", "model calls"), "1 model call");
         assert_eq!(count(2, "model call", "model calls"), "2 model calls");
         assert_eq!(count(0, "action", "actions"), "0 actions");
+    }
+
+    /// D-112: the window the dashboard opens asks for the answer to a need,
+    /// and nothing else; a note given, or no console, asks nothing.
+    #[test]
+    fn only_an_answer_to_a_need_without_a_note_at_a_console_asks_for_one() {
+        assert!(super::asks_for_note("answer", None, true));
+        assert!(!super::asks_for_note("answer", Some("rain"), true));
+        assert!(!super::asks_for_note("answer", None, false));
+        assert!(!super::asks_for_note("retry", None, true));
+        assert!(!super::asks_for_note("approve", None, true));
     }
 }

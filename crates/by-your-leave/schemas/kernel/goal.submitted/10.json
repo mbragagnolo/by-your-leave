@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/goal.submitted/10",
+  "title": "goal.submitted",
+  "description": "A goal filed under an open root (D-80). Envelope goal ID is the new goal and its own root; `under` names the open root, whose budgets it counts toward. `project` and `simulate` as in version 2. Version 10 is version 6 with `project_from`: `\"config\"` when the goal named no project and the installation's `pack_projects` gave its pack's (D-113).",
+  "type": "object",
+  "properties": {
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "under": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "simulate": {
+      "type": "boolean"
+    },
+    "project_from": {
+      "enum": [
+        "config"
+      ]
+    }
+  },
+  "required": [
+    "description",
+    "under"
+  ],
+  "additionalProperties": false,
+  "dependentRequired": {
+    "project_from": [
+      "project"
+    ]
+  }
+}

@@ -89,6 +89,15 @@ struct ConfigFile {
     /// The name and email of every commit the kernel makes or causes (D-74).
     #[serde(default)]
     commit_identity: CommitIdentity,
+    /// The packs whose content reaches no hosted model (D-108). Only the
+    /// owner marks one, here; a pack's own `pack.json` cannot.
+    #[serde(default)]
+    sensitive_packs: Vec<String>,
+    /// The project of each pack's goals submitted without one (D-113).
+    /// Only the owner names it, here; a pack's own `pack.json` cannot.
+    /// Values are checked as project names at start.
+    #[serde(default)]
+    pack_projects: BTreeMap<String, serde_json::Value>,
 }
 
 /// The learner as the configuration file gives it (FR-LRN-1): a model or a
@@ -292,6 +301,10 @@ pub struct Config {
     /// The chatbot's limits, when there is a chatbot (D-90). Its role is the
     /// pack `chatbot`'s.
     pub chatbot: Option<ChatbotLimits>,
+    /// The packs the owner marked sensitive (D-108).
+    pub sensitive_packs: BTreeSet<String>,
+    /// The project a pack's goals get when submitted without one (D-113).
+    pub pack_projects: BTreeMap<String, String>,
 }
 
 /// One pack as the kernel runs it (FR-PACK-1): its roles, criteria and
@@ -407,7 +420,7 @@ impl Default for Deadlines {
         Self {
             invocation_s: 15 * 60,
             action_s: 10 * 60,
-            escalation_s: 24 * 60 * 60,
+            escalation_s: 4 * 60 * 60,
             need_s: 24 * 60 * 60,
         }
     }
@@ -425,6 +438,39 @@ pub struct AdapterConfig {
     /// `[]`: no network; left out: not declared.
     #[serde(default)]
     pub network: Option<Vec<String>>,
+}
+
+impl AdapterConfig {
+    /// Whether the adapter is local (D-108): it reaches nothing beyond this
+    /// machine and the owner's mesh.
+    pub fn local(&self) -> bool {
+        self.network
+            .as_ref()
+            .is_some_and(|n| n.iter().all(|d| local_destination(d)))
+    }
+}
+
+/// Whether one `host:port` is on this machine or the owner's mesh (D-108):
+/// `localhost`, `127.0.0.0/8`, `[::1]` or `100.64.0.0/10`. A name is judged
+/// as written; nothing is looked up.
+fn local_destination(destination: &str) -> bool {
+    let host = match destination.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => destination
+            .rsplit_once(':')
+            .map_or(destination, |(host, _)| host),
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(a)) => {
+            let [first, second, ..] = a.octets();
+            a.is_loopback() || (first == 100 && (64..128).contains(&second))
+        }
+        Ok(std::net::IpAddr::V6(a)) => a.is_loopback(),
+        Err(_) => false,
+    }
 }
 
 /// A background program an adapter needs, such as a local model server
@@ -495,6 +541,190 @@ impl Price {
             )
             + rate(r.output_tokens, self.output_micros_per_mtok);
         u64::try_from(total.div_ceil(1_000_000)).unwrap_or(u64::MAX)
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::Deadlines;
+
+    /// D-109: an escalation waits 4 hours unless the installation or its pack
+    /// says otherwise.
+    #[test]
+    fn an_escalation_waits_four_hours_by_default() {
+        assert_eq!(Deadlines::default().escalation_s, 4 * 60 * 60);
+    }
+}
+
+/// The configuration's `pack_projects` (D-113), checked: each key a loaded
+/// pack, each value a project name, as a goal's `project` must be.
+fn pack_projects<T>(
+    raw: &BTreeMap<String, serde_json::Value>,
+    packs: &BTreeMap<String, T>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut checked = BTreeMap::new();
+    for (pack, project) in raw {
+        if !packs.contains_key(pack) {
+            return Err(format!(
+                "config: `pack_projects` names pack `{pack}`, which is not loaded"
+            ));
+        }
+        match project.as_str() {
+            Some(p) if crate::kernel::valid_project_name(p) => {
+                checked.insert(pack.clone(), p.to_owned());
+            }
+            _ => {
+                return Err(format!(
+                    "config: `pack_projects` gives pack `{pack}` {project}, which is not a \
+                     project name: a project is one plain folder name"
+                ));
+            }
+        }
+    }
+    Ok(checked)
+}
+
+#[cfg(test)]
+mod pack_projects_tests {
+    use super::pack_projects;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    fn raw(v: Value) -> BTreeMap<String, Value> {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn packs() -> BTreeMap<String, ()> {
+        BTreeMap::from([("studio".to_owned(), ()), ("notes".to_owned(), ())])
+    }
+
+    #[test]
+    fn a_loaded_pack_and_a_project_name_are_kept() {
+        let got = pack_projects(&raw(json!({ "studio": "rain" })), &packs()).unwrap();
+        assert_eq!(got, BTreeMap::from([("studio".into(), "rain".into())]));
+        assert!(pack_projects(&raw(json!({})), &packs()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_pack_not_loaded_is_refused_naming_the_key_and_the_pack() {
+        let e = pack_projects(&raw(json!({ "garden": "rain" })), &packs()).unwrap_err();
+        assert!(e.contains("pack_projects") && e.contains("garden"), "{e}");
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_project_name_is_refused_naming_the_key_and_the_pack() {
+        for bad in [
+            json!("rain/assets"),
+            json!(".."),
+            json!(""),
+            json!("con"),
+            json!(42),
+            json!(null),
+        ] {
+            let e = pack_projects(&raw(json!({ "studio": bad })), &packs()).unwrap_err();
+            assert!(
+                e.contains("pack_projects") && e.contains("studio"),
+                "{bad}: {e}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod sensitive_tests {
+    use super::{AdapterConfig, Config};
+    use serde_json::json;
+
+    fn adapter(network: Option<&[&str]>) -> AdapterConfig {
+        AdapterConfig {
+            command: "a".into(),
+            needs: Vec::new(),
+            network: network.map(|n| n.iter().map(|s| (*s).to_owned()).collect()),
+        }
+    }
+
+    /// D-108, as the owner settled it in #69: local when every destination
+    /// is loopback or on the mesh (`100.64.0.0/10`); `[]` reaches nothing.
+    #[test]
+    fn an_adapter_is_local_only_when_every_destination_is_loopback_or_the_mesh() {
+        for local in [
+            &["localhost:11434"][..],
+            &["LOCALHOST:1"],
+            &["127.0.0.1:8080"],
+            &["127.200.3.4:1"],
+            &["[::1]:8080"],
+            &["100.64.0.0:1", "100.127.255.255:2"],
+            &["localhost:1", "100.100.1.2:8080"],
+            &[],
+        ] {
+            assert!(adapter(Some(local)).local(), "{local:?}");
+        }
+        for hosted in [
+            &["api.example.com:443"][..],
+            &["192.168.1.5:8080"],
+            &["10.0.0.1:80"],
+            &["100.63.255.255:1"],
+            &["100.128.0.1:1"],
+            &["localtest.me:80"],
+            &["localhost:8080", "api.example.com:443"],
+            &["[2001:db8::1]:443"],
+        ] {
+            assert!(!adapter(Some(hosted)).local(), "{hosted:?}");
+        }
+        assert!(!adapter(None).local(), "not declared");
+    }
+
+    fn installation(
+        sensitive: &[&str],
+        role_model: &str,
+        pack_role: Option<&str>,
+    ) -> Result<Config, String> {
+        let mut roles = vec![
+            json!({ "name": "writer", "model": role_model, "instructions": "w",
+            "subscribes": ["goal.submitted"], "output_schema": { "type": "object" } }),
+        ];
+        if let Some(h) = pack_role {
+            roles.push(json!({ "name": "helper", "handler": h, "subscribes": ["goal.submitted"] }));
+        }
+        let price = json!({ "input_micros_per_mtok": 0, "output_micros_per_mtok": 0 });
+        Config::parse(
+            &json!({
+                "pack": "p",
+                "sensitive_packs": sensitive,
+                "adapters": { "near": { "command": "a", "network": ["localhost:1"] },
+                              "far": { "command": "a", "network": ["api.example.com:443"] } },
+                "models": { "l": { "adapter": "near", "settings": {}, "price": price },
+                            "h": { "adapter": "far", "settings": {}, "price": price } },
+                "roles": roles
+            })
+            .to_string(),
+        )
+    }
+
+    #[test]
+    fn a_sensitive_pack_s_model_role_on_a_hosted_adapter_is_refused_naming_both() {
+        let e = installation(&["p"], "h", None).unwrap_err();
+        assert!(
+            e.contains("writer") && e.contains("`h`") && e.contains("far"),
+            "{e}"
+        );
+        assert!(installation(&["p"], "l", None).is_ok());
+        assert!(installation(&[], "h", None).is_ok());
+    }
+
+    #[test]
+    fn the_gateway_refuses_a_sensitive_pack_s_call_on_a_hosted_binding() {
+        let c = installation(&["p"], "l", None).unwrap();
+        assert!(c.sensitive_refusal("p", "writer", "h").is_some());
+        assert!(c.sensitive_refusal("p", "writer", "l").is_none());
+        let c = installation(&[], "h", None).unwrap();
+        assert!(c.sensitive_refusal("p", "writer", "h").is_none());
+    }
+
+    #[test]
+    fn sensitive_packs_naming_a_pack_not_loaded_is_refused() {
+        let e = installation(&["p", "q"], "l", None).unwrap_err();
+        assert!(e.contains("`q`"), "{e}");
     }
 }
 
@@ -975,6 +1205,8 @@ impl Config {
             learn_after_failures: 0,
             commit_identity: file.commit_identity,
             chatbot: None,
+            sensitive_packs: file.sensitive_packs.iter().cloned().collect(),
+            pack_projects: BTreeMap::new(),
         };
         config.check()?;
         if names.iter().any(|n| n == ORCHESTRATOR) {
@@ -1023,6 +1255,16 @@ impl Config {
                 config.packs.insert(name, pack);
             }
         }
+        if let Some(missing) = file
+            .sensitive_packs
+            .iter()
+            .find(|n| !config.packs.contains_key(n.as_str()))
+        {
+            return Err(format!(
+                "config: `sensitive_packs` names pack `{missing}`, which is not loaded"
+            ));
+        }
+        config.pack_projects = pack_projects(&file.pack_projects, &config.packs)?;
         if let Some(o) = file.orchestrator {
             let pack = config.orchestrator_pack(o, base)?;
             config.packs.insert(ORCHESTRATOR.into(), pack);
@@ -1413,6 +1655,29 @@ impl Config {
         Ok(())
     }
 
+    /// Whether the model binding `model` runs on a local adapter (D-108).
+    pub fn model_local(&self, model: &str) -> bool {
+        self.models
+            .get(model)
+            .and_then(|b| self.adapters.get(&b.adapter))
+            .is_some_and(AdapterConfig::local)
+    }
+
+    /// Why a sensitive pack's role may not call `model` (D-108).
+    pub fn sensitive_refusal(&self, pack: &str, role: &str, model: &str) -> Option<String> {
+        if !self.sensitive_packs.contains(pack) {
+            return None;
+        }
+        let adapter = &self.models.get(model)?.adapter;
+        if self.adapters.get(adapter).is_some_and(AdapterConfig::local) {
+            return None;
+        }
+        Some(format!(
+            "role `{role}` of sensitive pack `{pack}` (D-108) is bound to `{model}`, whose \
+             adapter `{adapter}` is hosted: bind it to a local model"
+        ))
+    }
+
     /// What holds for one pack: its roles, criteria and limits.
     fn check_pack(&self, pack: &Pack) -> Result<(), String> {
         Scope::pack(&pack.name).map_err(|e| format!("config: {e}"))?;
@@ -1435,6 +1700,11 @@ impl Config {
                         "config: role `{r}` names unknown model `{}`",
                         role.model
                     ));
+                }
+                (None, false) => {
+                    if let Some(e) = self.sensitive_refusal(&pack.name, r, &role.model) {
+                        return Err(format!("config: {e}"));
+                    }
                 }
                 _ => {}
             }

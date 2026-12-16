@@ -58,6 +58,7 @@ use crate::tools::Registry;
 
 mod authority;
 mod chat;
+mod chat_replay;
 mod console;
 mod earlier;
 mod learner;
@@ -66,6 +67,7 @@ mod phones;
 mod replay;
 mod retention;
 mod sampling;
+mod sensitive;
 mod tool_box;
 
 #[derive(Debug, thiserror::Error)]
@@ -237,6 +239,11 @@ pub enum Command {
         outcome: replay::ReplayOutcome,
         reply: Sender<HumanResponse>,
     },
+    /// From the thread of a chat replay run's replay (FR-BOT-4): its
+    /// outcome, or none if the replay stopped without one.
+    ChatRunReplayDone {
+        outcome: Option<replay::ReplayOutcome>,
+    },
     /// From a tool run's thread: the adapter's reply, and the project syncs
     /// it took (D-44).
     ToolDone {
@@ -285,6 +292,8 @@ const REWORK: &str = "rework ";
 /// may try another way (B-27); `stop` rejects the action and stops the goal
 /// (#59).
 const ACTION_ANSWERS: [&str; 3] = ["approve", "reject", "stop"];
+/// The answers to a need the orchestrator could not route (D-112).
+const NEED_ANSWERS: [&str; 3] = ["answer", "retry", "stop"];
 
 #[derive(Debug, Clone, PartialEq)]
 enum Hook {
@@ -412,6 +421,9 @@ pub struct Kernel {
     /// While a signed operation runs: the signature it was made under, for
     /// the event that records the decision (FR-AUTH-5).
     signed: Option<Value>,
+    /// The chat replay run in hand (FR-BOT-4), one at a time. In memory: a
+    /// restart stops it.
+    chat_run: Option<chat_replay::ChatRun>,
     _lock: File,
 }
 
@@ -601,6 +613,7 @@ impl Kernel {
             versioning_guard,
             challenges: BTreeMap::new(),
             signed: None,
+            chat_run: None,
             _lock: lock,
         };
         kernel.register_tools()?;
@@ -795,20 +808,23 @@ impl Kernel {
                 )?;
             }
         }
-        let models: Vec<(String, Option<Vec<String>>)> = self
+        let models: Vec<(String, Option<Vec<String>>, bool)> = self
             .config
             .adapters
             .iter()
-            .map(|(name, a)| (name.clone(), a.network.clone()))
+            .map(|(name, a)| (name.clone(), a.network.clone(), a.local()))
             .collect();
-        for (name, network) in models {
+        for (name, network, local) in models {
             if self.state.model_adapters.get(&name) != Some(&network) {
-                self.append(NewEvent::new(
-                    "model_adapter.registered",
-                    Scope::Kernel,
-                    Actor::Kernel,
-                    json!({ "name": name, "network": network }),
-                ))?;
+                self.append(
+                    NewEvent::new(
+                        "model_adapter.registered",
+                        Scope::Kernel,
+                        Actor::Kernel,
+                        json!({ "name": name, "network": network, "local": local }),
+                    )
+                    .schema_version(2),
+                )?;
             }
         }
         Ok(())
@@ -821,12 +837,14 @@ impl Kernel {
             kind: "tool".into(),
             sandbox: a.sandbox,
             network: a.network.clone(),
+            local: false,
         });
         let models = self.config.adapters.iter().map(|(name, a)| AdapterView {
             name: name.clone(),
             kind: "model".into(),
             sandbox: false,
             network: a.network.clone(),
+            local: a.local(),
         });
         tools.chain(models).collect()
     }
@@ -879,18 +897,20 @@ impl Kernel {
         let pack = &self.config.packs[name];
         let version = pack.version.clone();
         let limits = pack.limits.clone();
-        if self.state.packs.get(name) == Some(&(version.clone(), limits.clone())) {
+        let sensitive = self.config.sensitive_packs.contains(name);
+        if self.state.packs.get(name) == Some(&(version.clone(), limits.clone()))
+            && self.state.sensitive_packs.contains(name) == sensitive
+        {
             return Ok(false);
         }
-        let event = self.under_signature(
-            NewEvent::new(
-                "pack.loaded",
-                pack.scope(),
-                Actor::Kernel,
-                json!({ "name": name, "version": version, "limits": limits }),
-            ),
-            2,
-        );
+        let event = NewEvent::new(
+            "pack.loaded",
+            pack.scope(),
+            Actor::Kernel,
+            json!({ "name": name, "version": version, "limits": limits, "sensitive": sensitive }),
+        )
+        .schema_version(3);
+        let event = self.under_signature(event, 3);
         self.append(event)?;
         Ok(true)
     }
@@ -1014,15 +1034,19 @@ impl Kernel {
         }
         let goal = GoalId::new();
         let mut payload = json!({ "description": description });
+        let (project, from_config) = self.goal_project(&scope, project);
         if let Some(p) = project {
             payload["project"] = json!(p);
+        }
+        if from_config {
+            payload["project_from"] = json!("config");
         }
         if simulate {
             payload["simulate"] = json!(true);
         }
         self.append(
             NewEvent::new("goal.submitted", scope, actor, payload)
-                .schema_version(2)
+                .schema_version(if from_config { 8 } else { 2 })
                 .in_goal(goal, goal),
         )?;
         Ok(goal)
@@ -1076,6 +1100,31 @@ impl Kernel {
                     let _ = reply.send(HumanResponse::Error { message });
                 }
             },
+            // A chat replay run goes on replay by replay, on threads; the
+            // owner is answered once it has begun, and reads its end from
+            // its record.
+            Command::Human {
+                request:
+                    HumanRequest::ChatReplay {
+                        since_ms,
+                        until_ms,
+                        models,
+                        limit,
+                        plan: false,
+                    },
+                reply,
+                ..
+            } => match self.start_chat_run(since_ms, until_ms, &models, limit) {
+                Ok(plan) => {
+                    if !plan["run"].is_null() {
+                        self.drive_chat_run();
+                    }
+                    let _ = reply.send(HumanResponse::Ok { result: plan });
+                }
+                Err(message) => {
+                    let _ = reply.send(HumanResponse::Error { message });
+                }
+            },
             Command::Human {
                 request,
                 reply,
@@ -1116,8 +1165,24 @@ impl Kernel {
                 };
                 let _ = reply.send(response);
             }
+            Command::ChatRunReplayDone { outcome } => {
+                self.chat_run_replayed(outcome);
+                self.drive_chat_run();
+            }
         }
         Ok(())
+    }
+
+    /// Start the chat replay run's next replay on its own thread, whose
+    /// outcome comes back as a command; or end the run.
+    fn drive_chat_run(&mut self) {
+        if let chat_replay::RunStep::Replaying(rx) = self.chat_run_step() {
+            let tx = self.commands_tx.clone();
+            std::thread::spawn(move || {
+                let outcome = rx.recv().ok();
+                let _ = tx.send(Command::ChatRunReplayDone { outcome });
+            });
+        }
     }
 
     fn drain_queue(&mut self) -> Result<(), KernelError> {
@@ -1273,9 +1338,9 @@ impl Kernel {
                 s.questions
                     .get(&subject)
                     .is_some_and(|q| q.answered.is_none())
-                    || s.reviews
-                        .get(&subject)
-                        .is_some_and(|r| r.answered.is_none())
+                    || s.reviews.get(&subject).is_some_and(|r| {
+                        r.answered.is_none() && r.need.is_none_or(|n| self.need_open(n))
+                    })
             }
         };
         if !waiting {
@@ -1289,8 +1354,14 @@ impl Kernel {
             "timer.fired",
             json!({ "timer_id": t.timer_id }),
         ))?;
-        let hours = self.config.deadlines.escalation_s as f64 / 3600.0;
-        let reason = format!("no answer from the human within {hours} hours (D-36)");
+        // The deadline the timer was set for: the pack's, or the
+        // installation's for the kernel's own escalations.
+        let after = self
+            .pack_of(&set)
+            .map_or(self.config.deadlines.escalation_s, |p| {
+                p.deadlines.escalation_s
+            });
+        let reason = deadline_reason(after);
         let about_failed_task = self
             .state
             .reviews
@@ -1322,13 +1393,13 @@ impl Kernel {
         if cause.scope.as_str() == CHATBOT && cause.goal.is_none() {
             return self.chat_failed(cause, reason);
         }
-        // The orchestrator could not route a need: the need is not met, and
-        // the role that had it goes on (D-48).
+        // The orchestrator could not route a need: the human is asked what
+        // to do with it, and the role waits (D-112, amends D-48).
         if cause.scope.as_str() == ORCHESTRATOR
             && let Some(need) = self.need_routed_by(cause)
         {
             let reason = format!("the orchestrator could not route it: {reason}");
-            return self.resume_need(need, cause, false, vec![], Some(reason));
+            return self.ask_about_need(need, cause, &reason);
         }
         let in_task = cause.goal.is_some_and(|g| g.task_id.is_some());
         let event_type = if in_task {
@@ -1849,7 +1920,9 @@ impl Kernel {
                     Some(need) => s.needs.get(&need).is_none_or(|n| n.resumed.is_some()),
                     None => r.goal.is_some_and(|g| self.goal_finished(g.goal_id)),
                 });
-                settled || (r.is_some() && n > 0 && self.ready_items(event).is_empty())
+                settled
+                    || s.need_asked.contains(&event.id)
+                    || (r.is_some() && n > 0 && self.ready_items(event).is_empty())
             }
             Hook::Settle => {
                 let Some(goal) = event.goal.map(|g| g.goal_id) else {
@@ -2139,7 +2212,41 @@ impl Kernel {
         if self.goal_finished(goal.goal_id) {
             return Ok(());
         }
+        // An action rejected because nobody answered by its deadline ends
+        // its line of work: the task fails and the human is asked about it,
+        // and the role is not invoked again (D-109). Done here, from the
+        // rejection, so that a restart between the two still fails it.
+        if event.event_type == "action.rejected" && self.rejected_at_deadline(event)? {
+            let task_failed = goal
+                .task_id
+                .and_then(|t| self.state.tasks.get(&t))
+                .is_some_and(|t| t.failed.is_some());
+            if task_failed {
+                return Ok(());
+            }
+            let reason = event.payload["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            return self.fail(event, reason);
+        }
         self.invoke_again(event, &role, goal)
+    }
+
+    /// Whether `rejected` (an `action.rejected`) came from an escalation's
+    /// deadline: its cause is that timer's `timer.fired`.
+    fn rejected_at_deadline(&self, rejected: &Event) -> Result<bool, KernelError> {
+        let Some(cause) = rejected.caused_by else {
+            return Ok(false);
+        };
+        let Some(fired) = self.log.get(cause)? else {
+            return Ok(false);
+        };
+        Ok(fired.event_type == "timer.fired"
+            && fired
+                .caused_by
+                .and_then(|set| self.state.timers.get(&set))
+                .is_some_and(|t| t.purpose == ESCALATION_DEADLINE))
     }
 
     /// Invoke `role` again toward `goal`, caused by `event`, unless the goal
@@ -2448,7 +2555,7 @@ impl Kernel {
         match proposal {
             Ok(Proposal::Work(output)) => match validate(&role.work_schema(), &output) {
                 Ok(()) if role.chats => self.chat_reply(&invoked, actor, &output),
-                Ok(()) if role.routes => match self.route_errors(&output) {
+                Ok(()) if role.routes => match self.route_errors(&invoked, &output)? {
                     errors if errors.is_empty() => {
                         self.append(
                             role_event(&invoked, actor, "goals.routed", output).schema_version(2),
@@ -2521,10 +2628,18 @@ impl Kernel {
     /// What the schema cannot say about a routing: each goal is for a pack
     /// that is loaded, and names a plain project if any (D-46); the ids are
     /// unique, and `after` names other goals of the list with no cycle
-    /// (D-79).
-    fn route_errors(&self, routing: &Value) -> Vec<String> {
+    /// (D-79). A sensitive pack's need goes only to sensitive packs (D-108).
+    fn route_errors(&self, invoked: &Event, routing: &Value) -> Result<Vec<String>, KernelError> {
         let mut errors = Vec::new();
         let goals = routing["goals"].as_array().cloned().unwrap_or_default();
+        if let Some(need) = self.need_routed_by(invoked)
+            && let Some(blocked) = self.log.get(need)?
+            && self.sensitive_pack(blocked.scope.as_str())
+        {
+            errors.extend(sensitive::sensitive_need_errors(&goals, &|p| {
+                self.sensitive_pack(p)
+            }));
+        }
         let mut ids = HashSet::new();
         for g in &goals {
             if let Some(id) = g["id"].as_str()
@@ -2547,7 +2662,7 @@ impl Kernel {
                 errors.push(format!("`{p}` is not a project name"));
             }
         }
-        errors
+        Ok(errors)
     }
 
     /// The need an orchestrator's event is routing, if it routes one.
@@ -2558,8 +2673,7 @@ impl Kernel {
         } else {
             event.caused_by.filter(|c| s.invocations.contains_key(c))
         }?;
-        let trigger = s.invocations[&inv].trigger;
-        s.needs.contains_key(&trigger).then_some(trigger)
+        s.need_of_trigger(s.invocations[&inv].trigger)
     }
 
     /// Wake the orchestrator on a need (D-48): its invocation is in the
@@ -2575,6 +2689,17 @@ impl Kernel {
                 false,
                 vec![],
                 Some("there is no orchestrator to route it".into()),
+            );
+        }
+        if self.sensitive_pack(blocked.scope.as_str())
+            && self.hosted_pack(self.config.orchestrator())
+        {
+            return self.resume_need(
+                blocked.id,
+                blocked,
+                false,
+                vec![],
+                Some(sensitive::LOCAL_ORCHESTRATOR_ONLY.into()),
             );
         }
         let mut new = NewEvent::new(
@@ -2619,6 +2744,8 @@ impl Kernel {
         };
         if let Some((why, need)) = stop {
             return match need {
+                // No pack can meet it: only the human can (D-112).
+                Some(need) if proposals.is_empty() => self.ask_about_need(need, routed, &why),
                 Some(need) => self.resume_need(need, routed, false, vec![], Some(why)),
                 None => {
                     let mut new = kernel_event(routed, "goal.failed", json!({ "reason": why }));
@@ -2696,26 +2823,33 @@ impl Kernel {
             if ordered {
                 payload["item"] = json!(n);
             }
-            let project = g["project"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| parent.as_ref().and_then(|p| p.project.clone()));
+            // The routing's project, else the pack's configured one
+            // (D-113), else the parent's.
+            let scope = Scope::pack(pack)?;
+            let (project, from_config) = match self.goal_project(&scope, g["project"].as_str()) {
+                (None, _) => (parent.as_ref().and_then(|p| p.project.clone()), false),
+                named => named,
+            };
             if let Some(p) = project {
                 payload["project"] = json!(p);
+            }
+            if from_config {
+                payload["project_from"] = json!("config");
             }
             if parent.as_ref().is_some_and(|p| p.simulate) {
                 payload["simulate"] = json!(true);
             }
+            let version = match (ordered, from_config) {
+                (false, false) => 3,
+                (true, false) => 7,
+                (false, true) => 9,
+                (true, true) => 11,
+            };
             self.append(
-                NewEvent::new(
-                    "goal.submitted",
-                    Scope::pack(pack)?,
-                    Actor::Orchestrator,
-                    payload,
-                )
-                .schema_version(if ordered { 7 } else { 3 })
-                .in_goal(ctx.root_goal_id, GoalId::new())
-                .caused_by(routed.id),
+                NewEvent::new("goal.submitted", scope, Actor::Orchestrator, payload)
+                    .schema_version(version)
+                    .in_goal(ctx.root_goal_id, GoalId::new())
+                    .caused_by(routed.id),
             )?;
         }
         Ok(())
@@ -2861,6 +2995,20 @@ impl Kernel {
         outcomes: Vec<Value>,
         reason: Option<String>,
     ) -> Result<(), KernelError> {
+        self.resume_need_with(need, cause, met, outcomes, reason, None)
+    }
+
+    /// Resume the task blocked on `need`, with the human's `answer` when
+    /// they answered it themselves (`task.resumed` version 3, D-112).
+    fn resume_need_with(
+        &mut self,
+        need: EventId,
+        cause: &Event,
+        met: bool,
+        outcomes: Vec<Value>,
+        reason: Option<String>,
+        answer: Option<&str>,
+    ) -> Result<(), KernelError> {
         let Some(n) = self.state.needs.get(&need).cloned() else {
             return Ok(());
         };
@@ -2874,17 +3022,136 @@ impl Kernel {
         if let Some(r) = reason {
             payload["reason"] = json!(r);
         }
+        if let Some(a) = answer {
+            payload["answer"] = json!(a);
+        }
         let mut new = NewEvent::new(
             "task.resumed",
             blocked.scope.clone(),
             Actor::Kernel,
             payload,
         )
-        .schema_version(2)
+        .schema_version(if answer.is_some() { 3 } else { 2 })
         .caused_by(cause.id);
         new.goal = n.goal;
         self.append(new)?;
         Ok(())
+    }
+
+    /// Whether a need is still open: not resumed, not timed out, and its
+    /// goal not finished.
+    fn need_open(&self, need: EventId) -> bool {
+        self.state.needs.get(&need).is_some_and(|n| {
+            n.resumed.is_none()
+                && n.timed_out.is_none()
+                && n.goal.is_none_or(|g| !self.goal_finished(g.goal_id))
+        })
+    }
+
+    /// The orchestrator could not route `need` (D-112): it failed, or no
+    /// pack can meet the need. Ask the human, in the task's pack and goal,
+    /// whether to answer it, retry the routing or stop the goal. The role
+    /// is not invoked while the question waits. Once per `cause`.
+    fn ask_about_need(
+        &mut self,
+        need: EventId,
+        cause: &Event,
+        reason: &str,
+    ) -> Result<(), KernelError> {
+        if self.state.need_asked.contains(&cause.id) || !self.need_open(need) {
+            return Ok(());
+        }
+        let Some(n) = self.state.needs.get(&need).cloned() else {
+            return Ok(());
+        };
+        let Some(blocked) = self.log.get(need)? else {
+            return Ok(());
+        };
+        let task = n
+            .goal
+            .and_then(|g| g.task_id)
+            .and_then(|t| self.state.tasks.get(&t))
+            .map_or_else(
+                || format!("role `{}`", n.role),
+                |t| format!("task `{}` ({})", t.item, t.role),
+            );
+        // The need and the reason are quoted apart from the kernel's own
+        // question (D-96).
+        let question = format!(
+            "The orchestrator could not route a need of {task}, quoted with the reason. \
+             Answer it yourself (`answer`, with a note: the note is given to the role as \
+             the answer), retry the routing (`retry`), or stop the goal (`stop`)?"
+        );
+        let mut new = NewEvent::new(
+            "escalation.raised",
+            blocked.scope.clone(),
+            Actor::Kernel,
+            json!({
+                "question": question,
+                "quoted": [n.text, reason],
+                "options": NEED_ANSWERS,
+                "need": need.to_string(),
+            }),
+        )
+        .schema_version(5)
+        .caused_by(cause.id);
+        new.goal = n.goal;
+        self.append(new)?;
+        Ok(())
+    }
+
+    /// The human's answer about a need the orchestrator could not route
+    /// (D-112): resume the task with their answer, invoke the orchestrator
+    /// again, or stop the goal.
+    fn answer_need(&mut self, answered: &Event, need: EventId) -> Result<(), KernelError> {
+        if !self.need_open(need) {
+            return Ok(());
+        }
+        let note = answered.payload["note"].as_str();
+        match answered.payload["answer"].as_str() {
+            Some("answer") => {
+                let Some(note) = note else { return Ok(()) };
+                self.resume_need_with(need, answered, true, vec![], None, Some(note))
+            }
+            Some("retry") => {
+                let Some(goal) = self.state.needs.get(&need).and_then(|n| n.goal) else {
+                    return Ok(());
+                };
+                // The orchestrator's invocations count against the goal's
+                // cap, as its first one did.
+                let used = self
+                    .state
+                    .thread_invocations
+                    .get(&goal.thread())
+                    .copied()
+                    .unwrap_or(0);
+                let max = self
+                    .pack_of(answered)
+                    .map_or(self.config.max_invocations_per_goal, |p| {
+                        p.max_invocations_per_goal
+                    });
+                if used >= max {
+                    return self.fail(
+                        answered,
+                        format!("the goal used its {max} role invocations without finishing"),
+                    );
+                }
+                let mut new = NewEvent::new(
+                    "role.invoked",
+                    Scope::pack(ORCHESTRATOR)?,
+                    Actor::Kernel,
+                    json!({ "role": ORCHESTRATOR, "attempt": 1 }),
+                )
+                .caused_by(answered.id);
+                new.goal = Some(goal);
+                self.append(new)?;
+                Ok(())
+            }
+            _ => self.stop_goal(
+                answered,
+                note.unwrap_or("the human stopped it: the orchestrator could not route a need"),
+            ),
+        }
     }
 
     /// A need's deadline: unless it is settled, the task times out and
@@ -3251,6 +3518,7 @@ impl Kernel {
                         .and_then(|r| r.2["outcomes"].as_array().cloned())
                         .unwrap_or_default(),
                     reason: resumed.and_then(|r| r.2["reason"].as_str().map(str::to_owned)),
+                    answer: resumed.and_then(|r| r.2["answer"].as_str().map(str::to_owned)),
                 });
             }
         }
@@ -3274,9 +3542,10 @@ impl Kernel {
         let (goals_before, earlier_goals) = if role.routes {
             (vec![], vec![])
         } else {
+            let hosted = self.hosted_role(role);
             (
-                self.goals_before(inv.goal)?,
-                self.earlier_goals_context(inv.goal)?,
+                self.goals_before(inv.goal, hosted)?,
+                self.earlier_goals_context(inv.goal, hosted)?,
             )
         };
         let mut skills = Vec::new();
@@ -3335,10 +3604,12 @@ impl Kernel {
     /// results, in the routing's order, each with its `id` in the routing,
     /// its handle to ask for the whole result with (D-86), its pack, its
     /// description and its work. Names and handles only, no identifiers
-    /// (FR-ROLE-2).
+    /// (FR-ROLE-2). To a hosted role, a sensitive pack's goal is given
+    /// without its work, marked `withheld` (D-108).
     fn goals_before(
         &self,
         goal: Option<crate::log::GoalContext>,
+        hosted: bool,
     ) -> Result<Vec<Value>, KernelError> {
         let mut out = Vec::new();
         for (handle, before, p) in self.predecessors(goal)? {
@@ -3348,6 +3619,11 @@ impl Kernel {
                 "pack": p["pack"],
                 "description": p["description"],
             });
+            if hosted && self.sensitive_pack(p["pack"].as_str().unwrap_or_default()) {
+                entry["withheld"] = json!("sensitive");
+                out.push(entry);
+                continue;
+            }
             // A result that expired under retention (D-60) is reported as
             // expired, not as no work, as for an earlier goal (D-81). A
             // long one is cut, and the cut is marked (D-86).
@@ -3446,8 +3722,17 @@ impl Kernel {
             let l = &self.live[&id];
             (l.calls, l.role.clone(), l.pack.clone())
         };
-        if self.handlers.contains_key(&(pack, role.name.clone())) {
+        if self
+            .handlers
+            .contains_key(&(pack.clone(), role.name.clone()))
+        {
             return self.finish_invocation(id, Err(vec!["a handler makes no model calls".into()]));
+        }
+        if let Some(refused) = self
+            .config
+            .sensitive_refusal(&pack, &role.name, &role.model)
+        {
+            return self.finish_invocation(id, Err(vec![refused]));
         }
         if index >= self.config.max_model_calls_per_invocation as usize {
             let max = self.config.max_model_calls_per_invocation;
@@ -4376,6 +4661,13 @@ impl Kernel {
     }
 
     fn apply_answer(&mut self, answered: &Event) -> Result<(), KernelError> {
+        let need = answered
+            .caused_by
+            .and_then(|c| self.state.reviews.get(&c))
+            .and_then(|r| r.need);
+        if let Some(need) = need {
+            return self.answer_need(answered, need);
+        }
         let sandbox = answered
             .caused_by
             .and_then(|c| self.state.reviews.get(&c))
@@ -4595,11 +4887,29 @@ impl Kernel {
         };
         let operation = operation_name(&request);
         match request {
+            HumanRequest::GoalEvents { goal }
+                if self.hosted_caller(client)
+                    && goal.parse::<GoalId>().is_ok_and(|g| self.sensitive_goal(g)) =>
+            {
+                self.refuse(
+                    client,
+                    operation,
+                    sensitive::SENSITIVE_GOAL.into(),
+                    Some(goal),
+                )
+            }
             HumanRequest::Status
             | HumanRequest::Escalations
             | HumanRequest::GoalResult { .. }
-            | HumanRequest::GoalEvents { .. }
-            | HumanRequest::Packs => self.human_op(request),
+            | HumanRequest::GoalEvents { .. } => {
+                let answer = self.human_op(request.clone())?;
+                Ok(if self.hosted_caller(client) {
+                    self.withheld_from_hosted(&request, answer)
+                } else {
+                    answer
+                })
+            }
+            HumanRequest::Packs => self.human_op(request),
             HumanRequest::SubmitGoal {
                 description,
                 project,
@@ -5104,12 +5414,14 @@ impl Kernel {
                 goal,
                 text,
                 after_seq,
+                before_seq,
                 limit,
             } => self.search_log(
                 event_type.as_deref(),
                 goal.as_deref(),
                 text.as_deref(),
                 after_seq,
+                before_seq,
                 limit,
             ),
             HumanRequest::Trace { event } => self.trace(&event),
@@ -5134,6 +5446,20 @@ impl Kernel {
                 self.replay_now(&invocation, model.as_deref())
             }
             HumanRequest::Replays { invocation } => self.replays(invocation.as_deref()),
+            HumanRequest::ChatReplay {
+                since_ms,
+                until_ms,
+                models,
+                limit,
+                plan,
+            } => {
+                if plan {
+                    self.chat_replay_plan(since_ms, until_ms, &models, limit)
+                } else {
+                    self.chat_replay_now(since_ms, until_ms, &models, limit)
+                }
+            }
+            HumanRequest::ReplayRuns { run } => self.replay_runs(run.as_deref()),
             HumanRequest::Verify => self
                 .log
                 .verify()
@@ -5409,6 +5735,16 @@ impl Kernel {
                     r.options.join(", ")
                 )));
             }
+            if let Some(need) = r.need {
+                if !self.need_open(need) {
+                    return Err(bad("that need is already settled"));
+                }
+                if answer == "answer" && note.as_ref().is_none_or(|n| n.trim().is_empty()) {
+                    return Err(bad(
+                        "answer `answer` with a note: the note is what the role is given",
+                    ));
+                }
+            }
             if let Some((role, _)) = &r.hold
                 && answer == "continue"
                 && let Some(g) = r.goal
@@ -5561,8 +5897,27 @@ impl Kernel {
                 description: p.description.clone(),
                 open_goals: self.open_goals(&p.name),
                 policy: self.policy_view(&p.name),
+                sensitive: self.config.sensitive_packs.contains(&p.name),
+                project: self.config.pack_projects.get(&p.name).cloned(),
             })
             .collect()
+    }
+
+    /// The project of a goal submitted to `scope` naming `project` (D-113):
+    /// the one it names, else its pack's in the configuration's
+    /// `pack_projects`, marked as from the configuration.
+    pub(crate) fn goal_project(
+        &self,
+        scope: &Scope,
+        project: Option<&str>,
+    ) -> (Option<String>, bool) {
+        match project {
+            Some(p) => (Some(p.to_owned()), false),
+            None => match self.config.pack_projects.get(scope.as_str()) {
+                Some(p) => (Some(p.clone()), true),
+                None => (None, false),
+            },
+        }
     }
 
     fn policy_view(&self, pack: &str) -> PolicyView {
@@ -5641,6 +5996,7 @@ impl Kernel {
             last_seq: self.state.last_seq,
             phone_idle_days: Some(self.state.phone_idle_days()),
             chatbot: self.chatbot_view(),
+            sensitive_packs: self.config.sensitive_packs.iter().cloned().collect(),
         })
     }
 
@@ -5731,11 +6087,17 @@ impl Kernel {
             .map(|e| e.scope.as_str().to_owned())
             .filter(|s| s != Scope::Kernel.as_str());
         let events: Vec<Value> = events.iter().map(event_json).collect();
+        let fails_at_ms = self
+            .state
+            .timer_for(id, ESCALATION_DEADLINE)
+            .map(|(_, t)| t.fires_at_ms);
 
         if let Some(r) = self.state.reviews.get(&id) {
             return Ok(EscalationView {
                 id: id.to_string(),
-                kind: if r.hold.is_some() {
+                kind: if r.need.is_some() {
+                    "need".into()
+                } else if r.hold.is_some() {
                     "budget".into()
                 } else if r.sandbox.is_some() {
                     "tool_sandbox".into()
@@ -5755,6 +6117,7 @@ impl Kernel {
                 class: None,
                 basis: None,
                 events,
+                fails_at_ms,
             });
         }
         if let Some(q) = self.state.questions.get(&id) {
@@ -5772,6 +6135,7 @@ impl Kernel {
                 class: None,
                 basis: None,
                 events,
+                fails_at_ms,
             });
         }
         let a = self
@@ -5804,6 +6168,7 @@ impl Kernel {
             class,
             basis,
             events,
+            fails_at_ms,
         })
     }
 
@@ -6114,6 +6479,8 @@ fn operation_name(request: &HumanRequest) -> &'static str {
         HumanRequest::RevertKnowledge { .. } => "revert_knowledge",
         HumanRequest::Replay { .. } => "replay",
         HumanRequest::Replays { .. } => "replays",
+        HumanRequest::ChatReplay { .. } => "chat_replay",
+        HumanRequest::ReplayRuns { .. } => "replay_runs",
         HumanRequest::Verify => "verify",
         HumanRequest::Devices => "devices",
         HumanRequest::EnrolDevice { .. } => "enrol_device",
@@ -6291,6 +6658,24 @@ fn lock_dir(data_dir: &Path) -> Result<File, KernelError> {
 
 /// A length of time in whole seconds, for a person: `1 h 5 min`, `4 min
 /// 10 s`, `30 s`.
+/// Why an escalation that went unanswered ended (D-109): its deadline, in
+/// hours, as the owner set it.
+pub fn deadline_reason(escalation_s: u64) -> String {
+    let hours = escalation_s as f64 / 3600.0;
+    let text = if hours.fract() == 0.0 {
+        format!("{hours}")
+    } else {
+        let t = format!("{hours:.4}");
+        t.trim_end_matches('0').trim_end_matches('.').to_owned()
+    };
+    let unit = if escalation_s == 3600 {
+        "hour"
+    } else {
+        "hours"
+    };
+    format!("no answer from the human within {text} {unit} (D-109)")
+}
+
 pub fn duration_text(secs: i64) -> String {
     let (h, m, s) = (secs / 3600, secs % 3600 / 60, secs % 60);
     match (h, m) {
@@ -6501,6 +6886,32 @@ fn tool_sandbox_images(
 #[cfg(test)]
 mod time_tests {
     use super::{duration_text, utc_text};
+
+    /// D-109: the reason an unanswered escalation ends names its hours.
+    #[test]
+    fn a_deadline_s_reason_names_its_hours_and_d_109() {
+        use super::deadline_reason;
+        assert_eq!(
+            deadline_reason(14_400),
+            "no answer from the human within 4 hours (D-109)"
+        );
+        assert_eq!(
+            deadline_reason(3_600),
+            "no answer from the human within 1 hour (D-109)"
+        );
+        assert_eq!(
+            deadline_reason(5_400),
+            "no answer from the human within 1.5 hours (D-109)"
+        );
+        assert_eq!(
+            deadline_reason(900),
+            "no answer from the human within 0.25 hours (D-109)"
+        );
+        assert_eq!(
+            deadline_reason(3),
+            "no answer from the human within 0.0008 hours (D-109)"
+        );
+    }
 
     #[test]
     fn times_are_written_in_utc_to_the_second() {

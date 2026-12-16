@@ -10,14 +10,23 @@
   what it started to <Root>\state.json (PIDs, links, paths). Prints that JSON.
   Never touches the owner's installations (data, data-c3, data-local).
 
+.PARAMETER Config
+  A folder holding a journey's own installation instead of the default one:
+  byleave.json, and optionally packs\ and tools\. Every {BIN} in those files
+  becomes this checkout's target\debug folder (forward slashes), so a
+  configuration can name the scripted model and tool.
+
 .EXAMPLE
   powershell -NoProfile -File .claude\skills\verify-byleave\launch.ps1 -Network
+.EXAMPLE
+  powershell -NoProfile -File .claude\skills\verify-byleave\launch.ps1 -Config .verification\70\install
 #>
 param(
     [string]$Root = (Join-Path (Get-Location) '.verification\_run'),
     [switch]$Network,
     [int]$NetworkPort = 8123,
-    [switch]$NoBuild
+    [switch]$NoBuild,
+    [string]$Config
 )
 $ErrorActionPreference = 'Stop'
 $repo = (git rev-parse --show-toplevel).Trim()
@@ -27,13 +36,23 @@ if (Test-Path (Join-Path $Root 'state.json')) {
     throw "${Root}\state.json exists: a run is still up. Run stop.ps1 first."
 }
 if (-not $NoBuild) {
-    & cargo build -q -p byleave -p by-your-leave-agent -p by-your-leave-model-scripted -p by-your-leave-dashboard
+    & cargo build -q -p byleave -p by-your-leave-agent -p by-your-leave-model-scripted -p by-your-leave-tool-scripted -p by-your-leave-dashboard
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 }
 
 New-Item -ItemType Directory -Force (Join-Path $Root 'packs\notes') | Out-Null
 $data = Join-Path $Root 'data'
 $scripted = (Join-Path $bin 'byleave-model-scripted.exe') -replace '\\', '/'
+if ($Config) {
+    # A journey's own installation: copied, with {BIN} filled in.
+    $binText = $bin -replace '\\', '/'
+    $from = (Resolve-Path $Config).Path
+    Get-ChildItem -Recurse -File $from | ForEach-Object {
+        $to = Join-Path $Root $_.FullName.Substring($from.Length).TrimStart('\')
+        New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+        (Get-Content -Raw $_.FullName).Replace('{BIN}', $binText) | Set-Content -Encoding ascii $to
+    }
+} else {
 @'
 { "format": 1, "name": "notes", "version": "1.0.0", "description": "Writes short notes.",
   "roles": [{ "name": "writer", "subscribes": ["goal.submitted"], "model": "m",
@@ -47,6 +66,7 @@ $scripted = (Join-Path $bin 'byleave-model-scripted.exe') -replace '\\', '/'
     "settings": { "model": "scripted-m", "rules": [{ "text": "{\"work\":{\"summary\":\"done\"}}" }] },
     "price": { "input_micros_per_mtok": 0, "output_micros_per_mtok": 0 } } } }
 "@ | Set-Content -Encoding ascii (Join-Path $Root 'byleave.json')
+}
 
 function Start-Hidden($exe, $arguments, $name) {
     Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -PassThru `

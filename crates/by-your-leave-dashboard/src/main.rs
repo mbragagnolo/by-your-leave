@@ -3,8 +3,8 @@
 //! run by hand.
 //!
 //! ```text
-//! byleave-dashboard --data <folder> [--pages <folder>] [--port <n>] [--with-parent]
-//! byleave-dashboard --data <folder> --listen <addr:port> --host <name> [--host <name>...] [--pages <folder>]
+//! byleave-dashboard --data <folder> [--pages <folder>] [--settings <file>] [--port <n>] [--with-parent]
+//! byleave-dashboard --data <folder> --listen <addr:port> --host <name> [--host <name>...] [--pages <folder>] [--settings <file>]
 //! ```
 //!
 //! With `--with-parent`, it stops when its input closes: when the
@@ -12,7 +12,8 @@
 //!
 //! It prints one line, the link to open, with the secret that works once,
 //! and serves until it is stopped. A decision made on a page is handed to the
-//! `byleave` beside it, for the same data folder (D-94).
+//! `byleave` beside it, for the same data folder (D-94). With `--settings`,
+//! the pages may read and replace that one file (D-111).
 //!
 //! With `--listen`, it is the network dashboard instead (stage C part 4,
 //! D-104 to D-106): started at sign-in, it listens on the private network's
@@ -30,7 +31,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-const USAGE: &str = "usage: byleave-dashboard --data <folder> [--pages <folder>] [--port <n>] \
+const USAGE: &str = "usage: byleave-dashboard --data <folder> [--pages <folder>] [--settings <file>] [--port <n>] \
                      | --data <folder> --listen <addr:port> --host <name> [--host <name>...]";
 
 fn main() -> ExitCode {
@@ -59,6 +60,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             "--data" => data = Some(PathBuf::from(value()?)),
             "--with-parent" => with_parent = true,
             "--pages" => options.pages = Some(PathBuf::from(value()?)),
+            "--settings" => options.settings = Some(PathBuf::from(value()?)),
             "--port" => {
                 options.port = value()?
                     .parse()

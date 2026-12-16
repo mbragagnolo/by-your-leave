@@ -159,8 +159,8 @@ pub enum HumanRequest {
     },
     /// Search the log (FR-HUM-2): events of a type (`action.*` for a
     /// prefix), of a goal or its tree, or whose payload or actor holds
-    /// `text`, after `after_seq`, at most `limit` (default 100). The result
-    /// says whether there are `more`.
+    /// `text`, after `after_seq` (or before `before_seq`, D-110), at most
+    /// `limit` (default 100). The result says whether there are `more`.
     SearchLog {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         event_type: Option<String>,
@@ -170,6 +170,10 @@ pub enum HumanRequest {
         text: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_seq: Option<u64>,
+        /// Page backwards instead: the newest matches below this, oldest
+        /// first, with `more` when older ones exist. Not with `after_seq`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before_seq: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u64>,
     },
@@ -227,6 +231,24 @@ pub enum HumanRequest {
     Replays {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invocation: Option<String>,
+    },
+    /// Replay every chatbot turn in a window against candidate bindings
+    /// (FR-BOT-4), one replay at a time: a chat replay run. With `plan`, say
+    /// what the run would do and start nothing. Times are milliseconds
+    /// since the epoch, both ends included.
+    ChatReplay {
+        since_ms: i64,
+        until_ms: i64,
+        models: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+        #[serde(default)]
+        plan: bool,
+    },
+    /// The chat replay runs kept, or one of them with its turns.
+    ReplayRuns {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
     },
     /// Check the log's hash chain (FR-LOG-6), and every device signature in
     /// it (FR-AUTH-5).
@@ -298,7 +320,7 @@ impl HumanRequest {
     /// The name, as `op`, of every operation (#56): what a schema offers a
     /// model that may ask for any of them, for the kernel to refuse the ones
     /// it may not.
-    pub const OPERATIONS: [&'static str; 44] = [
+    pub const OPERATIONS: [&'static str; 46] = [
         "submit_goal",
         "open_root",
         "file_goal",
@@ -332,6 +354,8 @@ impl HumanRequest {
         "revert_knowledge",
         "replay",
         "replays",
+        "chat_replay",
+        "replay_runs",
         "verify",
         "devices",
         "enrol_device",
@@ -418,6 +442,9 @@ pub struct StatusView {
     /// and who can read the conversation (FR-ENC-5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chatbot: Option<ChatbotView>,
+    /// The loaded packs the owner marked sensitive (D-108).
+    #[serde(default)]
+    pub sensitive_packs: Vec<String>,
 }
 
 /// The chatbot's binding as the owner is told of it (FR-ENC-5, D-99).
@@ -483,6 +510,11 @@ pub struct AdapterView {
     pub sandbox: bool,
     /// Each `host:port`; `[]`: no network; `None`: not declared.
     pub network: Option<Vec<String>>,
+    /// A model adapter's judgement (D-108): local when every destination it
+    /// declares is on this machine or the owner's mesh, or it declares no
+    /// network. Always false for a tool adapter, which is not judged.
+    #[serde(default)]
+    pub local: bool,
 }
 
 /// The tool sandbox's state (P-26). A sandboxed action runs only while it
@@ -563,6 +595,11 @@ pub struct EscalationView {
     pub basis: Option<String>,
     /// The raw events from the goal to this escalation, oldest first.
     pub events: Vec<Value>,
+    /// When it fails if nobody answers, in milliseconds since the epoch:
+    /// the `fires_at_ms` of its deadline's `timer.set` (D-109). None while
+    /// it has no deadline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fails_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -590,4 +627,11 @@ pub struct PackView {
     /// Its goals that are not finished.
     pub open_goals: u64,
     pub policy: PolicyView,
+    /// Whether the owner marked it sensitive (D-108).
+    #[serde(default)]
+    pub sensitive: bool,
+    /// The project its goals get when submitted without one, as the
+    /// owner's configuration names it (D-113).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }

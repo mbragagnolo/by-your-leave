@@ -177,13 +177,19 @@ impl Kernel {
     /// The list of earlier goals as a role's context gives it (D-81): each
     /// entry's handle, pack, description and outcome, the text cut at a
     /// fixed size. Built by code, with no model call.
+    /// To a hosted role, a sensitive pack's goal is listed with its outcome
+    /// and no text of it (D-108).
     pub(super) fn earlier_goals_context(
         &self,
         goal: Option<crate::log::GoalContext>,
+        hosted: bool,
     ) -> Result<Vec<Value>, KernelError> {
         let mut out = Vec::new();
         for a in self.earlier_goals(goal)? {
-            let (outcome, text) = self.outcome_of(a.goal)?;
+            let (outcome, mut text) = self.outcome_of(a.goal)?;
+            if hosted && self.sensitive_pack(&a.pack) {
+                text.clear();
+            }
             let mut entry = json!({
                 "handle": a.handle,
                 "pack": a.pack,
@@ -205,7 +211,8 @@ impl Kernel {
 
     /// A role asks for an earlier goal's whole result (D-81, D-86). The
     /// handle must be one it was given, for a goal that completed with work
-    /// of its own, and not one already loaded on this line of work.
+    /// of its own, and not one already loaded on this line of work; a hosted
+    /// role may not load a sensitive pack's (D-108).
     /// Otherwise the request is rejected as invalid output, with the reason.
     pub(super) fn load_result(
         &mut self,
@@ -223,6 +230,10 @@ impl Kernel {
                 .find(|a| a.handle == handle)
         };
         let checked = match &found {
+            Some(a) if self.hosted_role(role) && self.sensitive_pack(&a.pack) => refuse(format!(
+                "goal `{handle}` is a sensitive pack's: its result reaches no hosted model \
+                 (D-108)"
+            )),
             None => refuse(format!(
                 "`{handle}` is not a goal you may ask for: use a handle from the list of \
                  earlier goals, or of the goals this goal comes after"

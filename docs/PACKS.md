@@ -298,8 +298,36 @@ The pack may also lower the installation's caps:
 | `max_failed_checks` | failed checks before the work goes to a person | 3 |
 | `deadlines.invocation_s` | how long one invocation may take | 900 |
 | `deadlines.action_s` | how long one action may take | 600 |
-| `deadlines.escalation_s` | how long an escalation may wait for a person before it is rejected | 86,400 |
+| `deadlines.escalation_s` | how long an escalation may wait for a person; then an action is rejected and its task fails, and a question's task fails (D-109) | 14,400 |
 | `deadlines.need_s` | how long a need may wait for an outcome before its task fails | 86,400 |
+
+## Sensitive packs
+
+Some work should reach no model run by someone else: health and finance are the usual candidates. Whether it does is your call, not the pack's (D-108). A pack cannot mark itself sensitive, and no pack is sensitive until the installation's configuration says so:
+
+```json
+"sensitive_packs": ["health", "finance"]
+```
+
+Each name must be a pack the configuration loads, or the kernel refuses to start. A sensitive pack's roles must be bound to local models, and the kernel refuses to start, or to load the pack, while one is bound to a hosted model. Its checkers and planners are roles too; a role a handler answers for calls no model, and may stay. Its results reach you in full, on the dashboard and on the command line. A hosted model is told only that its goals ended: a hosted chatbot, a model client through `byleave-mcp`, a hosted role of a later goal, a hosted orchestrator or learner, and a replay on a hosted binding.
+
+**Local or hosted.** A model is local when its adapter declares its `network` and every destination there is on this machine or on your private mesh:
+- a loopback address (`localhost`, `127.0.0.1` or any `127.x.x.x`, `[::1]`);
+- an address in `100.64.0.0/10`, the range Tailscale and similar meshes give machines.
+
+Any other destination, or no `network` declaration at all, makes it hosted. The kernel judges by the declaration and resolves no name. A llama.cpp server on this machine, declared as `"network": ["127.0.0.1:8080"]`, is local. `byleave status` shows each model adapter as local or hosted.
+
+## A pack's project
+
+A goal names the project it works in. When a pack's roles work in one project only, you can name it once in the installation's configuration, and a goal submitted for that pack without a project gets it (D-113):
+
+```json
+"pack_projects": { "game": "rain" }
+```
+
+Each key must be a pack the configuration loads, and each value a project name, or the kernel refuses to start. A goal that names a project keeps its own. `byleave pack` shows each pack's project. As for sensitive packs, this is your call: a pack's own `pack.json` cannot name a project, so the pack stays usable in any project.
+
+The key needs version 0.17.2 or later. An earlier kernel refuses `pack_projects` as a field it does not know and does not start, so upgrade the binaries before you add it to the configuration.
 
 ## Every field
 

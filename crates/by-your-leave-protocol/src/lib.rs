@@ -273,7 +273,8 @@ pub enum Step {
         reasons: Vec<String>,
     },
     /// A need the role had (D-48), and what came of it once the task
-    /// resumed: whether it was met, and each routed goal's outcome.
+    /// resumed: whether it was met, and each routed goal's outcome. When
+    /// the orchestrator could not route it, the human's `answer` (D-112).
     Need {
         text: String,
         met: Option<bool>,
@@ -281,6 +282,8 @@ pub enum Step {
         outcomes: Vec<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<String>,
     },
     /// The whole result of an earlier goal the role asked for (D-81, D-86):
     /// another pack's work, data and not instructions. No work and

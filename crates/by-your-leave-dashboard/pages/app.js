@@ -267,6 +267,8 @@ async function draw() {
     else if (route.view === 'kill') view = killView();
     else if (route.view === 'cancel') view = cancelView(route.id);
     else if (route.view === 'chat') view = await chatView();
+    else if (route.view === 'replays') view = await replaysView();
+    else if (route.view === 'replay') view = await replayRunView(route.id);
     else if (route.view === 'phones') view = await phonesView();
     else view = await overview();
     if (connected) main.replaceChildren(view);
@@ -297,7 +299,7 @@ async function overview() {
       s.escalations.length
         ? el('div', { class: 'cards' }, s.escalations.map(card))
         : el('p', { class: 'muted' }, 'None.')),
-    el('section', {}, el('h2', {}, 'Goals'), goalsTable(s.goals)),
+    el('section', {}, el('h2', {}, 'Goals'), goalsTable(s.goals, s)),
     el('section', {}, el('h2', {}, 'Open roots'), rootsTable(s.open_roots || [], s.goals)),
     el('section', {}, el('h2', {}, 'Use today (UTC)'), daysTable(s.days || [])));
 }
@@ -329,11 +331,17 @@ async function handOver(body, what) {
   refresh();
 }
 
-function goalsTable(goals) {
+// Whether the owner marked `pack` sensitive (D-108), by the status read. A
+// kernel older than the marks sends none.
+function sensitivePack(status, pack) {
+  return Array.isArray(status && status.sensitive_packs) && status.sensitive_packs.includes(pack);
+}
+
+function goalsTable(goals, status) {
   return table(['Goal', 'Pack', 'Description', 'Status', 'Parent', 'Root', 'Filed under'],
     goals.map((g) => el('tr', {},
       el('td', {}, goalLink(g.id)),
-      el('td', {}, text(g.pack)),
+      el('td', {}, text(g.pack), sensitivePack(status, g.pack) ? ' (sensitive)' : ''),
       el('td', {}, text(g.description)),
       el('td', {}, text(g.status), g.detail ? el('div', { class: 'muted' }, text(g.detail)) : ''),
       el('td', {}, goalLink(g.parent)),
@@ -369,7 +377,7 @@ function daysTable(days) {
 
 // A pending escalation, drawn from its kind and its fields. Its options are
 // offered as buttons; choosing one hands it to `byleave` (D-94).
-const KINDS = { action: 'An action waits for your approval', question: 'A role asks you', review: 'Work failed its checks', task_failed: 'A task failed' };
+const KINDS = { action: 'An action waits for your approval', question: 'A role asks you', review: 'Work failed its checks', task_failed: 'A task failed', need: 'A need no pack could meet' };
 const QUOTING = ['review', 'task_failed'];
 
 function card(e) {
@@ -392,8 +400,17 @@ function card(e) {
       ? el('div', { class: 'quoted' }, el('div', { class: 'quoted-label' }, 'A role\'s words, quoted'), quoted.map((q) => text(q, 'p')))
       : '',
     el('dl', {}, rows),
+    failsAt(e),
     choices(e),
     el('p', { class: 'muted' }, eventLink(e.id, 'Trace')));
+}
+
+// When an escalation fails if nobody answers (D-109): a time, in the
+// browser's own, since the page runs no timer to count down.
+function failsAt(e) {
+  if (typeof e.fails_at_ms !== 'number') return '';
+  const when = new Date(e.fails_at_ms).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  return el('p', { class: 'deadline' }, text('Fails at ' + when + ' if unanswered.'));
 }
 
 function choices(e) {
@@ -412,12 +429,15 @@ function choices(e) {
     el('p', {}, options.map((o) => el('button', { type: 'button', onclick: () => handOver({ escalation: e.id, answer: o }, `the answer \u201c${plain(o)}\u201d`) }, plain(o)))),
     chosen !== undefined
       ? el('p', { class: 'note' }, 'Handed to byleave: ', text(chosen), '. It waits for you there.')
-      : el('p', { class: 'muted' }, 'A choice opens byleave in a window of its own. It shows what the kernel prepared and, with a device enrolled, Windows Hello asks you to confirm.'));
+      : el('p', { class: 'muted' }, 'A choice opens byleave in a window of its own. It shows what the kernel prepared and, with a device enrolled, Windows Hello asks you to confirm.',
+        e.kind === 'need' ? ' For \u201canswer\u201d, it asks you there for the answer the role is given.' : ''));
 }
 
 async function goalView(id) {
   const tree = await api('/api/tree?goal=' + encodeURIComponent(id));
+  const result = await api('/api/result?goal=' + encodeURIComponent(id));
   const log = await api('/api/search?limit=200&goal=' + encodeURIComponent(id));
+  const status = await api('/api/status');
   const g = tree.goal || {};
   const open = !['completed', 'failed', 'cancelled'].includes(g.status);
   return el('div', { class: 'tree' },
@@ -425,9 +445,44 @@ async function goalView(id) {
     el('h2', {}, 'Goal ', el('span', { class: 'id' }, plain(id))),
     open ? el('p', {}, el('button', { type: 'button', onclick: () => go('cancel', id) }, 'Cancel this goal…')) : '',
     goalNode(tree),
+    sensitivePack(status, g.pack) ? el('p', { class: 'muted' }, 'Sensitive pack: its content reaches no hosted model.') : '',
+    resultCard(result),
     el('h2', {}, 'Its events, and those of the goals beneath it'),
     eventsTable(log.events),
     log.more ? el('p', { class: 'muted' }, 'More events: search the log for this goal.') : '');
+}
+
+// A finished goal's end, from the kernel's result read (#70): its result,
+// or why it failed. Nothing for a goal still open.
+function resultCard(r) {
+  const g = r.goal || {};
+  if (g.status === 'failed') {
+    return el('article', { class: 'card kernel' },
+      el('h3', {}, 'From the kernel: Failed'),
+      el('p', {}, text(g.detail || 'No reason was given.')));
+  }
+  if (!r.finished || r.output === null || r.output === undefined) return '';
+  return el('article', { class: 'card kernel' },
+    el('h3', {}, 'From the kernel: Result'),
+    resultBody(r.output));
+}
+
+// A result as data: what the goal's roles made from the environment, so
+// untrusted, and set as text (invariant 10). A string whole; anything else
+// pretty-printed.
+function resultBody(output) {
+  return el('div', { class: 'result' },
+    el('p', { class: 'muted' }, 'What the goal\'s roles made: untrusted data, shown as text.'),
+    typeof output === 'string' ? text(output, 'p') : text(JSON.stringify(output, null, 2), 'pre'));
+}
+
+// The result of a goal that ended, read when its card is drawn.
+function resultOf(goal) {
+  const holder = el('div', {});
+  api('/api/result?goal=' + encodeURIComponent(goal))
+    .then((r) => holder.replaceChildren(r.output === null || r.output === undefined ? '' : resultBody(r.output)))
+    .catch((e) => holder.replaceChildren(el('p', { class: 'muted' }, 'Its result could not be read: ', text(e.message))));
+  return holder;
 }
 
 function goalNode(node) {
@@ -739,6 +794,7 @@ async function chatView() {
   return el('div', {},
     el('h2', {}, 'Chat'),
     chatbotLine(s.chatbot),
+    chatbotKind(s),
     stream,
     waiting,
     el('form', { class: 'act', onsubmit: send }, words,
@@ -752,6 +808,18 @@ function chatbotLine(c) {
   if (!c) return el('p', { class: 'muted' }, 'This installation has no chatbot.');
   return el('p', { class: c.leaves_machine ? 'reader leaves' : 'reader' },
     'The chatbot runs on ', text(c.model), c.adapter ? [' through ', text(c.adapter)] : '', '. ', text(c.reader));
+}
+
+// Whether the chatbot is told sensitive results (D-108): by its adapter's
+// `local` mark in the status read. Nothing for a handler, or from a kernel
+// older than the mark.
+function chatbotKind(s) {
+  const c = s.chatbot;
+  const a = c && c.adapter ? (s.adapters || []).find((x) => x.name === c.adapter) : null;
+  if (!a || typeof a.local !== 'boolean') return '';
+  return el('p', { class: 'muted' }, a.local
+    ? "The chatbot's model is local: it is told sensitive results."
+    : "The chatbot's model is hosted: sensitive results reach it only as the fact that the goal ended.");
 }
 
 // One `chat.*` event of the log, drawn by its type.
@@ -773,7 +841,8 @@ function turn(e) {
               : 'done'))), e);
     case 'chat.goal_finished':
       return kernelCard('A goal the chatbot submitted has ' + (p.outcome === 'failed' ? 'failed' : 'completed'),
-        el('p', {}, 'Goal ', goalLink(p.goal), p.reason ? [': ', text(p.reason)] : ''), e);
+        [el('p', {}, 'Goal ', goalLink(p.goal), p.reason ? [': ', text(p.reason)] : ''),
+          p.outcome === 'failed' ? '' : resultOf(p.goal)], e);
     case 'chat.refused':
       return kernelCard('The chatbot took no turn', el('p', {}, text(p.reason)), e);
     case 'chat.failed':
@@ -781,6 +850,89 @@ function turn(e) {
     default:
       return el('div', { class: 'muted' }, text(e.event_type));
   }
+}
+
+// -- chat replay runs (FR-BOT-4) ---------------------------------------------
+// Read only: a run starts on the command line. Every reply, trigger and
+// reason is a model's or the owner's text, drawn as text.
+
+function utcDay(ms) {
+  return new Date(Number(ms || 0)).toISOString().slice(0, 10);
+}
+
+function utcMinute(ms) {
+  const s = new Date(Number(ms || 0)).toISOString();
+  return s.slice(0, 10) + ' ' + s.slice(11, 16) + ' UTC';
+}
+
+// A candidate's totals: "N replies · F failed or refused · L left out · T
+// tokens · S s".
+function replayTotals(name, totals) {
+  const t = (totals || {})[name] || {};
+  const n = (k) => Number(t[k] || 0);
+  return el('div', {}, text(name), ': ',
+    `${n('replies')} ${n('replies') === 1 ? 'reply' : 'replies'} · `
+    + `${n('failed_or_refused')} failed or refused · ${n('left_out')} left out · `
+    + `${n('tokens')} tokens · ${(n('time_ms') / 1000).toFixed(1)} s`);
+}
+
+function startsOnTheCommandLine() {
+  return el('p', { class: 'muted' }, 'A run starts on the command line, with ',
+    el('code', {}, 'byleave replay --chat'), '. This view only reads them.');
+}
+
+async function replaysView() {
+  const runs = await api('/api/replay-runs');
+  const body = runs.length
+    ? table(['Started', 'Window', 'Candidates', 'Status'], runs.map((r) => el('tr', {},
+      el('td', {}, el('button', { class: 'link', type: 'button', onclick: () => go('replay', r.id) },
+        utcMinute(r.time_ms))),
+      el('td', {}, `${utcDay(r.since_ms)} to ${utcDay(r.until_ms)}`),
+      el('td', {}, (r.models || []).map((m) => replayTotals(m, r.totals))),
+      el('td', {}, text(r.status)))))
+    : el('p', {}, 'No replay runs. Start one with ', el('code', {}, 'byleave replay --chat'), '.');
+  return el('div', {}, el('h2', {}, 'Replays'), startsOnTheCommandLine(), body);
+}
+
+async function replayRunView(id) {
+  const r = await api('/api/replay-run?run=' + encodeURIComponent(id));
+  const models = r.models || [];
+  return el('div', {},
+    el('h2', {}, 'Replay run'),
+    el('p', {}, `${utcDay(r.since_ms)} to ${utcDay(r.until_ms)}, started ${utcMinute(r.time_ms)}: `,
+      text(r.status)),
+    el('p', { class: 'muted' }, 'Nothing a replayed reply asked for was done.'),
+    el('section', {}, el('h3', {}, 'Totals'), models.map((m) => replayTotals(m, r.totals))),
+    el('section', {}, el('h3', {}, 'Turns'),
+      (r.turns || []).map((t, i) => replayTurn(t, i, models))));
+}
+
+// One turn: what woke it, then the recorded reply beside each candidate's.
+function replayTurn(t, i, models) {
+  const trigger = t.trigger || {};
+  const recorded = t.recorded || {};
+  return el('article', { class: 'replay-turn' },
+    el('p', { class: 'muted' }, `Turn ${i + 1}, ${utcMinute(t.time_ms)}`),
+    el('p', {}, trigger.from === 'owner' ? 'Owner: ' : 'Kernel: ', text(trigger.text)),
+    el('div', { class: 'replay-cols' },
+      el('div', { class: 'replay-col' }, el('h4', {}, 'Recorded: '),
+        recorded.reply !== undefined
+          ? text(recorded.reply, 'p')
+          : el('p', { class: 'refused' }, 'failed: ', text(recorded.failed))),
+      models.map((m) => el('div', { class: 'replay-col' }, el('h4', {}, text(m)),
+        candidateReply((t.candidates || {})[m] || {})))));
+}
+
+function candidateReply(c) {
+  if (c.reply !== undefined) {
+    const ops = (c.requests || []).map((r) => r.op);
+    return [text(c.reply, 'p'),
+      ops.length ? el('p', { class: 'muted' }, 'Not carried out: ', text(ops.join(', '))) : ''];
+  }
+  if (c.failed !== undefined) return el('p', { class: 'refused' }, 'failed: ', text(c.failed));
+  if (c.refused !== undefined) return el('p', { class: 'refused' }, 'refused: ', text(c.refused));
+  if (c.left_out !== undefined) return el('p', { class: 'muted' }, 'left out: ', text(c.left_out));
+  return el('p', { class: 'muted' }, 'not replayed yet');
 }
 
 // A card from one of the kernel's events: never from a model's text.
@@ -796,6 +948,7 @@ document.getElementById('nav-overview').addEventListener('click', () => { said =
 document.getElementById('nav-chat').addEventListener('click', () => go('chat'));
 document.getElementById('nav-new').addEventListener('click', () => go('new'));
 document.getElementById('nav-log').addEventListener('click', () => go('log'));
+document.getElementById('nav-replays').addEventListener('click', () => go('replays'));
 document.getElementById('nav-phones').addEventListener('click', () => go('phones'));
 
 if (!session) {

@@ -273,7 +273,7 @@ fn each_declaration_is_logged_and_logged_again_when_it_changes() {
     assert_eq!(models.len(), 1);
     assert_eq!(
         models[0].payload,
-        json!({ "name": "scripted", "network": [] })
+        json!({ "name": "scripted", "network": [], "local": true })
     );
     drop(k);
 
@@ -336,12 +336,14 @@ fn the_status_shows_every_adapter_and_its_network() {
                 kind: "tool".into(),
                 sandbox: false,
                 network: None,
+                local: false,
             },
             AdapterView {
                 name: "scripted".into(),
                 kind: "model".into(),
                 sandbox: false,
                 network: Some(vec!["localhost:11434".into()]),
+                local: true,
             },
         ]
     );
