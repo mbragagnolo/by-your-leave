@@ -323,6 +323,7 @@ fn key_target(target: &str) -> Result<&str, String> {
 
 /// A credential's blob as the key: UTF-8, as `set-key` writes it, or
 /// UTF-16LE, as Windows' `cmdkey /generic` writes it (#88).
+#[cfg(any(windows, test))]
 fn blob_text(bytes: &[u8]) -> Result<String, String> {
     if bytes.is_empty() {
         return Err("the entry holds no key".into());
