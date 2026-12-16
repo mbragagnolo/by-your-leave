@@ -395,7 +395,9 @@ async function goalView(id) {
   const log = await api('/api/search?limit=200&goal=' + encodeURIComponent(id));
   const status = await api('/api/status');
   const g = tree.goal || {};
-  const open = !['completed', 'failed', 'cancelled'].includes(g.status);
+  // The kernel says whether the goal is finished (#82): a goal produced
+  // with no checker is, though its status reads `produced`.
+  const open = !tree.finished;
   return el('div', { class: 'tree' },
     saying(),
     el('h2', {}, 'Goal ', el('span', { class: 'id' }, plain(id))),
