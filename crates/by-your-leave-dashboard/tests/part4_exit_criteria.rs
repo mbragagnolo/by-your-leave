@@ -804,6 +804,7 @@ fn a_phone_reads_as_the_desktop_does() {
                 goal: None,
                 text: None,
                 after_seq: None,
+                before_seq: None,
                 limit: None,
             },
         ),

@@ -978,6 +978,7 @@ fn paired_events(data: &Path) -> Vec<Value> {
             goal: None,
             text: None,
             after_seq: None,
+            before_seq: None,
             limit: None,
         },
     )["events"]
