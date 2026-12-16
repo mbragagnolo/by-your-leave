@@ -93,6 +93,11 @@ struct ConfigFile {
     /// owner marks one, here; a pack's own `pack.json` cannot.
     #[serde(default)]
     sensitive_packs: Vec<String>,
+    /// The project of each pack's goals submitted without one (D-113).
+    /// Only the owner names it, here; a pack's own `pack.json` cannot.
+    /// Values are checked as project names at start.
+    #[serde(default)]
+    pack_projects: BTreeMap<String, serde_json::Value>,
 }
 
 /// The learner as the configuration file gives it (FR-LRN-1): a model or a
@@ -298,6 +303,8 @@ pub struct Config {
     pub chatbot: Option<ChatbotLimits>,
     /// The packs the owner marked sensitive (D-108).
     pub sensitive_packs: BTreeSet<String>,
+    /// The project a pack's goals get when submitted without one (D-113).
+    pub pack_projects: BTreeMap<String, String>,
 }
 
 /// One pack as the kernel runs it (FR-PACK-1): its roles, criteria and
@@ -546,6 +553,80 @@ mod deadline_tests {
     #[test]
     fn an_escalation_waits_four_hours_by_default() {
         assert_eq!(Deadlines::default().escalation_s, 4 * 60 * 60);
+    }
+}
+
+/// The configuration's `pack_projects` (D-113), checked: each key a loaded
+/// pack, each value a project name, as a goal's `project` must be.
+fn pack_projects<T>(
+    raw: &BTreeMap<String, serde_json::Value>,
+    packs: &BTreeMap<String, T>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut checked = BTreeMap::new();
+    for (pack, project) in raw {
+        if !packs.contains_key(pack) {
+            return Err(format!(
+                "config: `pack_projects` names pack `{pack}`, which is not loaded"
+            ));
+        }
+        match project.as_str() {
+            Some(p) if crate::kernel::valid_project_name(p) => {
+                checked.insert(pack.clone(), p.to_owned());
+            }
+            _ => {
+                return Err(format!(
+                    "config: `pack_projects` gives pack `{pack}` {project}, which is not a \
+                     project name: a project is one plain folder name"
+                ));
+            }
+        }
+    }
+    Ok(checked)
+}
+
+#[cfg(test)]
+mod pack_projects_tests {
+    use super::pack_projects;
+    use serde_json::{Value, json};
+    use std::collections::BTreeMap;
+
+    fn raw(v: Value) -> BTreeMap<String, Value> {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn packs() -> BTreeMap<String, ()> {
+        BTreeMap::from([("studio".to_owned(), ()), ("notes".to_owned(), ())])
+    }
+
+    #[test]
+    fn a_loaded_pack_and_a_project_name_are_kept() {
+        let got = pack_projects(&raw(json!({ "studio": "rain" })), &packs()).unwrap();
+        assert_eq!(got, BTreeMap::from([("studio".into(), "rain".into())]));
+        assert!(pack_projects(&raw(json!({})), &packs()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_pack_not_loaded_is_refused_naming_the_key_and_the_pack() {
+        let e = pack_projects(&raw(json!({ "garden": "rain" })), &packs()).unwrap_err();
+        assert!(e.contains("pack_projects") && e.contains("garden"), "{e}");
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_project_name_is_refused_naming_the_key_and_the_pack() {
+        for bad in [
+            json!("rain/assets"),
+            json!(".."),
+            json!(""),
+            json!("con"),
+            json!(42),
+            json!(null),
+        ] {
+            let e = pack_projects(&raw(json!({ "studio": bad })), &packs()).unwrap_err();
+            assert!(
+                e.contains("pack_projects") && e.contains("studio"),
+                "{bad}: {e}"
+            );
+        }
     }
 }
 
@@ -1125,6 +1206,7 @@ impl Config {
             commit_identity: file.commit_identity,
             chatbot: None,
             sensitive_packs: file.sensitive_packs.iter().cloned().collect(),
+            pack_projects: BTreeMap::new(),
         };
         config.check()?;
         if names.iter().any(|n| n == ORCHESTRATOR) {
@@ -1182,6 +1264,7 @@ impl Config {
                 "config: `sensitive_packs` names pack `{missing}`, which is not loaded"
             ));
         }
+        config.pack_projects = pack_projects(&file.pack_projects, &config.packs)?;
         if let Some(o) = file.orchestrator {
             let pack = config.orchestrator_pack(o, base)?;
             config.packs.insert(ORCHESTRATOR.into(), pack);

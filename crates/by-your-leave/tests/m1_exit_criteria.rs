@@ -471,6 +471,33 @@ fn every_catalogue_type_accepts_a_valid_payload() {
                     "rationale": "r", "evidence": [uuid], "from_observation": false }),
         ),
         (
+            ("escalation.raised", 5),
+            json!({ "question": "q", "options": ["answer", "retry", "stop"],
+                    "quoted": ["the need", "why"], "need": uuid }),
+        ),
+        (
+            ("task.resumed", 3),
+            json!({ "blocked": uuid, "met": true, "outcomes": [], "answer": "a" }),
+        ),
+        (
+            ("goal.submitted", 8),
+            json!({ "description": "d", "project": "p", "project_from": "config" }),
+        ),
+        (
+            ("goal.submitted", 9),
+            json!({ "description": "d", "parent": uuid, "depth": 1, "project": "p",
+                    "project_from": "config" }),
+        ),
+        (
+            ("goal.submitted", 10),
+            json!({ "description": "d", "under": uuid, "project": "p", "project_from": "config" }),
+        ),
+        (
+            ("goal.submitted", 11),
+            json!({ "description": "d", "parent": uuid, "depth": 1, "item": 0, "project": "p",
+                    "project_from": "config" }),
+        ),
+        (
             ("task.resumed", 2),
             json!({ "blocked": uuid, "met": true, "outcomes": [
                 { "goal": uuid, "pack": "p", "status": "completed", "summary": "s" }

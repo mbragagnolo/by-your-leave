@@ -601,4 +601,8 @@ pub struct PackView {
     /// Whether the owner marked it sensitive (D-108).
     #[serde(default)]
     pub sensitive: bool,
+    /// The project its goals get when submitted without one, as the
+    /// owner's configuration names it (D-113).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }

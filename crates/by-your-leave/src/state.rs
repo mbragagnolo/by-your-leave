@@ -27,6 +27,9 @@ pub struct State {
     pub handled_rejections: BTreeSet<EventId>,
     /// Events already followed by a `role.invoked` or a `goal.failed`.
     pub consumed: BTreeSet<EventId>,
+    /// Events that raised a question about a need the orchestrator could
+    /// not route (D-112): its failure, or its routing to no goals.
+    pub need_asked: BTreeSet<EventId>,
     /// Role invocations per thread (`GoalContext::thread`), retries included.
     pub thread_invocations: BTreeMap<Uuid, u32>,
     /// Actions, by their `action.proposed` event.
@@ -301,6 +304,9 @@ pub struct ReviewState {
     /// For an approved action held because the tool sandbox is unavailable
     /// (P-26): the action, by its `action.proposed`.
     pub sandbox: Option<EventId>,
+    /// For a need the orchestrator could not route (D-112): the need, by
+    /// its `task.blocked`.
+    pub need: Option<EventId>,
     pub answered: Option<(EventId, String)>,
 }
 
@@ -451,6 +457,18 @@ pub struct Usage {
 }
 
 impl State {
+    /// The need an orchestrator's invocation triggered by `trigger` routes:
+    /// the need itself (D-48), or the human's `retry` of one (D-112).
+    pub fn need_of_trigger(&self, trigger: EventId) -> Option<EventId> {
+        if self.needs.contains_key(&trigger) {
+            return Some(trigger);
+        }
+        self.reviews
+            .values()
+            .find(|r| r.answered.as_ref().is_some_and(|(a, _)| *a == trigger))
+            .and_then(|r| r.need)
+    }
+
     /// Rebuild from events in log order.
     pub fn replay<'a>(events: impl IntoIterator<Item = &'a Event>) -> Self {
         let mut s = State::default();
@@ -530,8 +548,7 @@ impl State {
                 let need = e
                     .caused_by
                     .and_then(|c| self.invocations.get(&c))
-                    .map(|i| i.trigger)
-                    .filter(|t| self.needs.contains_key(t));
+                    .and_then(|i| self.need_of_trigger(i.trigger));
                 if let Some(inv) = e.caused_by.and_then(|c| self.invocations.get_mut(&c)) {
                     inv.outcome = Some(Outcome::Accepted { event: e.id });
                 }
@@ -988,6 +1005,13 @@ impl State {
                 let sandbox = p["sandbox"]["action_event_id"]
                     .as_str()
                     .and_then(|a| a.parse::<EventId>().ok());
+                let need = p["need"].as_str().and_then(|n| n.parse::<EventId>().ok());
+                if let (Some(c), Some(_)) = (e.caused_by, need) {
+                    self.need_asked.insert(c);
+                    if self.rejections.contains_key(&c) {
+                        self.handled_rejections.insert(c);
+                    }
+                }
                 if let Some(c) = e.caused_by {
                     // A sandbox hold raised on the action itself, its
                     // proposal or its approval: that is not used up, it goes
@@ -1061,6 +1085,7 @@ impl State {
                         failed_task,
                         hold,
                         sandbox,
+                        need,
                         answered: None,
                     },
                 );

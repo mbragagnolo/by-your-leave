@@ -135,6 +135,7 @@ Here is a whole configuration. It runs the example pack `errands` on a model on 
 - **`models`:** the bindings the packs name. Each says which adapter, which model and its price.
 - **`chatbot`:** the agent you talk to on the dashboard (section 5). Its model must give `context_tokens`.
 - **`sensitive_packs`:** packs whose content must reach no hosted model (section 3).
+- **`pack_projects`** (optional): the project a pack's goals work in when they name none, such as `{ "errands": "home" }`. A goal that names a project keeps its own.
 
 Write the file as UTF-8 without a byte-order mark. PowerShell 5's `Set-Content -Encoding utf8` adds one, and the kernel then refuses the file.
 

@@ -317,6 +317,16 @@ Each name must be a pack the configuration loads, or the kernel refuses to start
 
 Any other destination, or no `network` declaration at all, makes it hosted. The kernel judges by the declaration and resolves no name. A llama.cpp server on this machine, declared as `"network": ["127.0.0.1:8080"]`, is local. `byleave status` shows each model adapter as local or hosted.
 
+## A pack's project
+
+A goal names the project it works in. When a pack's roles work in one project only, you can name it once in the installation's configuration, and a goal submitted for that pack without a project gets it (D-113):
+
+```json
+"pack_projects": { "game": "rain" }
+```
+
+Each key must be a pack the configuration loads, and each value a project name, or the kernel refuses to start. A goal that names a project keeps its own. `byleave pack` shows each pack's project. As for sensitive packs, this is your call: a pack's own `pack.json` cannot name a project, so the pack stays usable in any project.
+
 ## Every field
 
 `pack.json`, with every field the kernel reads. Only `format`, `name`, `version`, `description` and `roles` are required. Here a planner hands items to a researcher and a writer; the writer's work is checked by a criterion, whose failures go back to the researcher, and then by a reviewer that is a program instead of a model.

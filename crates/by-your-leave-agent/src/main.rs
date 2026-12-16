@@ -452,11 +452,16 @@ fn render_step(step: &Step) -> String {
             met,
             outcomes,
             reason,
+            answer,
         } => {
             let mut s = format!("You had a need: {text}\n");
-            match met {
-                None => s.push_str("   Not settled yet.\n"),
-                Some(m) => {
+            match (met, answer) {
+                (None, _) => s.push_str("   Not settled yet.\n"),
+                // No pack could meet it, and the human answered it (D-112).
+                (Some(_), Some(a)) => s.push_str(&format!(
+                    "   No pack could meet it; the human answered it: {a}\n"
+                )),
+                (Some(m), None) => {
                     s.push_str(if *m {
                         "   It was met.\n"
                     } else {
@@ -571,5 +576,26 @@ mod tests {
         assert_eq!(breaks.len(), 1);
         assert!(text[..breaks[0]].contains("Short sentences."));
         assert!(text[breaks[0]..].starts_with("This work was triggered"));
+    }
+
+    /// D-112: a need the human answered shows the answer, and one routed
+    /// as before shows no answer.
+    #[test]
+    fn a_need_the_human_answered_shows_the_answer() {
+        let need = |answer: Option<&str>| Step::Need {
+            text: "the project".into(),
+            met: Some(answer.is_some()),
+            outcomes: vec![],
+            reason: None,
+            answer: answer.map(str::to_owned),
+        };
+        let shown = render_step(&need(Some("it is rain")));
+        assert!(
+            shown.contains("the human answered it: it is rain"),
+            "{shown}"
+        );
+        let shown = render_step(&need(None));
+        assert!(shown.contains("It was not met."), "{shown}");
+        assert!(!shown.contains("answered"), "{shown}");
     }
 }
