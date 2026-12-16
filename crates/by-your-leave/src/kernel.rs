@@ -1311,6 +1311,15 @@ impl Kernel {
         let Some(subject) = t.subject else {
             return Ok(());
         };
+        let Some(set) = self.log.get(timer)? else {
+            return Ok(());
+        };
+        // A goal that has ended (cancelled, failed, done) waits for nothing:
+        // its deadline passes and nothing is logged (#83), as for an
+        // escalation already answered.
+        if set.goal.is_some_and(|g| self.goal_finished(g.goal_id)) {
+            return Ok(());
+        }
         let s = &self.state;
         let action = s
             .actions
@@ -1331,21 +1340,14 @@ impl Kernel {
         if !waiting {
             return Ok(());
         }
-        let Some(set) = self.log.get(timer)? else {
-            return Ok(());
-        };
         let fired = self.append(kernel_event(
             &set,
             "timer.fired",
             json!({ "timer_id": t.timer_id }),
         ))?;
-        // The deadline the timer was set for: the pack's, or the
-        // installation's for the kernel's own escalations.
-        let after = self
-            .pack_of(&set)
-            .map_or(self.config.deadlines.escalation_s, |p| {
-                p.deadlines.escalation_s
-            });
+        // The deadline the timer was set for, from its own `timer.set`: the
+        // setting may have changed since, across a restart (#83).
+        let after = ((t.fires_at_ms - set.time_ms).max(0) as f64 / 1000.0).round() as u64;
         let reason = deadline_reason(after);
         let about_failed_task = self
             .state
