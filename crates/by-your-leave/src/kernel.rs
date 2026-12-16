@@ -1022,15 +1022,19 @@ impl Kernel {
         }
         let goal = GoalId::new();
         let mut payload = json!({ "description": description });
+        let (project, from_config) = self.goal_project(&scope, project);
         if let Some(p) = project {
             payload["project"] = json!(p);
+        }
+        if from_config {
+            payload["project_from"] = json!("config");
         }
         if simulate {
             payload["simulate"] = json!(true);
         }
         self.append(
             NewEvent::new("goal.submitted", scope, actor, payload)
-                .schema_version(2)
+                .schema_version(if from_config { 8 } else { 2 })
                 .in_goal(goal, goal),
         )?;
         Ok(goal)
@@ -2791,26 +2795,33 @@ impl Kernel {
             if ordered {
                 payload["item"] = json!(n);
             }
-            let project = g["project"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| parent.as_ref().and_then(|p| p.project.clone()));
+            // The routing's project, else the pack's configured one
+            // (D-113), else the parent's.
+            let scope = Scope::pack(pack)?;
+            let (project, from_config) = match self.goal_project(&scope, g["project"].as_str()) {
+                (None, _) => (parent.as_ref().and_then(|p| p.project.clone()), false),
+                named => named,
+            };
             if let Some(p) = project {
                 payload["project"] = json!(p);
+            }
+            if from_config {
+                payload["project_from"] = json!("config");
             }
             if parent.as_ref().is_some_and(|p| p.simulate) {
                 payload["simulate"] = json!(true);
             }
+            let version = match (ordered, from_config) {
+                (false, false) => 3,
+                (true, false) => 7,
+                (false, true) => 9,
+                (true, true) => 11,
+            };
             self.append(
-                NewEvent::new(
-                    "goal.submitted",
-                    Scope::pack(pack)?,
-                    Actor::Orchestrator,
-                    payload,
-                )
-                .schema_version(if ordered { 7 } else { 3 })
-                .in_goal(ctx.root_goal_id, GoalId::new())
-                .caused_by(routed.id),
+                NewEvent::new("goal.submitted", scope, Actor::Orchestrator, payload)
+                    .schema_version(version)
+                    .in_goal(ctx.root_goal_id, GoalId::new())
+                    .caused_by(routed.id),
             )?;
         }
         Ok(())
@@ -5852,8 +5863,26 @@ impl Kernel {
                 open_goals: self.open_goals(&p.name),
                 policy: self.policy_view(&p.name),
                 sensitive: self.config.sensitive_packs.contains(&p.name),
+                project: self.config.pack_projects.get(&p.name).cloned(),
             })
             .collect()
+    }
+
+    /// The project of a goal submitted to `scope` naming `project` (D-113):
+    /// the one it names, else its pack's in the configuration's
+    /// `pack_projects`, marked as from the configuration.
+    pub(crate) fn goal_project(
+        &self,
+        scope: &Scope,
+        project: Option<&str>,
+    ) -> (Option<String>, bool) {
+        match project {
+            Some(p) => (Some(p.to_owned()), false),
+            None => match self.config.pack_projects.get(scope.as_str()) {
+                Some(p) => (Some(p.clone()), true),
+                None => (None, false),
+            },
+        }
     }
 
     fn policy_view(&self, pack: &str) -> PolicyView {

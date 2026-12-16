@@ -967,6 +967,9 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     if let Some(d) = &p.description {
                         println!("  {d}");
                     }
+                    if let Some(project) = &p.project {
+                        println!("  project `{project}` for goals submitted without one");
+                    }
                 }
             }
             [op, name] if op == "load" => {

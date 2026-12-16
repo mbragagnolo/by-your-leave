@@ -87,15 +87,19 @@ impl Kernel {
         }
         let goal = GoalId::new();
         let mut payload = json!({ "description": description, "under": root.to_string() });
+        let (project, from_config) = self.goal_project(&scope, project);
         if let Some(p) = project {
             payload["project"] = json!(p);
+        }
+        if from_config {
+            payload["project_from"] = json!("config");
         }
         if simulate {
             payload["simulate"] = json!(true);
         }
         self.append(
             NewEvent::new("goal.submitted", scope, actor, payload)
-                .schema_version(6)
+                .schema_version(if from_config { 10 } else { 6 })
                 .in_goal(goal, goal),
         )
         .map_err(|e| e.to_string())?;
