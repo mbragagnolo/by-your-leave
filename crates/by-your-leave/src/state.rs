@@ -284,6 +284,8 @@ pub struct QuestionState {
     pub text: String,
     pub options: Vec<String>,
     pub answered: Option<(EventId, String)>,
+    /// The note given with the answer, if any (D-115).
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -995,6 +997,7 @@ impl State {
                         text: text("question"),
                         options,
                         answered: None,
+                        note: None,
                     },
                 );
                 if let Some(g) = e.goal {
@@ -1094,6 +1097,7 @@ impl State {
                 let Some(c) = e.caused_by else { return };
                 if let Some(q) = self.questions.get_mut(&c) {
                     q.answered = Some((e.id, text("answer")));
+                    q.note = p["note"].as_str().map(str::to_owned);
                 } else if let Some(r) = self.reviews.get_mut(&c) {
                     r.answered = Some((e.id, text("answer")));
                 } else if let Some(a) = self.action_mut(c, e.id) {
