@@ -470,7 +470,7 @@ impl Kernel {
         };
         let question = format!(
             "The tool sandbox is unavailable, so `{tool}` cannot run yet: {reason}. The action \
-             {waits}. Answer `retry` once the container engine is back: the sandbox is proven \
+             {waits}. Answer `retry` once that is fixed: the sandbox is proven \
              again and, if the proof passes, {then}. Or answer `stop` to reject the action."
         );
         self.append(
