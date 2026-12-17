@@ -153,7 +153,7 @@ A model adapter is a program the kernel starts for each model call. These come w
 
 | Adapter | What it calls | Credential |
 |---|---|---|
-| `byleave-model-chat` | any server with the OpenAI-style chat API: llama.cpp's `llama-server`, Ollama, LM Studio, vLLM, and hosted providers that offer it | none for a server of your own. For a hosted one, `api_key_credential` names a Windows Credential Manager entry. The adapter has no command to store one yet |
+| `byleave-model-chat` | any server with the OpenAI-style chat API: llama.cpp's `llama-server`, Ollama, LM Studio, vLLM, and hosted providers that offer it | none for a server of your own. For a hosted one, its API key, stored once: run `byleave-model-chat set-key byleave/<name>` (for example `byleave/openrouter`), paste the key, then Ctrl+Z and Enter. The binding's `api_key_credential` names the same entry |
 | `byleave-model-anthropic` | Anthropic's Messages API | your API key, stored once: run `byleave-model-anthropic set-key`, paste the key, then Ctrl+Z and Enter. It is kept in Windows Credential Manager as `byleave/anthropic` |
 | `byleave-model-claude-code` | headless Claude Code, on your Claude subscription | a token: make it with `claude setup-token`, then store it with `byleave-model-claude-code set-token` |
 | `byleave-model-scripted` | nothing: it answers from rules, for trying a pack | none |
