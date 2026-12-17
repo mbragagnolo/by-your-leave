@@ -811,3 +811,84 @@ fn a_refused_undo_without_a_window_says_it_can_be_undone_later() {
     let message = refused_undo(Value::Null);
     assert!(message.contains("no undo window"), "{message}");
 }
+
+// ---------------------------------------------------------------------------
+// #107: a proof removes containers an earlier run left only until a proof
+// has succeeded in this run. After that a container of this kernel may be a
+// call still running, and a later proof must leave it alone.
+// ---------------------------------------------------------------------------
+
+impl Engine {
+    /// How many times a proof looked for containers an earlier run left.
+    fn sweeps(&self) -> usize {
+        self.calls()
+            .iter()
+            .filter(|c| c[0] == "ps" && c.iter().any(|a| a.starts_with("label=byleave.kernel=")))
+            .count()
+    }
+}
+
+#[test]
+fn a_proof_after_a_proven_one_removes_no_container() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new(dir.path(), up());
+    let mut k = open(dir.path(), &config(true), &engine);
+    assert_eq!(
+        engine.sweeps(),
+        1,
+        "the start's proof clears what an earlier run left"
+    );
+    ok(k.handle_human(HumanRequest::SetPolicy {
+        key: "tool_sandbox.max_age_seconds".into(),
+        value: json!(0),
+        pack: None,
+        global: true,
+    }));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    run_goal(&mut k);
+    assert_eq!(
+        engine.probes(),
+        2,
+        "the call's gate proved the sandbox again"
+    );
+    assert_eq!(engine.sweeps(), 1, "{:?}", engine.calls());
+    assert_eq!(engine.count("rm"), 0, "{:?}", engine.calls());
+}
+
+#[test]
+fn the_first_proof_is_a_pack_load_when_none_ran_at_start_and_it_clears_leftovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new(dir.path(), up());
+    let mut k = open(dir.path(), &two_packs(dir.path()), &engine);
+    let load = |k: &mut Kernel| {
+        ok(k.handle_human(HumanRequest::LoadPack {
+            name: "boxed".into(),
+        }))
+    };
+    assert_eq!(load(&mut k)["tool_sandbox"]["state"], "proven");
+    assert_eq!(engine.sweeps(), 1, "the run's first proof clears leftovers");
+    load(&mut k);
+    assert_eq!(engine.probes(), 2);
+    assert_eq!(engine.sweeps(), 1, "{:?}", engine.calls());
+}
+
+#[test]
+fn proofs_clear_leftovers_until_one_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::new(dir.path(), up());
+    // At start the image is missing: nothing is proven, so no call of this
+    // run can be running yet, and the next proof still clears leftovers.
+    let mut stopped = up();
+    stopped["missing"] = json!([IMAGE]);
+    engine.set(stopped);
+    let mut k = open(dir.path(), &config(true), &engine);
+    assert_eq!(status(&mut k).tool_sandbox.unwrap().state, "unavailable");
+    let first = engine.sweeps();
+    engine.set(up());
+    run_goal(&mut k);
+    assert_eq!(
+        engine.sweeps(),
+        first + 1,
+        "a proof before any success clears again"
+    );
+}

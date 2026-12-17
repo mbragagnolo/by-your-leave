@@ -36,6 +36,10 @@ pub(super) struct ToolBox {
     event: Option<EventId>,
     /// The prepared sandbox, while proven.
     ready: Option<Arc<ToolSandbox>>,
+    /// Whether a proof has succeeded in this run. Until one has, no call
+    /// can have started a container, so a proof may remove what an earlier
+    /// run left; after, it must not (#107).
+    proven_once: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +100,7 @@ impl ToolBox {
             state: BoxState::Unproven("not proven since the kernel started".into()),
             event: None,
             ready: None,
+            proven_once: false,
         }
     }
 
@@ -207,12 +212,14 @@ impl Kernel {
             images,
             self.options.insecure_tool_args.clone(),
             self.host_versioning(),
+            !self.tool_box.proven_once,
         );
         let covered = Some(covered.into_iter().collect());
         match proof {
             Proof::Proven(sandbox, engine) => {
                 let missing = sandbox.missing().to_vec();
                 self.tool_box.ready = Some(Arc::new(*sandbox));
+                self.tool_box.proven_once = true;
                 self.set_tool_box(
                     BoxState::Proven { at_ms: 0, engine },
                     trigger,
