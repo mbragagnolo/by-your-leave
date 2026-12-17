@@ -550,6 +550,9 @@ pub enum Proof {
 /// Prove the tool sandbox: the engine answers and runs Linux containers,
 /// every image is there, and from inside a container started exactly as a
 /// tool's every route but its own folders is closed (NFR-SEC-4).
+/// `sweep`: remove the containers of this kernel an earlier run left, as
+/// only a proof made before this run's first success may: after it, a
+/// container of this kernel may be a call still running (#107).
 pub fn prove(
     docker: Option<&Path>,
     data_dir: &Path,
@@ -557,6 +560,7 @@ pub fn prove(
     images: BTreeMap<String, Images>,
     insecure_args: Vec<String>,
     host: HostVersioning,
+    sweep: bool,
 ) -> Proof {
     let Some(docker) = docker else {
         return Proof::Unavailable(
@@ -568,11 +572,18 @@ pub fn prove(
         Ok(e) => e,
         Err(e) => return Proof::Unavailable(e),
     };
-    let sandbox =
-        match ToolSandbox::prepare(docker, data_dir, projects, images, insecure_args, host) {
-            Ok(s) => s,
-            Err(e) => return Proof::Unavailable(e),
-        };
+    let sandbox = match ToolSandbox::prepare(
+        docker,
+        data_dir,
+        projects,
+        images,
+        insecure_args,
+        host,
+        sweep,
+    ) {
+        Ok(s) => s,
+        Err(e) => return Proof::Unavailable(e),
+    };
     let reports = match sandbox.self_test() {
         Ok(r) => r,
         Err(e) => return Proof::Unavailable(e),
@@ -595,7 +606,8 @@ pub fn prove(
 
 impl ToolSandbox {
     /// Check the engine runs Linux containers and that every image is
-    /// there, and remove containers an earlier run of this kernel left.
+    /// there, and, with `sweep`, remove containers an earlier run of this
+    /// kernel left.
     /// `images`: the images of each sandboxed adapter, by adapter name. A
     /// missing default image is an error; a missing per-project one is
     /// recorded, and only that project's calls wait for it (D-114).
@@ -606,6 +618,7 @@ impl ToolSandbox {
         images: BTreeMap<String, Images>,
         insecure_args: Vec<String>,
         host: HostVersioning,
+        sweep: bool,
     ) -> Result<Self, String> {
         let docker = docker.to_owned();
         let git = ProjectGit::find(host.guard)?;
@@ -669,7 +682,9 @@ impl ToolSandbox {
             insecure_args,
             committer,
         };
-        sb.remove_stale()?;
+        if sweep {
+            sb.remove_stale()?;
+        }
         Ok(sb)
     }
 
