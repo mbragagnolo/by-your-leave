@@ -377,6 +377,92 @@ pub struct Sync {
     pub error: Option<String>,
 }
 
+/// The images one sandboxed adapter runs in (D-44, D-114): its default, and
+/// one per project the installation lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Images {
+    pub default: String,
+    pub projects: BTreeMap<String, String>,
+}
+
+impl Images {
+    /// The image a call for `project` runs in: the project's own if listed,
+    /// otherwise the default.
+    pub fn for_project(&self, project: Option<&str>) -> &str {
+        project
+            .and_then(|p| self.projects.get(p))
+            .unwrap_or(&self.default)
+    }
+
+    /// Every image this adapter can run in, each once.
+    pub fn all(&self) -> BTreeSet<&str> {
+        std::iter::once(self.default.as_str())
+            .chain(self.projects.values().map(String::as_str))
+            .collect()
+    }
+}
+
+/// A per-project image the engine does not have (D-114). Only that
+/// project's calls through that adapter wait for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingImage {
+    pub adapter: String,
+    pub project: String,
+    pub image: String,
+}
+
+/// Sort the images the engine does not have (`absent`): a default image
+/// missing is an error, naming the adapter, since every call without a
+/// listed project needs it; a per-project one is only recorded.
+pub fn missing_images(
+    images: &BTreeMap<String, Images>,
+    absent: &BTreeSet<String>,
+) -> Result<Vec<MissingImage>, String> {
+    if let Some((adapter, i)) = images.iter().find(|(_, i)| absent.contains(&i.default)) {
+        return Err(missing_default(&i.default, adapter));
+    }
+    Ok(images
+        .iter()
+        .flat_map(|(adapter, i)| {
+            i.projects
+                .iter()
+                .filter(|(_, image)| absent.contains(*image))
+                .map(move |(project, image)| MissingImage {
+                    adapter: adapter.clone(),
+                    project: project.clone(),
+                    image: image.clone(),
+                })
+        })
+        .collect())
+}
+
+fn missing_default(image: &str, adapter: &str) -> String {
+    format!(
+        "image `{image}` for adapter `{adapter}` is not on this machine; build or pull it \
+         first (the kernel never fetches one)"
+    )
+}
+
+impl MissingImage {
+    /// Why a call for its project cannot run yet.
+    pub fn reason(&self) -> String {
+        format!(
+            "image `{}` for project `{}` of adapter `{}` is not on this machine; build or pull \
+             it first (the kernel never fetches one)",
+            self.image, self.project, self.adapter
+        )
+    }
+}
+
+/// What a sandboxed call leaves for the log: the project syncs it made or
+/// tried (D-44), and the image it ran in once it reached a container
+/// (D-114).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CallRecord {
+    pub syncs: Vec<Sync>,
+    pub image: Option<String>,
+}
+
 /// The prepared tool sandbox: the container engine, and the image each
 /// sandboxed adapter runs in.
 pub struct ToolSandbox {
@@ -389,7 +475,10 @@ pub struct ToolSandbox {
     /// An empty folder the proof mounts as the supply, read-only (D-83).
     probe_supply: PathBuf,
     projects: ProjectFolders,
-    images: BTreeMap<String, String>,
+    images: BTreeMap<String, Images>,
+    /// The per-project images the engine did not have when this was
+    /// prepared (D-114).
+    missing: Vec<MissingImage>,
     /// The environment each image sets, by image.
     image_env: BTreeMap<String, BTreeSet<String>>,
     /// Arguments added to every container. Only the tests that prove the
@@ -465,7 +554,7 @@ pub fn prove(
     docker: Option<&Path>,
     data_dir: &Path,
     projects: ProjectFolders,
-    images: BTreeMap<String, String>,
+    images: BTreeMap<String, Images>,
     insecure_args: Vec<String>,
     host: HostVersioning,
 ) -> Proof {
@@ -507,12 +596,14 @@ pub fn prove(
 impl ToolSandbox {
     /// Check the engine runs Linux containers and that every image is
     /// there, and remove containers an earlier run of this kernel left.
-    /// `images`: the image of each sandboxed adapter, by adapter name.
+    /// `images`: the images of each sandboxed adapter, by adapter name. A
+    /// missing default image is an error; a missing per-project one is
+    /// recorded, and only that project's calls wait for it (D-114).
     pub fn prepare(
         docker: &Path,
         data_dir: &Path,
         projects: ProjectFolders,
-        images: BTreeMap<String, String>,
+        images: BTreeMap<String, Images>,
         insecure_args: Vec<String>,
         host: HostVersioning,
     ) -> Result<Self, String> {
@@ -529,10 +620,9 @@ impl ToolSandbox {
             ));
         }
         let mut image_env = BTreeMap::new();
-        for (adapter, image) in &images {
-            if image_env.contains_key(image) {
-                continue;
-            }
+        let mut absent = BTreeSet::new();
+        let every: BTreeSet<&str> = images.values().flat_map(Images::all).collect();
+        for image in every {
             let found = run(
                 &docker,
                 &[
@@ -545,10 +635,8 @@ impl ToolSandbox {
                 None,
             )?;
             if !found.success {
-                return Err(format!(
-                    "image `{image}` for adapter `{adapter}` is not on this machine; build or \
-                     pull it first (the kernel never fetches one)"
-                ));
+                absent.insert(image.to_owned());
+                continue;
             }
             let env: Vec<String> = serde_json::from_str(found.stdout.trim()).unwrap_or_default();
             let keys = env
@@ -556,8 +644,9 @@ impl ToolSandbox {
                 .filter_map(|kv| kv.split('=').next())
                 .map(str::to_owned)
                 .collect();
-            image_env.insert(image.clone(), keys);
+            image_env.insert(image.to_owned(), keys);
         }
+        let missing = missing_images(&images, &absent)?;
         let tag = kernel_tag(data_dir);
         let sandbox_dir = sandbox_folder(data_dir);
         let outbox = sandbox_dir.join("outbox");
@@ -575,6 +664,7 @@ impl ToolSandbox {
             probe_supply,
             projects,
             images,
+            missing,
             image_env,
             insecure_args,
             committer,
@@ -583,9 +673,27 @@ impl ToolSandbox {
         Ok(sb)
     }
 
-    /// The image an adapter runs in.
-    pub fn image_of(&self, adapter: &str) -> Option<&str> {
-        self.images.get(adapter).map(String::as_str)
+    /// The image a call of `adapter` for `project` runs in (D-114).
+    pub fn image_of(&self, adapter: &str, project: Option<&str>) -> Option<&str> {
+        self.images.get(adapter).map(|i| i.for_project(project))
+    }
+
+    /// The per-project images the engine did not have (D-114).
+    pub fn missing(&self) -> &[MissingImage] {
+        &self.missing
+    }
+
+    /// Whether the engine has `image` now. One `docker image inspect`.
+    pub fn has_image(&self, image: &str) -> bool {
+        run(&self.docker, &["image", "inspect", image], None).is_ok_and(|r| r.success)
+    }
+
+    /// Whether a call of `adapter` for `project` waits for its image.
+    pub fn missing_for(&self, adapter: &str, project: Option<&str>) -> Option<&MissingImage> {
+        let project = project?;
+        self.missing
+            .iter()
+            .find(|m| m.adapter == adapter && m.project == project)
     }
 
     /// The container engine's program.
@@ -711,22 +819,26 @@ impl ToolSandbox {
     }
 
     /// One request to a sandboxed adapter (see the module's notes). Every
-    /// sync it makes, or tries, is added to `syncs` for the log.
+    /// sync it makes, or tries, is added to `out` for the log, and so is the
+    /// image it runs in, once it reaches a container (D-114).
     pub fn call(
         &self,
         adapter: &AdapterDecl,
         call: &ToolCall,
         watch: Watched,
-        syncs: &mut Vec<Sync>,
+        out: &mut CallRecord,
     ) -> Result<ToolReply, String> {
         let image = self
-            .image_of(&adapter.name)
+            .image_of(&adapter.name, call.project.as_deref())
             .ok_or_else(|| format!("adapter `{}` has no image", adapter.name))?;
         let w = Some(watch);
         let project = match &call.project {
             Some(name) => open_project(&self.projects, name)?,
             None => None,
         };
+        // Every step from here starts a container in it.
+        out.image = Some(image.to_owned());
+        let syncs = &mut out.syncs;
         let mut args = Vec::new();
         let mut inner = call.clone();
         inner.project_dir = None;
@@ -780,18 +892,18 @@ impl ToolSandbox {
         if let (true, ToolReply::Executed { .. }, Some(p), Some((volume, base))) =
             (acts, &reply, &project, &synced)
         {
-            let out = self.sync_out(volume, base, &p.dir, image, w);
+            let back = self.sync_out(volume, base, &p.dir, image, w);
             syncs.push(Sync {
                 project: p.name.clone(),
                 direction: "out",
                 from: Some(base.clone()),
-                to: out
+                to: back
                     .as_ref()
                     .ok()
                     .map(|h| h.clone().unwrap_or_else(|| base.clone())),
-                error: out.as_ref().err().cloned(),
+                error: back.as_ref().err().cloned(),
             });
-            out?;
+            back?;
         }
         Ok(reply)
     }
@@ -921,8 +1033,10 @@ impl ToolSandbox {
     pub fn self_test(&self) -> Result<Vec<(String, Report)>, String> {
         let volume = format!("byleave-{}-selftest", self.tag);
         let mut reports = Vec::new();
-        let images: BTreeSet<&String> = self.images.values().collect();
-        for image in images {
+        let absent: BTreeSet<&str> = self.missing.iter().map(|m| m.image.as_str()).collect();
+        let images: BTreeSet<&str> = self.images.values().flat_map(Images::all).collect();
+        for image in images.difference(&absent) {
+            let image = &(*image).to_owned();
             self.ensure_volume(&volume, image, None)?;
             let name = self.container_name();
             let mut args = self.hardened(&name);
@@ -1234,5 +1348,78 @@ mod folder_tests {
                 .join("data-m6")
                 .join("sandbox")
         );
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+
+    fn godot() -> Images {
+        Images {
+            default: "base".into(),
+            projects: [("rain", "godot"), ("ledger", "py-pg"), ("harbour", "base")]
+                .into_iter()
+                .map(|(p, i)| (p.to_owned(), i.to_owned()))
+                .collect(),
+        }
+    }
+
+    /// D-114: a listed project runs in its image; no project, or one not
+    /// listed, in the default.
+    #[test]
+    fn a_call_runs_in_its_projects_image_or_the_default() {
+        let i = godot();
+        assert_eq!(i.for_project(Some("rain")), "godot");
+        assert_eq!(i.for_project(Some("ledger")), "py-pg");
+        assert_eq!(i.for_project(Some("elsewhere")), "base");
+        assert_eq!(i.for_project(None), "base");
+    }
+
+    /// D-114: the proof covers each image once.
+    #[test]
+    fn every_image_is_named_once() {
+        assert_eq!(godot().all(), BTreeSet::from(["base", "godot", "py-pg"]));
+    }
+
+    fn absent(images: &[&str]) -> BTreeSet<String> {
+        images.iter().map(|i| (*i).to_owned()).collect()
+    }
+
+    /// D-114: a missing per-project image is recorded for each project
+    /// that runs in it; nothing missing records nothing.
+    #[test]
+    fn a_missing_per_project_image_is_recorded_per_project() {
+        let mut images = BTreeMap::from([("boxed".to_owned(), godot())]);
+        images
+            .get_mut("boxed")
+            .unwrap()
+            .projects
+            .insert("moor".into(), "py-pg".into());
+        assert_eq!(missing_images(&images, &absent(&[])), Ok(vec![]));
+        let missing = missing_images(&images, &absent(&["py-pg"])).unwrap();
+        let named: Vec<(&str, &str, &str)> = missing
+            .iter()
+            .map(|m| (m.adapter.as_str(), m.project.as_str(), m.image.as_str()))
+            .collect();
+        assert_eq!(
+            named,
+            [("boxed", "ledger", "py-pg"), ("boxed", "moor", "py-pg")]
+        );
+    }
+
+    /// D-114: a missing default image is an error naming the adapter, even
+    /// when a project lists it too.
+    #[test]
+    fn a_missing_default_image_is_an_error() {
+        let images = BTreeMap::from([("boxed".to_owned(), godot())]);
+        let e = missing_images(&images, &absent(&["base"])).unwrap_err();
+        assert!(e.contains("`base`") && e.contains("`boxed`"), "{e}");
+        // Another adapter's default counts too, when a project here lists it.
+        let mut other = godot();
+        other.default = "py-pg".into();
+        let images = BTreeMap::from([("boxed".to_owned(), godot()), ("other".to_owned(), other)]);
+        let e = missing_images(&images, &absent(&["py-pg"])).unwrap_err();
+        assert!(e.contains("`other`"), "{e}");
     }
 }

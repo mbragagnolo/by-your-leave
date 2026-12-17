@@ -16,15 +16,21 @@
 //! `unproven`. Its age is measured between event timestamps, the proof's and
 //! the newest event's, so nothing reads a clock for it and nothing polls.
 //! Every change of state is logged as `tool_sandbox.changed`.
+//!
+//! An adapter may run a listed project's calls in an image of its own
+//! (D-114). A proof covers every image a granted tool can run in. A missing
+//! per-project image leaves the sandbox proven and holds only that
+//! project's calls, as an unavailable sandbox holds every call: each such
+//! call proves again first, in case the image has been built since.
 
 use super::*;
-use crate::container::{self, Engine, Proof};
+use crate::container::{self, Engine, Images, MissingImage, Proof};
 use std::collections::BTreeSet;
 
 /// The kernel's view of the tool sandbox.
 pub(super) struct ToolBox {
-    /// The image of every registered adapter that asks for the sandbox.
-    images: BTreeMap<String, String>,
+    /// The images of every registered adapter that asks for the sandbox.
+    images: BTreeMap<String, Images>,
     state: BoxState,
     /// The `tool_sandbox.changed` that set the state.
     event: Option<EventId>,
@@ -84,7 +90,7 @@ impl Gate {
 }
 
 impl ToolBox {
-    pub(super) fn new(images: BTreeMap<String, String>) -> Self {
+    pub(super) fn new(images: BTreeMap<String, Images>) -> Self {
         ToolBox {
             images,
             state: BoxState::Unproven("not proven since the kernel started".into()),
@@ -131,7 +137,7 @@ impl Kernel {
     }
 
     /// The sandboxed adapters whose tools a pack grants, with their images.
-    fn sandboxed_of(&self, pack: &Pack) -> BTreeMap<String, String> {
+    fn sandboxed_of(&self, pack: &Pack) -> BTreeMap<String, Images> {
         let tools = pack
             .roles
             .iter()
@@ -141,17 +147,18 @@ impl Kernel {
         for t in tools {
             if let Some(a) = self.registry.adapter_of(t)
                 && a.sandbox
-                && let Some(image) = self.tool_box.images.get(&a.name)
+                && let Some(images) = self.tool_box.images.get(&a.name)
             {
-                out.insert(a.name.clone(), image.clone());
+                out.insert(a.name.clone(), images.clone());
             }
         }
         out
     }
 
     /// What a proof covers: the images of the sandboxed tools the loaded
-    /// packs grant. A sandboxed adapter only registered is never proven.
-    fn granted_images(&self) -> BTreeMap<String, String> {
+    /// packs grant, defaults and per-project ones (D-114). A sandboxed
+    /// adapter only registered is never proven.
+    fn granted_images(&self) -> BTreeMap<String, Images> {
         self.config
             .packs
             .values()
@@ -183,7 +190,11 @@ impl Kernel {
             return Ok(());
         }
         let images = self.granted_images();
-        let covered: BTreeSet<String> = images.values().cloned().collect();
+        let covered: BTreeSet<String> = images
+            .values()
+            .flat_map(Images::all)
+            .map(str::to_owned)
+            .collect();
         let docker = self
             .options
             .container_engine
@@ -200,19 +211,21 @@ impl Kernel {
         let covered = Some(covered.into_iter().collect());
         match proof {
             Proof::Proven(sandbox, engine) => {
+                let missing = sandbox.missing().to_vec();
                 self.tool_box.ready = Some(Arc::new(*sandbox));
                 self.set_tool_box(
                     BoxState::Proven { at_ms: 0, engine },
                     trigger,
                     cause,
                     covered,
+                    &missing,
                 )
             }
             Proof::Unavailable(r) => {
-                self.set_tool_box(BoxState::Unavailable(r), trigger, cause, covered)
+                self.set_tool_box(BoxState::Unavailable(r), trigger, cause, covered, &[])
             }
             Proof::Unsafe(open) => {
-                self.set_tool_box(BoxState::Unsafe(open), trigger, cause, covered)
+                self.set_tool_box(BoxState::Unsafe(open), trigger, cause, covered, &[])
             }
         }
     }
@@ -223,6 +236,7 @@ impl Kernel {
         trigger: &str,
         cause: Option<&Event>,
         images: Option<Vec<String>>,
+        missing: &[MissingImage],
     ) -> Result<(), KernelError> {
         let mut payload = json!({ "state": state.name(), "trigger": trigger });
         match &state {
@@ -242,12 +256,23 @@ impl Kernel {
         if let Some(i) = images {
             payload["images"] = json!(i);
         }
+        // D-114: the per-project images the proof did not find; version 2.
+        let version = if missing.is_empty() {
+            1
+        } else {
+            payload["missing"] = missing
+                .iter()
+                .map(|m| json!({ "adapter": m.adapter, "project": m.project, "image": m.image }))
+                .collect();
+            2
+        };
         let mut new = NewEvent::new(
             "tool_sandbox.changed",
             Scope::Kernel,
             Actor::Kernel,
             payload,
-        );
+        )
+        .schema_version(version);
         if let Some(c) = cause {
             new = new.caused_by(c.id);
         }
@@ -267,9 +292,62 @@ impl Kernel {
         Ok(())
     }
 
-    /// Before a sandboxed call: whether it may run. `cause` is what asks for
-    /// it (an approval, or the human's `retry`), and causes what is logged.
-    pub(super) fn sandbox_gate(&mut self, cause: &Event) -> Result<Gate, KernelError> {
+    /// Before a sandboxed call of `adapter` for `project`: whether it may
+    /// run. `cause` is what asks for it (an approval, or the human's
+    /// `retry`), and causes what is logged. A call whose project's image was
+    /// missing at the last proof waits while it still is; once it is there,
+    /// the sandbox is proven again, so the new image is proven before
+    /// anything runs in it (D-114).
+    pub(super) fn sandbox_gate(
+        &mut self,
+        cause: &Event,
+        adapter: &str,
+        project: Option<&str>,
+    ) -> Result<Gate, KernelError> {
+        let gate = self.sandbox_gate_any(cause)?;
+        let missing = match &gate {
+            Gate::Run(sb) => sb.missing_for(adapter, project).cloned(),
+            _ => None,
+        };
+        let (Gate::Run(sb), Some(missing)) = (&gate, missing) else {
+            return Ok(gate);
+        };
+        if !sb.has_image(&missing.image) {
+            return Ok(Gate::Unavailable(missing.reason()));
+        }
+        self.prove_tool_sandbox(self.proof_trigger(cause), Some(cause))?;
+        let gate = self.current_gate();
+        Ok(match &gate {
+            Gate::Run(sb) => match sb.missing_for(adapter, project) {
+                Some(m) => Gate::Unavailable(m.reason()),
+                None => gate,
+            },
+            _ => gate,
+        })
+    }
+
+    /// What a proof asked for by `cause` is logged as.
+    fn proof_trigger(&self, cause: &Event) -> &'static str {
+        if cause.event_type == "escalation.answered" {
+            "retry"
+        } else {
+            "action"
+        }
+    }
+
+    /// Whether a sandboxed call may run, by the state alone.
+    fn current_gate(&self) -> Gate {
+        match &self.tool_box.state {
+            BoxState::Proven { .. } => {
+                Gate::Run(self.tool_box.ready.clone().expect("proven means prepared"))
+            }
+            BoxState::Unsafe(open) => Gate::Unsafe(open.join("; ")),
+            BoxState::Unproven(r) | BoxState::Unavailable(r) => Gate::Unavailable(r.clone()),
+        }
+    }
+
+    /// The gate for any sandboxed call, whatever its project.
+    fn sandbox_gate_any(&mut self, cause: &Event) -> Result<Gate, KernelError> {
         if let BoxState::Proven { at_ms, engine } = self.tool_box.state.clone() {
             let max_s = self.state.tool_sandbox_max_age();
             let age_ms = self.newest_event_ms()?.saturating_sub(at_ms);
@@ -282,6 +360,7 @@ impl Kernel {
                     "age",
                     Some(cause),
                     None,
+                    &[],
                 )?;
             } else {
                 let ready = self.tool_box.ready.clone().expect("proven means prepared");
@@ -301,31 +380,22 @@ impl Kernel {
                         "engine_changed",
                         Some(cause),
                         None,
+                        &[],
                     )?,
                     Err(e) => self.set_tool_box(
                         BoxState::Unavailable(e),
                         "engine_failed",
                         Some(cause),
                         None,
+                        &[],
                     )?,
                 }
             }
         }
         if !self.tool_box.is_unsafe() {
-            let trigger = if cause.event_type == "escalation.answered" {
-                "retry"
-            } else {
-                "action"
-            };
-            self.prove_tool_sandbox(trigger, Some(cause))?;
+            self.prove_tool_sandbox(self.proof_trigger(cause), Some(cause))?;
         }
-        Ok(match &self.tool_box.state {
-            BoxState::Proven { .. } => {
-                Gate::Run(self.tool_box.ready.clone().expect("proven means prepared"))
-            }
-            BoxState::Unsafe(open) => Gate::Unsafe(open.join("; ")),
-            BoxState::Unproven(r) | BoxState::Unavailable(r) => Gate::Unavailable(r.clone()),
-        })
+        Ok(self.current_gate())
     }
 
     /// After a sandboxed call failed: if the engine no longer answers, the
@@ -338,7 +408,13 @@ impl Kernel {
             return Ok(());
         };
         if let Err(e) = container::engine_identity(ready.docker()) {
-            self.set_tool_box(BoxState::Unavailable(e), "engine_failed", Some(cause), None)?;
+            self.set_tool_box(
+                BoxState::Unavailable(e),
+                "engine_failed",
+                Some(cause),
+                None,
+                &[],
+            )?;
         }
         Ok(())
     }

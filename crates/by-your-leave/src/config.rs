@@ -365,8 +365,13 @@ impl Pack {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolSandboxConfig {
-    /// A Linux image holding a shell and what the adapter needs (D-44).
+    /// A Linux image holding a shell and what the adapter needs (D-44): the
+    /// default, for a call with no project or one not listed in `projects`.
     pub image: String,
+    /// An image per project (D-114): a call for a listed project runs in
+    /// its image. Listing a project creates nothing for it.
+    #[serde(default)]
+    pub projects: BTreeMap<String, String>,
 }
 
 /// One deterministic check (FR-PACK-5): a class 0 tool, called through the

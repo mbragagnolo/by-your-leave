@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/action.failed/2",
+  "title": "action.failed",
+  "description": "The tool failed to run the action. `image`: the image the call ran in, for an adapter in the tool sandbox, when it reached a container (D-114).",
+  "type": "object",
+  "properties": {
+    "error": {
+      "type": "string",
+      "minLength": 1
+    },
+    "image": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "error"
+  ],
+  "additionalProperties": false
+}

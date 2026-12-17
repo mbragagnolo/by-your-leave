@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/action.executed/2",
+  "title": "action.executed",
+  "description": "The tool ran the action. `output` is the hash of what it returned, which the following observation.recorded presents as untrusted data. `image`: the image the call ran in, for an adapter in the tool sandbox (D-114).",
+  "type": "object",
+  "properties": {
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "output": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "image": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "duration_ms",
+    "output"
+  ],
+  "additionalProperties": false
+}
