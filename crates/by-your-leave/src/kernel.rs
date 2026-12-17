@@ -3469,6 +3469,7 @@ impl Kernel {
                     options: q.options.clone(),
                     answer: q.answered.as_ref().map(|(_, a)| a.clone()),
                     answered_by_client,
+                    note: q.note.clone(),
                 });
             } else if let Some((author, hash)) = self.state.works.get(&id) {
                 history.push(Step::Work {

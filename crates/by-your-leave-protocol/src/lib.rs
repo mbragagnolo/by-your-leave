@@ -263,6 +263,11 @@ pub enum Step {
         /// answer is data, never the human's authority (FR-MCP-8).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answered_by_client: Option<String>,
+        /// The note given with the answer, if any (D-115), kept for the rest
+        /// of the thread. Its author is the answer's: the human's words, or
+        /// `answered_by_client`'s information.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
     },
     /// Work a role handed in.
     Work { role: String, output: Value },
