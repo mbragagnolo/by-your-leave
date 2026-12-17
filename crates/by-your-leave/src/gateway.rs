@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::container::{HostVersioning, Sync, ToolSandbox};
+use crate::container::{CallRecord, HostVersioning, ToolSandbox};
 use crate::log::EventId;
 use crate::protocol::tool::{ToolCall, ToolReply};
 use crate::protocol::{AdapterCall, AdapterError, AdapterReply, MAX_LINE_BYTES};
@@ -326,7 +326,8 @@ pub fn call(
 /// names by a relative path is found. Every operation but `classify` acts, so
 /// the kill switch stops it. An adapter whose declaration asks for the
 /// sandbox runs in a Linux container instead (D-44, `container.rs`); the
-/// project syncs that made come back with the reply, for the kernel to log.
+/// project syncs that made, and the image it ran in, come back with the
+/// reply, for the kernel to log.
 /// An adapter on the host gets `versioning`'s variables in its environment,
 /// so whatever it commits is by the installation (D-74), and what it runs on
 /// a project starts nothing the project configures (D-76); the sandbox sets
@@ -338,16 +339,16 @@ pub fn call_tool(
     tag: EventId,
     sandbox: Option<&ToolSandbox>,
     versioning: &HostVersioning,
-) -> (ToolReply, Vec<Sync>) {
+) -> (ToolReply, CallRecord) {
     let kind = if call.op == "classify" {
         Kind::Classify
     } else {
         Kind::Tool
     };
-    let mut syncs = Vec::new();
+    let mut record = CallRecord::default();
     let result = match sandbox {
         Some(sb) if adapter.sandbox => {
-            sb.call(adapter, call, (supervisor, Some(tag), kind), &mut syncs)
+            sb.call(adapter, call, (supervisor, Some(tag), kind), &mut record)
         }
         _ if adapter.sandbox => Err(format!(
             "adapter `{}` asks for the sandbox, which is not prepared",
@@ -364,7 +365,7 @@ pub fn call_tool(
     };
     (
         result.unwrap_or_else(|message| ToolReply::Error { message }),
-        syncs,
+        record,
     )
 }
 

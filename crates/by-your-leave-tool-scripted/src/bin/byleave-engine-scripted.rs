@@ -8,6 +8,7 @@
 //! { "up": true,                     // false: every call fails to connect
 //!   "id": "E1", "version": "29.1.2", "kernel": "6.6",   // `docker info`
 //!   "open": ["net"],                // routes the probe reports open
+//!   "open_in": { "img:2": ["net"] }, // open only in a probe of that image
 //!   "missing": ["img:1"],           // images that are not there
 //!   "die_on_run": false,            // a tool's run stops the engine
 //!   "reply": { "status": "executed", "result": {} } }   // a tool's reply
@@ -75,8 +76,19 @@ fn main() {
         Some("run") => {
             let probe = args.iter().any(|a| a.contains("/sys/class/net"));
             if probe {
+                // Routes open only in the image this probe runs in.
+                let open_here = |key: &str| {
+                    state["open_in"].as_object().is_some_and(|m| {
+                        m.iter().any(|(image, routes)| {
+                            args.iter().any(|a| a == image)
+                                && routes
+                                    .as_array()
+                                    .is_some_and(|r| r.iter().any(|x| x == key))
+                        })
+                    })
+                };
                 for key in ROUTES {
-                    let verdict = if listed("open", key) {
+                    let verdict = if listed("open", key) || open_here(key) {
                         "open"
                     } else {
                         "closed"
