@@ -530,7 +530,7 @@ The product owner grouped the rest of the chat track into two releases on 2026-1
 | 0.17.0, the dashboard | Stage C parts 1 to 3; stage E; from stage D, the rule for an unanswered escalation (FR-NTF-5) | Released, v0.17.0, 2026-12-14 |
 | 0.17.1, two requests from a distribution | The log search pages backwards (K-11, D-110); one settings file for a distribution's pages (K-12, D-111). Cut from `main` before the phone release, at the owner's choice (issue #90) | Released, v0.17.1, 2026-12-15 (B-127 to B-129) |
 | 0.17.2, two more requests from a distribution | An unroutable need goes to the human (K-13, D-112, amends D-48); the configuration names a pack's project (K-14, D-113). Cut from `main` before the phone release, at the owner's choice (issue #94) | Released, v0.17.2, 2026-12-16 (B-130 to B-132) |
-| 0.17.3, two more requests from a distribution | A sandboxed adapter's image per project (K-15, D-114); an answer's note stays in the role's history (K-16, D-115); and the fixes since 0.17.2 (#82, #83, #87, #88, #99). Cut from `main` before the phone release | Built (B-138, B-139); to be tagged |
+| 0.17.3, two more requests from a distribution | A sandboxed adapter's image per project (K-15, D-114); an answer's note stays in the role's history (K-16, D-115); and the fixes since 0.17.2 (#82, #83, #87, #88, #99). Cut from `main` before the phone release | Released, v0.17.3, 2026-12-17 (B-138 to B-140) |
 | 0.18.0, the phone | Stage C part 4; stage D's notifications (FR-NTF-1 to FR-NTF-4); stage F | Part 4 built in pull request #67, to be brought up to date with `main` now that 0.17.0 is tagged; its manual check waits for the rented server and the phone |
 | After both | Stage G | Not planned |
 
