@@ -104,6 +104,10 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("device.enrolled", 1),
     ("device.revoked", 1),
     ("authority.refused", 1),
+    // Phones paired with the dashboard (D-104)
+    ("phone.paired", 1),
+    ("phone.claimed", 1),
+    ("phone.unpaired", 1),
     // Model clients (D-56)
     ("client.refused", 1),
     // The chatbot (D-90, D-100)

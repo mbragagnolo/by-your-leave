@@ -63,6 +63,7 @@ mod console;
 mod earlier;
 mod learner;
 mod open_roots;
+mod phones;
 mod replay;
 mod retention;
 mod sampling;
@@ -726,10 +727,21 @@ impl Kernel {
         purpose: &str,
         delay_s: u64,
     ) -> Result<(), KernelError> {
+        let fires_at = self.clock.after(delay_s.saturating_mul(1000));
+        self.set_timer_at(subject, purpose, fires_at)
+    }
+
+    /// Set a timer for `subject` at `fires_at` (ms), once, and arm the
+    /// clock.
+    fn set_timer_at(
+        &mut self,
+        subject: &Event,
+        purpose: &str,
+        fires_at: i64,
+    ) -> Result<(), KernelError> {
         if self.state.timer_for(subject.id, purpose).is_some() {
             return Ok(());
         }
-        let fires_at = self.clock.after(delay_s.saturating_mul(1000));
         let timer = self.append(kernel_event(
             subject,
             "timer.set",
@@ -1290,6 +1302,9 @@ impl Kernel {
         if t.purpose == NEED_TIMEOUT {
             return self.need_timed_out(timer, &t);
         }
+        if t.purpose == phones::PHONE_CLAIM {
+            return self.phone_claim_due(timer);
+        }
         if t.purpose == CLASS3_DELAY {
             // The delay is over: the approved action may run, unless it was
             // withdrawn meanwhile (D-68).
@@ -1742,11 +1757,24 @@ impl Kernel {
     // -- dispatch ----------------------------------------------------------
 
     fn append(&mut self, new: NewEvent) -> Result<Event, KernelError> {
+        self.append_timed(new, None)
+    }
+
+    /// Append an event whose time is `time_ms`, the clock's reading just
+    /// taken, for a payload that states a time from it (D-104).
+    fn append_at(&mut self, new: NewEvent, time_ms: i64) -> Result<Event, KernelError> {
+        self.append_timed(new, Some(time_ms))
+    }
+
+    fn append_timed(&mut self, new: NewEvent, time_ms: Option<i64>) -> Result<Event, KernelError> {
         let n = self.appended.entry(new.event_type.clone()).or_default();
         *n += 1;
         let n = *n;
         self.maybe_crash(true, &new.event_type, n);
-        let event = self.log.append(new)?;
+        let event = match time_ms {
+            Some(t) => self.log.append_at(new, t)?,
+            None => self.log.append(new)?,
+        };
         self.state.apply(&event);
         self.maybe_crash(false, &event.event_type, n);
         self.enqueue(&event);
@@ -5457,6 +5485,12 @@ impl Kernel {
                 .map(to_value)
                 .map_err(|e| format!("the log was altered: {e}")),
             HumanRequest::Devices => Ok(self.devices_view()),
+            HumanRequest::PairPhone { name, code_hash } => self.pair_phone(&name, &code_hash),
+            HumanRequest::ClaimPhone { code, session_hash } => {
+                self.claim_phone(&code, &session_hash)
+            }
+            HumanRequest::UnpairPhone { name, reason } => self.unpair_phone(&name, &reason),
+            HumanRequest::Phones => Ok(self.phones_view()),
             HumanRequest::EnrolDevice {
                 name,
                 public_key,
@@ -5481,12 +5515,13 @@ impl Kernel {
             if !policy::global_key(key) {
                 return Err(format!(
                     "`{key}` is set per pack; the global keys are the daily budgets (D-47), \
-                     `{}`, `{}`, `{}`, `{}` and `{}`",
+                     `{}`, `{}`, `{}`, `{}`, `{}` and `{}`",
                     policy::SAMPLE_RATE,
                     policy::RETENTION_DAYS,
                     policy::CLASS3_DELAY,
                     policy::SIGNING_CHALLENGE,
-                    policy::TOOL_SANDBOX_MAX_AGE
+                    policy::TOOL_SANDBOX_MAX_AGE,
+                    policy::PHONE_IDLE_DAYS
                 ));
             }
             return Ok(Scope::Kernel);
@@ -5980,6 +6015,7 @@ impl Kernel {
             adapters: self.adapter_views(),
             open_roots: self.open_root_views(),
             last_seq: self.state.last_seq,
+            phone_idle_days: Some(self.state.phone_idle_days()),
             chatbot: self.chatbot_view(),
             sensitive_packs: self.config.sensitive_packs.iter().cloned().collect(),
         })
@@ -6471,6 +6507,10 @@ fn operation_name(request: &HumanRequest) -> &'static str {
         HumanRequest::EnrolDevice { .. } => "enrol_device",
         HumanRequest::RevokeDevice { .. } => "revoke_device",
         HumanRequest::WithdrawApproval { .. } => "withdraw_approval",
+        HumanRequest::PairPhone { .. } => "pair_phone",
+        HumanRequest::ClaimPhone { .. } => "claim_phone",
+        HumanRequest::UnpairPhone { .. } => "unpair_phone",
+        HumanRequest::Phones => "phones",
         HumanRequest::Prepare { .. } => "prepare",
         HumanRequest::Signed { .. } => "signed",
         HumanRequest::Say { .. } => "say",

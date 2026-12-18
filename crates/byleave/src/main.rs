@@ -103,6 +103,10 @@
 //!     or the release of the kill switch, opens `byleave` in a window of its
 //!     own (`byleave answer` or `byleave release` with `--window`), which
 //!     shows the kernel's view and signs as on the command line (D-94).
+//! byleave pair-phone --data DIR NAME --code-hash HEX [--window]
+//!     Pair a phone with the dashboard (D-104): started by the dashboard's
+//!     server when the owner adds a phone, with the SHA-256 of the code the
+//!     phone will bring. Signed once a device is enrolled.
 //! ```
 
 use by_your_leave::config::Config;
@@ -136,7 +140,7 @@ fn main() -> ExitCode {
             cmd @ ("submit" | "open" | "close" | "reopen" | "undo" | "status" | "escalations"
             | "answer" | "policy" | "pack" | "kill" | "release" | "events" | "watch"
             | "result" | "cancel" | "log" | "trace" | "tree" | "samples" | "review"
-            | "knowledge" | "replay" | "replays" | "device" | "withdraw"),
+            | "knowledge" | "replay" | "replays" | "device" | "withdraw" | "pair-phone"),
         ) => client(cmd, rest),
         Some("verify") => verify(rest),
         Some("dashboard") => dashboard(rest),
@@ -248,11 +252,14 @@ const USAGE: &str = "usage:
   byleave dashboard --data DIR [--pages DIR] [--settings FILE] [--no-browser]
       Open the dashboard in your browser. A decision made on it opens byleave
       in a window of its own, to show what is decided and sign it.
-      --settings FILE: one JSON file the pages may read and replace.";
+      --settings FILE: one JSON file the pages may read and replace.
+  byleave pair-phone --data DIR NAME --code-hash HEX [--window]
+      Started by the dashboard when you add a phone: signs its pairing.";
 
 /// Flags that take a value.
-const VALUED: [&str; 22] = [
+const VALUED: [&str; 23] = [
     "--under",
+    "--code-hash",
     "--pages",
     "--settings",
     "--spend-micros",
@@ -510,6 +517,7 @@ fn ask(data: &Path, request: HumanRequest) -> Result<Value, String> {
             | HumanRequest::RevertKnowledge { .. }
             | HumanRequest::RevokeDevice { .. }
             | HumanRequest::EnrolDevice { .. }
+            | HumanRequest::PairPhone { .. }
     );
     if !may_decide {
         return send(data, request);
@@ -885,6 +893,21 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                 print_escalation(v, has(args, "--raw"));
             }
         }
+        "pair-phone" => {
+            let [name] = pos.as_slice() else {
+                return Err(
+                    "usage: byleave pair-phone --data DIR NAME --code-hash HEX [--window]".into(),
+                );
+            };
+            ask(
+                &data,
+                HumanRequest::PairPhone {
+                    name: name.clone(),
+                    code_hash: need("--code-hash")?,
+                },
+            )?;
+            println!("phone `{name}` paired: open its link on the phone within ten minutes");
+        }
         "answer" => {
             let [id, answer, ..] = pos.as_slice() else {
                 return Err("usage: byleave answer --data DIR ID ANSWER [--note TEXT]".into());
@@ -938,6 +961,14 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                          (class3.delay_seconds), once a device signs them",
                         v.class3_delay_seconds
                     );
+                }
+                if flag(args, "--pack").is_none() {
+                    let status: StatusView = parse(ask(&data, HumanRequest::Status)?)?;
+                    if let Some(days) = status.phone_idle_days {
+                        println!(
+                            "installation: a paired phone unused for {days} days is removed (phone_idle_days)"
+                        );
+                    }
                 }
             }
             [set, key, value] if set == "set" => {

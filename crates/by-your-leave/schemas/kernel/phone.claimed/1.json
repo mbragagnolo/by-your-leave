@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "byleave:kernel/phone.claimed/1",
+  "title": "phone.claimed",
+  "description": "A paired phone claimed its pairing with the code (D-104): the SHA-256 of the session token it uses from now on.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "session_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "required": [
+    "name",
+    "session_hash"
+  ],
+  "additionalProperties": false
+}

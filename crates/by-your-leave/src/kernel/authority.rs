@@ -101,7 +101,8 @@ impl Kernel {
             | HumanRequest::RejectKnowledge { .. }
             | HumanRequest::RevertKnowledge { .. }
             | HumanRequest::EnrolDevice { .. }
-            | HumanRequest::RevokeDevice { .. } => true,
+            | HumanRequest::RevokeDevice { .. }
+            | HumanRequest::PairPhone { .. } => true,
             _ => false,
         }
     }
@@ -479,6 +480,7 @@ impl Kernel {
             HumanRequest::OpenRoot { .. }
             | HumanRequest::ReopenRoot { .. }
             | HumanRequest::SetRootBudget { .. } => self.open_root_subject(request),
+            HumanRequest::PairPhone { name, code_hash } => self.pairing_subject(name, code_hash),
             other => Err(format!(
                 "`{}` is not an authority operation",
                 operation_name(other)

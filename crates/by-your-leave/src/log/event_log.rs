@@ -33,6 +33,12 @@ impl EventLog {
 
     /// Validate and append one event. On refusal nothing is written.
     pub fn append(&mut self, new: NewEvent) -> Result<Event, LogError> {
+        self.append_at(new, now_ms())
+    }
+
+    /// Validate and append one event at `time_ms`, a time the caller just
+    /// read from the clock, so that its payload can state a time from it.
+    pub fn append_at(&mut self, new: NewEvent, time_ms: i64) -> Result<Event, LogError> {
         self.catalogue
             .validate(&new.event_type, new.schema_version, &new.payload)?;
         if let Some(cause) = new.caused_by
@@ -42,7 +48,6 @@ impl EventLog {
         }
 
         let id = EventId::new();
-        let time_ms = now_ms();
         let trust = new.actor.trust();
         let actor_json =
             serde_json::to_string(&new.actor).map_err(|e| LogError::Store(e.into()))?;

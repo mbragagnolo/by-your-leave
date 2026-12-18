@@ -28,6 +28,33 @@ function takeSession() {
 
 const session = takeSession();
 
+// What this page may do, from `/api/me`: on a phone (the network mode,
+// D-105), no decision; the desktop decides. A phone's name is kept, so a
+// page that comes back to a refused session knows it was a phone's.
+const PHONE = 'byleave-phone';
+let me = { decisions: true };
+
+async function readMe() {
+  me = await api('/api/me');
+  if (me.phone) localStorage.setItem(PHONE, me.phone);
+  else localStorage.removeItem(PHONE);
+  // Phones are paired and removed on the desktop only (D-104).
+  document.getElementById('nav-phones').hidden = !me.decisions;
+}
+
+// A session the server no longer knows: a phone removed, or a desktop
+// session that a newer link replaced.
+function sessionEnded() {
+  const phone = localStorage.getItem(PHONE);
+  const box = document.getElementById('connection');
+  box.className = 'disconnected';
+  box.replaceChildren('No session');
+  document.getElementById('main').replaceChildren(el('div', { class: 'notice' }, phone
+    ? [el('p', {}, 'This phone is no longer paired.'),
+      el('p', { class: 'muted' }, 'Pair it again from the desktop: ', el('code', {}, 'byleave dashboard'), ', then Phones.')]
+    : el('p', {}, 'This session has ended. Open the dashboard again with ', el('code', {}, 'byleave dashboard'), '.')));
+}
+
 // -- drawing ---------------------------------------------------------------
 
 // The characters that change the direction of text, shown as escapes, as
@@ -98,6 +125,7 @@ async function api(path, options = {}) {
   }
   const r = await fetch(path, init);
   const body = await r.json().catch(() => ({ error: r.statusText }));
+  if (r.status === 401) sessionEnded();
   if (!r.ok) {
     const e = new Error(body.error || r.statusText);
     e.status = r.status;
@@ -144,6 +172,11 @@ async function openStream() {
   try {
     const r = await fetch('/api/events', { cache: 'no-store', headers: { Authorization: 'Bearer ' + session } });
     if (!r.ok) {
+      if (r.status === 401) {
+        streaming = false;
+        sessionEnded();
+        return;
+      }
       const body = await r.json().catch(() => ({}));
       throw new Error(body.error || r.statusText);
     }
@@ -160,6 +193,8 @@ async function openStream() {
       }
     }
     streaming = false;
+    // A removed phone's stream ends: the next request says so.
+    try { await api('/api/me'); } catch (e) { if (e.status === 401) return; }
     setConnection('server', null);
   } catch (e) {
     streaming = false;
@@ -234,6 +269,7 @@ async function draw() {
     else if (route.view === 'chat') view = await chatView();
     else if (route.view === 'replays') view = await replaysView();
     else if (route.view === 'replay') view = await replayRunView(route.id);
+    else if (route.view === 'phones') view = await phonesView();
     else view = await overview();
     if (connected) main.replaceChildren(view);
   } catch (e) {
@@ -273,8 +309,10 @@ function killSwitch(reason) {
     reason
       ? el('div', {},
         el('p', { class: 'kill engaged' }, 'Engaged: ', text(reason)),
-        el('p', {}, el('button', { type: 'button', onclick: () => handOver({ release: true }, 'the release of the kill switch') }, 'Release…'),
-          ' ', el('span', { class: 'muted' }, 'Releasing it is a decision: it opens byleave, which signs it.')))
+        me.decisions
+          ? el('p', {}, el('button', { type: 'button', onclick: () => handOver({ release: true }, 'the release of the kill switch') }, 'Release…'),
+            ' ', el('span', { class: 'muted' }, 'Releasing it is a decision: it opens byleave, which signs it.'))
+          : el('p', { class: 'muted' }, 'Releasing it is a decision: release it on the desktop.'))
       : el('div', {},
         el('p', { class: 'kill' }, 'Not engaged.'),
         el('p', {}, el('button', { type: 'button', onclick: () => go('kill') }, 'Engage…'))));
@@ -379,6 +417,12 @@ function choices(e) {
   const options = e.options || [];
   if (!options.length) {
     return el('p', { class: 'muted' }, 'It has no options to choose from: answer it with ', el('code', {}, 'byleave answer'), '.');
+  }
+  // On a phone the options are shown, and chosen on the desktop (D-105).
+  if (!me.decisions) {
+    return el('div', { class: 'choices' },
+      el('p', {}, 'Options: ', options.map((o, i) => [i ? ', ' : '', el('span', { class: 'option' }, plain(o))])),
+      el('p', { class: 'note' }, 'Decide on the desktop.'));
   }
   const chosen = handedOver.get(e.id);
   return el('div', { class: 'choices' },
@@ -555,6 +599,95 @@ async function newGoalView() {
       el('label', {}, 'Filed under', under),
       el('label', {}, 'Project', project),
       el('p', {}, el('button', { type: 'submit' }, 'Enter the goal'))),
+    result);
+}
+
+// The phones paired with the dashboard (D-104), on the desktop only. Adding
+// one hands its pairing to `byleave`, which signs it; the server makes the
+// code and gives it only in the answer to "Add a phone". The QR code and
+// the link are shown once the kernel logs `phone.paired` for that name.
+async function phonesView() {
+  const list = el('div', {});
+  const result = el('div', {});
+  async function drawList() {
+    const phones = await api('/api/phones');
+    const shown = phones.filter((p) => !p.removed);
+    list.replaceChildren(shown.length
+      ? table(['Phone', 'Paired', 'State', ''], shown.map((p) => el('tr', {},
+        el('td', {}, text(p.name)),
+        el('td', {}, new Date(p.paired_at).toLocaleString()),
+        el('td', {}, p.claimed ? 'In use' : 'Waiting for its code'),
+        el('td', {}, el('button', { type: 'button', onclick: () => remove(p.name) }, 'Remove')))))
+      : el('p', { class: 'muted' }, 'No phone is paired.'));
+  }
+  // Removing only takes access away: at once, with no prompt (D-104).
+  async function remove(name) {
+    try {
+      await api('/api/phones/remove', { method: 'POST', body: { name } });
+      result.replaceChildren(el('p', { class: 'note' }, 'Removed: ', text(name), '.'));
+    } catch (e) {
+      result.replaceChildren(el('div', { class: 'notice' }, text(e.message)));
+    }
+    drawList().catch(() => {});
+  }
+  const name = el('input', { name: 'name', placeholder: 'a name for the phone' });
+  let waiting = null;
+  async function add(ev) {
+    ev.preventDefault();
+    const wanted = name.value.trim();
+    if (!wanted) {
+      result.replaceChildren(el('div', { class: 'notice' }, 'Give the phone a name.'));
+      return;
+    }
+    let r;
+    try {
+      r = await api('/api/phones/add', { method: 'POST', body: { name: wanted } });
+    } catch (e) {
+      result.replaceChildren(el('div', { class: 'notice' }, text(e.message)));
+      return;
+    }
+    name.value = '';
+    waiting = { name: wanted, code: r.code, link: r.link };
+    // Until the kernel logs `phone.paired`, the pairing is not made. The
+    // page runs nothing on a timer: it says what happens if it never comes.
+    result.replaceChildren(el('p', { class: 'note' },
+      'byleave is open in a window of its own to pair ', text(wanted),
+      '. Confirm there; the QR code shows here once the pairing is signed. ',
+      'If the window is closed without confirming, the pairing is not made and its code expires unused in 10 minutes.'));
+  }
+  // The QR code is the server's picture of the link; the code is its key.
+  function paired(w) {
+    const picture = el('img', {});
+    picture.alt = 'QR code of the link below';
+    picture.src = '/api/phones/qr?code=' + encodeURIComponent(w.code);
+    result.replaceChildren(el('div', { class: 'pairing' },
+      el('p', {}, 'Open this on ', text(w.name), ', valid for 10 minutes:'),
+      el('div', { class: 'qr' }, picture),
+      el('p', {}, el('code', { class: 'text' }, w.link))));
+  }
+  listeners.add(async (summary) => {
+    if (summary.type === 'phone.paired' && waiting) {
+      const w = waiting;
+      try {
+        const r = await api('/api/search?' + new URLSearchParams({ type: 'phone.paired', after: String(summary.seq - 1), limit: '1' }));
+        const e = r.events[0];
+        if (e && e.payload && e.payload.name === w.name && waiting === w) {
+          waiting = null;
+          paired(w);
+        }
+      } catch (e) { /* the list below says what the kernel has */ }
+    }
+    if (summary.type && summary.type.startsWith('phone.')) drawList().catch(() => {});
+  });
+  await drawList();
+  return el('div', {},
+    el('h2', {}, 'Phones'),
+    el('p', { class: 'muted' }, 'A paired phone reads the dashboard over the private network, enters goals and engages the kill switch. It decides nothing: that stays here.'),
+    list,
+    el('h2', {}, 'Add a phone'),
+    el('form', { class: 'act', onsubmit: add },
+      el('label', {}, 'Name', name),
+      el('p', {}, el('button', { type: 'submit' }, 'Add a phone'))),
     result);
 }
 
@@ -818,11 +951,12 @@ document.getElementById('nav-chat').addEventListener('click', () => go('chat'));
 document.getElementById('nav-new').addEventListener('click', () => go('new'));
 document.getElementById('nav-log').addEventListener('click', () => go('log'));
 document.getElementById('nav-replays').addEventListener('click', () => go('replays'));
+document.getElementById('nav-phones').addEventListener('click', () => go('phones'));
 
 if (!session) {
   document.getElementById('connection').replaceChildren('No session');
   document.getElementById('main').replaceChildren(el('div', { class: 'notice' },
     el('p', {}, 'This page has no session. Open the dashboard with ', el('code', {}, 'byleave dashboard'), '.')));
 } else {
-  openStream();
+  readMe().then(openStream, (e) => { if (e.status !== 401) openStream(); });
 }

@@ -55,6 +55,25 @@ form.act textarea { min-height: 6rem; font: inherit; }
 .deadline { font-weight: 600; }
 .refused { color: var(--bad); }
 .reader.leaves { color: var(--warn); }
+.option { font-weight: 600; }
+/* A phone (D-104): one column, nothing wider than the screen. */
+@media (max-width: 40rem) {
+  header { flex-wrap: wrap; gap: .5rem; padding: .5rem; }
+  nav { flex-wrap: wrap; }
+  #connection { margin-left: 0; width: 100%; }
+  main { padding: .5rem; }
+  .cards { grid-template-columns: 1fr; }
+  .card dl { grid-template-columns: 1fr; }
+  table { display: block; overflow-x: auto; }
+  /* A table scrolls sideways here: its words stay whole. */
+  td .text { overflow-wrap: break-word; }
+  form.act, form.search { max-width: 100%; }
+  form.act textarea, input, select { max-width: 100%; box-sizing: border-box; }
+  .bubble { max-width: 100%; }
+}
+/* The Phones view's QR code: dark on light whatever the theme, so a camera reads it. */
+.qr { display: inline-block; background: #fff; padding: .5rem; border-radius: 6px; }
+.qr img { display: block; width: 15rem; max-width: 100%; height: auto; }
 .replay-turn { border-top: 1px solid var(--line); padding-top: .5rem; margin-bottom: 1rem; }
 .replay-cols { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 1rem; }
 .replay-col { min-width: 0; overflow-wrap: anywhere; }

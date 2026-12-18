@@ -1,4 +1,4 @@
-# Chat stage C, parts 1 to 3: the manual checks
+# Chat stage C, parts 1 to 4: the manual checks
 
 **Status:** parts 1 to 3 are built (B-108 to B-110), and their exit criteria are tested (`ROADMAP.md`, stage C). This note records the checks made by hand on 2026-12-11:
 - part 2's manual check, an action approved from the dashboard with the Windows Hello prompt and a hand-over abandoned at the prompt;
@@ -6,7 +6,7 @@
 
 Part 1's manual check, a request to the dashboard server from the chat's client account, was not made. The product owner chose not to make it (D-101); see "Not made" below.
 
-Part 4 is not built. This note covers what is checked so far, not the whole stage.
+Part 4 is built (B-114 to B-116), and its setup is in `CHAT_SETUP.md`, "The phone and the private network" (B-117). Its manual check is not made yet: it needs the rented server, the mesh and the owner's phone. See "Part 4" below.
 
 It also records the manual checks of the dashboard release's three steps, made on 2026-12-14; see "The dashboard release (0.17.0)" below.
 
@@ -114,6 +114,23 @@ Event numbers are those of each installation's log.
   - The reason said "4 hours", today's default, though that timer was set for 24.
   - It had no other effect.
 - **The reason's hours read oddly for a short deadline:** "within 0.0333 hours" for 2 minutes. At the default it reads "within 4 hours".
+
+## Part 4
+
+The manual check from `ROADMAP.md`, part 4, on the owner's machine and phone. None of its items is made yet: each needs the rented server with Headscale, the desktop and the phone on the mesh, and the owner. They are made when those are available, following `CHAT_SETUP.md`.
+
+- **The pages on the owner's Android phone, without Google components (NFR-CHAT-2):** not made yet. To record: the browser and its version, each view (chat, status, goals, the log, an approval shown read-only), and anything that does not work.
+- **Traffic on the rented server's relay is unreadable (FR-ENC-1):** not made yet. To record: a capture on the server's relay port while the phone uses the dashboard, and that it holds no readable request.
+- **A device the mesh does not know cannot reach the kernel's machine; the phone reaches it by its name on the mesh (FR-ENC-2, FR-ENC-3):** not made yet.
+- **A scan from the internet finds nothing open at home (FR-ENC-4):** not made yet. To record: the scan, from outside the home network, of the home's public address.
+- **The power is cut (NFR-CHAT-1):** not made yet. To record: the machine back signed in and locked, the dashboard back on the phone, and pending work resumed.
+
+What the tests cover meanwhile:
+- `part4_exit_criteria.rs` and `part4_command_and_pages.rs`: the network dashboard, against a stand-in kernel.
+- `part4_pairing_exit_criteria.rs`: pairing from the desktop.
+- `chat_c4_phones.rs` and `chat_c4_network.rs`: the kernel's pairings, and the network dashboard against the real kernel.
+
+They stand in for the mesh's address with `127.0.0.2`.
 
 ## Not made
 

@@ -233,6 +233,7 @@ It opens in your browser, on this computer only. The link it opens works once: i
 - **New goal:** enter a goal directly, for a pack, or under an open root.
 - **Log:** every event, and from any event, its causes and its effects.
 - **Replays:** chat replays, to compare models.
+- **Phones:** pair a phone. "Add a phone", a name, and once `byleave` has signed the pairing the page shows a QR code and a link, valid for 10 minutes, that open the dashboard on the phone over your private network. The phone reads, enters goals, engages the kill switch and chats, and decides nothing; "Remove" takes it out at once. This needs the network dashboard running: see [`CHAT_SETUP.md`](docs/CHAT_SETUP.md), "The phone and the private network".
 
 Text a model or the outside world wrote is always shown as text: it cannot draw a button or a card.
 
@@ -328,7 +329,7 @@ The design is in `docs/`:
 - [`ROADMAP.md`](docs/ROADMAP.md): the milestones and their exit criteria;
 - [`DECISIONS.md`](docs/DECISIONS.md): what is settled, what is proposed and what is open;
 - [`PACKS.md`](docs/PACKS.md): how to write a pack;
-- [`CHAT_SETUP.md`](docs/CHAT_SETUP.md): chatting from Claude Code, signed approvals, sensitive packs and comparing chat models;
+- [`CHAT_SETUP.md`](docs/CHAT_SETUP.md): chatting from Claude Code, signed approvals, sensitive packs, comparing chat models, and the phone and the private network;
 - [`AGENTS.md`](docs/AGENTS.md): the rules for the coding agent that builds it.
 
 To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
