@@ -244,12 +244,12 @@ pub enum Command {
     ChatRunReplayDone {
         outcome: Option<replay::ReplayOutcome>,
     },
-    /// From a tool run's thread: the adapter's reply, and the project syncs
-    /// it took (D-44).
+    /// From a tool run's thread: the adapter's reply, the project syncs it
+    /// took (D-44) and the image it ran in (D-114).
     ToolDone {
         approved: EventId,
         reply: ToolReply,
-        syncs: Vec<crate::container::Sync>,
+        record: crate::container::CallRecord,
         duration_ms: u64,
     },
 }
@@ -1155,9 +1155,9 @@ impl Kernel {
             Command::ToolDone {
                 approved,
                 reply,
-                syncs,
+                record,
                 duration_ms,
-            } => self.tool_done(approved, reply, syncs, duration_ms)?,
+            } => self.tool_done(approved, reply, record, duration_ms)?,
             Command::ReplayDone { outcome, reply } => {
                 let response = match self.finish_replay(outcome) {
                     Ok(result) => HumanResponse::Ok { result },
@@ -1326,6 +1326,15 @@ impl Kernel {
         let Some(subject) = t.subject else {
             return Ok(());
         };
+        let Some(set) = self.log.get(timer)? else {
+            return Ok(());
+        };
+        // A goal that has ended (cancelled, failed, done) waits for nothing:
+        // its deadline passes and nothing is logged (#83), as for an
+        // escalation already answered.
+        if set.goal.is_some_and(|g| self.goal_finished(g.goal_id)) {
+            return Ok(());
+        }
         let s = &self.state;
         let action = s
             .actions
@@ -1346,21 +1355,14 @@ impl Kernel {
         if !waiting {
             return Ok(());
         }
-        let Some(set) = self.log.get(timer)? else {
-            return Ok(());
-        };
         let fired = self.append(kernel_event(
             &set,
             "timer.fired",
             json!({ "timer_id": t.timer_id }),
         ))?;
-        // The deadline the timer was set for: the pack's, or the
-        // installation's for the kernel's own escalations.
-        let after = self
-            .pack_of(&set)
-            .map_or(self.config.deadlines.escalation_s, |p| {
-                p.deadlines.escalation_s
-            });
+        // The deadline the timer was set for, from its own `timer.set`: the
+        // setting may have changed since, across a restart (#83).
+        let after = ((t.fires_at_ms - set.time_ms).max(0) as f64 / 1000.0).round() as u64;
         let reason = deadline_reason(after);
         let about_failed_task = self
             .state
@@ -3495,6 +3497,7 @@ impl Kernel {
                     options: q.options.clone(),
                     answer: q.answered.as_ref().map(|(_, a)| a.clone()),
                     answered_by_client,
+                    note: q.note.clone(),
                 });
             } else if let Some((author, hash)) = self.state.works.get(&id) {
                 history.push(Step::Work {
@@ -4243,7 +4246,13 @@ impl Kernel {
         });
         if self_classifying {
             let cause = self.sandbox_cause(proposed.id, proposed)?;
-            match self.sandbox_gate(&cause)? {
+            let adapter = self.registry.get(&a.tool).map(|t| t.adapter.clone());
+            let project = self.project_of(proposed);
+            match self.sandbox_gate(
+                &cause,
+                adapter.as_deref().unwrap_or_default(),
+                project.as_deref(),
+            )? {
                 tool_box::Gate::Run(sb) => ready = Some(sb),
                 tool_box::Gate::Unavailable(reason) => {
                     return self.sandbox_hold(&cause, proposed.id, &a.tool, reason, false);
@@ -4286,7 +4295,7 @@ impl Kernel {
                     Some(base) => {
                         let t = t.clone();
                         let adapter = self.registry.adapters[&t.adapter].clone();
-                        let (reply, synced) = gateway::call_tool(
+                        let (reply, record) = gateway::call_tool(
                             &adapter,
                             &ToolCall {
                                 protocol: PROTOCOL_VERSION,
@@ -4309,7 +4318,7 @@ impl Kernel {
                         if adapter.sandbox && matches!(reply, ToolReply::Error { .. }) {
                             self.after_sandboxed_error(proposed)?;
                         }
-                        syncs = synced;
+                        syncs = record.syncs;
                         match reply {
                             ToolReply::Classified {
                                 class,
@@ -4523,7 +4532,8 @@ impl Kernel {
         let mut sandboxed = None;
         if adapter.sandbox {
             let cause = self.sandbox_cause(id, approved)?;
-            match self.sandbox_gate(&cause)? {
+            let project = self.project_of(approved);
+            match self.sandbox_gate(&cause, &adapter.name, project.as_deref())? {
                 tool_box::Gate::Run(sb) => sandboxed = Some(sb),
                 tool_box::Gate::Unavailable(reason) => {
                     return self.sandbox_hold(&cause, id, &a.tool, reason, true);
@@ -4568,7 +4578,7 @@ impl Kernel {
         let tag = approved.id;
         std::thread::spawn(move || {
             let started = Instant::now();
-            let (reply, syncs) = gateway::call_tool(
+            let (reply, record) = gateway::call_tool(
                 &adapter,
                 &call,
                 &supervisor,
@@ -4579,7 +4589,7 @@ impl Kernel {
             let _ = tx.send(Command::ToolDone {
                 approved: tag,
                 reply,
-                syncs,
+                record,
                 duration_ms: started.elapsed().as_millis() as u64,
             });
         });
@@ -4591,7 +4601,7 @@ impl Kernel {
         &mut self,
         approved_id: EventId,
         reply: ToolReply,
-        syncs: Vec<crate::container::Sync>,
+        record: crate::container::CallRecord,
         duration_ms: u64,
     ) -> Result<(), KernelError> {
         self.running_tools.remove(&approved_id);
@@ -4600,14 +4610,19 @@ impl Kernel {
         };
         let approved = &approved;
         let action = self.state.action_of[&approved.id];
-        self.log_syncs(approved, action, syncs)?;
+        self.log_syncs(approved, action, record.syncs)?;
+        let image = record.image;
         match reply {
             ToolReply::Executed { result } => {
                 let output = self.log.put_json(&result)?;
-                self.append(kernel_event(
-                    approved,
-                    "action.executed",
-                    json!({ "duration_ms": duration_ms, "output": output }),
+                self.append(with_image(
+                    kernel_event(
+                        approved,
+                        "action.executed",
+                        json!({ "duration_ms": duration_ms, "output": output }),
+                    ),
+                    image.as_deref(),
+                    2,
                 ))?;
             }
             ToolReply::Error { message } => {
@@ -4620,10 +4635,10 @@ impl Kernel {
                 } else {
                     false
                 };
-                let failed = self.append(kernel_event(
-                    approved,
-                    "action.failed",
-                    json!({ "error": message }),
+                let failed = self.append(with_image(
+                    kernel_event(approved, "action.failed", json!({ "error": message })),
+                    image.as_deref(),
+                    2,
                 ))?;
                 // P-26: an engine that stopped answering during the action
                 // makes the sandbox unavailable.
@@ -4633,10 +4648,14 @@ impl Kernel {
                 }
             }
             ToolReply::Classified { .. } => {
-                self.append(kernel_event(
-                    approved,
-                    "action.failed",
-                    json!({ "error": "the adapter answered an execute request with a class" }),
+                self.append(with_image(
+                    kernel_event(
+                        approved,
+                        "action.failed",
+                        json!({ "error": "the adapter answered an execute request with a class" }),
+                    ),
+                    image.as_deref(),
+                    2,
                 ))?;
             }
         }
@@ -5611,7 +5630,8 @@ impl Kernel {
         // sandbox. The human is there, so it is refused, not held.
         let mut sandboxed = None;
         if adapter.sandbox {
-            let gate = self.sandbox_gate(&executed)?;
+            let project = self.project_of(&executed);
+            let gate = self.sandbox_gate(&executed, &adapter.name, project.as_deref())?;
             if let Some(why) = gate.refusal() {
                 // The window keeps running meanwhile (P-31): say how long is left.
                 let left = match self.state.timer_for(executed.id, UNDO_WINDOW) {
@@ -5634,7 +5654,7 @@ impl Kernel {
                 sandboxed = Some(sb);
             }
         }
-        let (reply, syncs) = gateway::call_tool(
+        let (reply, record) = gateway::call_tool(
             &adapter,
             &ToolCall {
                 protocol: PROTOCOL_VERSION,
@@ -5654,7 +5674,7 @@ impl Kernel {
             sandboxed.as_deref(),
             &self.host_versioning(),
         );
-        self.log_syncs(&executed, id, syncs)?;
+        self.log_syncs(&executed, id, record.syncs)?;
         if adapter.sandbox && matches!(reply, ToolReply::Error { .. }) {
             self.after_sandboxed_error(&executed)?;
         }
@@ -5671,6 +5691,7 @@ impl Kernel {
                     .caused_by(executed.id),
                     2,
                 );
+                new = with_image(new, record.image.as_deref(), 3);
                 new.goal = executed.goal;
                 let e = self.append(new)?;
                 Ok(json!({ "undone": e.id.to_string(), "result": result }))
@@ -6519,6 +6540,16 @@ fn event_json(e: &Event) -> Value {
 }
 
 /// An authoritative kernel event caused by `cause`, in the same goal and pack.
+/// An action event with the image its sandboxed call ran in (D-114), at the
+/// schema `version` that carries it; without one, unchanged.
+fn with_image(mut event: NewEvent, image: Option<&str>, version: u32) -> NewEvent {
+    if let Some(image) = image {
+        event.payload["image"] = json!(image);
+        event.schema_version = version;
+    }
+    event
+}
+
 fn kernel_event(cause: &Event, event_type: &str, payload: Value) -> NewEvent {
     let mut new =
         NewEvent::new(event_type, cause.scope.clone(), Actor::Kernel, payload).caused_by(cause.id);
@@ -6822,7 +6853,7 @@ fn hooks_of(pack: &Pack) -> Vec<(String, Hook)> {
 fn tool_sandbox_images(
     config: &Config,
     registry: &Registry,
-) -> Result<BTreeMap<String, String>, KernelError> {
+) -> Result<BTreeMap<String, crate::container::Images>, KernelError> {
     let bad = |m: String| KernelError::Config(format!("config: {m}"));
     if let Some(p) = &config.projects
         && (!p.is_absolute() || !p.is_dir())
@@ -6878,9 +6909,76 @@ fn tool_sandbox_images(
                 adapter.name
             )));
         };
-        images.insert(adapter.name.clone(), c.image.clone());
+        if let Some(why) = project_images_problem(&adapter.name, &c.projects) {
+            return Err(bad(why));
+        }
+        images.insert(
+            adapter.name.clone(),
+            crate::container::Images {
+                default: c.image.clone(),
+                projects: c.projects.clone(),
+            },
+        );
     }
     Ok(images)
+}
+
+/// What is wrong with an adapter's per-project images (D-114), naming the
+/// key: a project must be one plain folder name, and its image a name.
+fn project_images_problem(adapter: &str, projects: &BTreeMap<String, String>) -> Option<String> {
+    projects.iter().find_map(|(project, image)| {
+        let key = format!("`tool_sandbox.{adapter}.projects.{project}`");
+        if !valid_project_name(project) {
+            Some(format!(
+                "{key}: `{project}` is not a project name: a project is one plain folder name"
+            ))
+        } else if image.trim().is_empty() {
+            Some(format!("{key}: the image is empty: name an image"))
+        } else {
+            None
+        }
+    })
+}
+
+#[cfg(test)]
+mod project_image_tests {
+    use super::project_images_problem;
+    use std::collections::BTreeMap;
+
+    fn one(project: &str, image: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([(project.to_owned(), image.to_owned())])
+    }
+
+    /// D-114: a project name that is not one plain folder name is refused,
+    /// naming the key.
+    #[test]
+    fn a_project_that_is_not_a_folder_name_is_named() {
+        for bad in ["a/b", "..", "con", ""] {
+            let why = project_images_problem("boxed", &one(bad, "img")).expect(bad);
+            assert!(
+                why.contains(&format!("`tool_sandbox.boxed.projects.{bad}`")),
+                "{why}"
+            );
+        }
+    }
+
+    /// D-114: an empty or blank image is refused, naming the key.
+    #[test]
+    fn an_empty_image_is_named() {
+        for blank in ["", "  "] {
+            let why = project_images_problem("boxed", &one("rain", blank)).expect(blank);
+            assert!(why.contains("`tool_sandbox.boxed.projects.rain`"), "{why}");
+        }
+    }
+
+    #[test]
+    fn plain_projects_with_images_pass() {
+        assert_eq!(
+            project_images_problem("boxed", &one("rain", "godot:1")),
+            None
+        );
+        assert_eq!(project_images_problem("boxed", &BTreeMap::new()), None);
+    }
 }
 
 #[cfg(test)]

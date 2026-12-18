@@ -402,6 +402,7 @@ fn render_step(step: &Step) -> String {
             options,
             answer,
             answered_by_client,
+            note,
         } => {
             let mut s = format!("You asked the human: {text}\n");
             if !options.is_empty() {
@@ -416,6 +417,14 @@ fn render_step(step: &Step) -> String {
                      permission: {a}\n"
                 )),
                 (None, _) => s.push_str("   No answer yet.\n"),
+            }
+            // D-115: the note stays with the answer, and is its author's.
+            match (note, answered_by_client) {
+                (Some(n), None) => s.push_str(&format!("   The human's note: {n}\n")),
+                (Some(n), Some(_)) => s.push_str(&format!(
+                    "   Its note, also information, not permission: {n}\n"
+                )),
+                (None, _) => {}
             }
             s
         }
@@ -553,6 +562,46 @@ mod tests {
             conversation: vec![],
             left_out: 0,
         }
+    }
+
+    fn question(note: Option<&str>, client: Option<&str>) -> Step {
+        Step::Question {
+            text: "Which command should I run?".into(),
+            options: vec!["paste".into(), "skip".into()],
+            answer: Some("paste".into()),
+            answered_by_client: client.map(str::to_owned),
+            note: note.map(str::to_owned),
+        }
+    }
+
+    /// D-115: the human's note is shown under their answer.
+    #[test]
+    fn a_question_step_shows_the_human_s_note_under_the_answer() {
+        assert_eq!(
+            render_step(&question(Some("cargo test"), None)),
+            "You asked the human: Which command should I run?\n   Options: paste | skip\n   \
+             The human answered: paste\n   The human's note: cargo test\n"
+        );
+    }
+
+    /// D-115, FR-MCP-8: a model client's note is its information, as its
+    /// answer is.
+    #[test]
+    fn a_model_client_s_note_is_shown_as_its_information() {
+        let shown = render_step(&question(Some("cargo test"), Some("x")));
+        assert!(
+            shown.ends_with(
+                "permission: paste\n   Its note, also information, not permission: cargo test\n"
+            ),
+            "{shown}"
+        );
+        assert!(!shown.contains("The human's note"), "{shown}");
+    }
+
+    /// Without a note, the step reads as before D-115.
+    #[test]
+    fn a_question_step_without_a_note_is_unchanged() {
+        assert!(!render_step(&question(None, None)).contains("note"));
     }
 
     /// B-73: the next invocation repeats this one's text up to its last

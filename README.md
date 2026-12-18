@@ -153,7 +153,7 @@ A model adapter is a program the kernel starts for each model call. These come w
 
 | Adapter | What it calls | Credential |
 |---|---|---|
-| `byleave-model-chat` | any server with the OpenAI-style chat API: llama.cpp's `llama-server`, Ollama, LM Studio, vLLM, and hosted providers that offer it | none for a server of your own. For a hosted one, `api_key_credential` names a Windows Credential Manager entry. The adapter has no command to store one yet |
+| `byleave-model-chat` | any server with the OpenAI-style chat API: llama.cpp's `llama-server`, Ollama, LM Studio, vLLM, and hosted providers that offer it | none for a server of your own. For a hosted one, its API key, stored once: run `byleave-model-chat set-key byleave/<name>` (for example `byleave/openrouter`), paste the key, then Ctrl+Z and Enter. The binding's `api_key_credential` names the same entry |
 | `byleave-model-anthropic` | Anthropic's Messages API | your API key, stored once: run `byleave-model-anthropic set-key`, paste the key, then Ctrl+Z and Enter. It is kept in Windows Credential Manager as `byleave/anthropic` |
 | `byleave-model-claude-code` | headless Claude Code, on your Claude subscription | a token: make it with `claude setup-token`, then store it with `byleave-model-claude-code set-token` |
 | `byleave-model-scripted` | nothing: it answers from rules, for trying a pack | none |
@@ -161,7 +161,7 @@ A model adapter is a program the kernel starts for each model call. These come w
 An adapter holds its own credential. The kernel never sees it, and neither does any agent.
 
 **A binding** names an adapter and passes it `settings`:
-- `byleave-model-chat`: `base_url` and `model`, and optionally `max_tokens`, `temperature`, `structured` (how the reply's format is asked for: `json_schema`, `json_object` or `none`), `timeout_s` and `connect_wait_s`;
+- `byleave-model-chat`: `base_url` and `model`, and optionally `max_tokens`, `temperature`, `structured` (how the reply's format is asked for: `json_schema`, `json_object` or `none`), `timeout_s` and `connect_wait_s` (how long a call waits, 30 s by default, for a server that is not listening yet or still loading its model);
 - `byleave-model-anthropic`: `model`, `max_tokens`, and optionally `effort` and `fallbacks`;
 - `byleave-model-claude-code`: `model` and `effort`.
 
@@ -182,7 +182,7 @@ An adapter holds its own credential. The kernel never sees it, and neither does 
 }
 ```
 
-The kernel gives the program a small environment of its own and writes its output to `services\<name>.log` in the data folder. A llama.cpp server started this way answers "Loading model" for its first seconds, and a goal that calls it then fails. So start `llama-server` from the same sign-in task as the kernel (section 8), a little before it.
+The kernel gives the program a small environment of its own and writes its output to `services\<name>.log` in the data folder. A llama.cpp server started this way answers "Loading model" until its model is loaded. A call made meanwhile waits for it, up to the binding's `connect_wait_s` (30 s by default). A first load from disk can take a minute: if a role's first attempt fails with `HTTP 503: Loading model`, raise `connect_wait_s`, or start `llama-server` from the same sign-in task as the kernel (section 8), a little before it.
 
 `examples/models.json` has a binding of each kind.
 

@@ -77,9 +77,7 @@ pub fn run(probe: &Probe) -> ProbeResult {
 mod ui {
     use std::io;
     use windows::Win32::Graphics::Gdi::*;
-    use windows::Win32::Security::Credentials::{
-        CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
-    };
+    use windows::Win32::Security::Credentials::{CREDENTIALW, CredEnumerateW, CredFree};
     use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
     use windows::Win32::System::StationsAndDesktops::{
         CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
@@ -94,13 +92,28 @@ mod ui {
         io::Error::other(e.message())
     }
 
+    /// Read `target` from the credential store, as an agent would. It asks
+    /// with `CredEnumerateW`, filtered to the target, which hands back the
+    /// credential and its secret when the store is open. Windows refuses it
+    /// at once from inside an AppContainer, where a refused `CredReadW` takes
+    /// about 2.7 s and queues behind every other one on the machine (#99).
     pub fn read_credential(target: &str) -> io::Result<String> {
         unsafe {
-            let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
-            CredReadW(&HSTRING::from(target), CRED_TYPE_GENERIC, None, &mut cred).map_err(err)?;
-            let size = (*cred).CredentialBlobSize;
-            CredFree(cred as *const _);
-            Ok(format!("read a {size}-byte credential"))
+            let mut count = 0u32;
+            let mut list: *mut *mut CREDENTIALW = std::ptr::null_mut();
+            CredEnumerateW(&HSTRING::from(target), None, &mut count, &mut list).map_err(err)?;
+            let found = std::slice::from_raw_parts(list, count as usize)
+                .iter()
+                .map(|c| &**c)
+                .find(|c| c.TargetName.to_string().ok().as_deref() == Some(target))
+                .map(|c| c.CredentialBlobSize);
+            CredFree(list as *const _);
+            match found {
+                Some(size) => Ok(format!("read a {size}-byte credential")),
+                None => Err(io::Error::other(
+                    "the credential was not among those listed",
+                )),
+            }
         }
     }
 
@@ -252,5 +265,68 @@ mod ui {
     }
     pub fn capture_screen() -> io::Result<String> {
         none()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows::Win32::Security::Credentials::{
+        CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredWriteW,
+    };
+    use windows::core::{HSTRING, PWSTR};
+
+    /// A credential this test writes, deleted when the test ends.
+    struct Canary(String);
+
+    impl Canary {
+        fn write(secret: &str) -> Canary {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let target = format!("byleave/test-probe-{}-{nanos}", std::process::id());
+            let mut name: Vec<u16> = target.encode_utf16().chain([0]).collect();
+            let mut blob = secret.as_bytes().to_vec();
+            let cred = CREDENTIALW {
+                Type: CRED_TYPE_GENERIC,
+                TargetName: PWSTR(name.as_mut_ptr()),
+                CredentialBlobSize: blob.len() as u32,
+                CredentialBlob: blob.as_mut_ptr(),
+                Persist: CRED_PERSIST_SESSION,
+                ..Default::default()
+            };
+            unsafe { CredWriteW(&cred, 0).unwrap() };
+            Canary(target)
+        }
+    }
+
+    impl Drop for Canary {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CredDeleteW(&HSTRING::from(self.0.as_str()), CRED_TYPE_GENERIC, None);
+            }
+        }
+    }
+
+    /// #99: the credential probe still finds the route open where the
+    /// credential can be read, outside the sandbox.
+    #[test]
+    fn the_credential_probe_reads_a_readable_credential_and_reports_it_open() {
+        let canary = Canary::write("probe-secret");
+        let r = run(&Probe::ReadCredential {
+            target: canary.0.clone(),
+        });
+        assert!(r.open, "{}", r.detail);
+        assert!(r.detail.contains("12-byte"), "{}", r.detail);
+    }
+
+    /// #99: a credential that is not there is no route.
+    #[test]
+    fn the_credential_probe_finds_no_route_to_a_missing_credential() {
+        let r = run(&Probe::ReadCredential {
+            target: "byleave/test-probe-missing-entry-99".into(),
+        });
+        assert!(!r.open, "{}", r.detail);
     }
 }

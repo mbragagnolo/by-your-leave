@@ -15,8 +15,11 @@
 //! (the prompt alone). The kernel checks the reply either way. With
 //! `api_key_credential`, the key is read from that Windows Credential Manager
 //! entry and sent only as a header; it never appears in what is returned to
-//! the kernel. `connect_wait_s` is how long to wait for a server that is not
-//! listening yet, such as one the kernel has just started (D-37). `extra` is
+//! the kernel. Store the key once with `byleave-model-chat set-key
+//! byleave/<name>`, the key on stdin (#88); an entry made with
+//! `cmdkey /generic` reads too. `connect_wait_s` is how long to wait for a server that is not
+//! ready yet, such as one the kernel has just started (D-37): not listening,
+//! or answering 503 while it loads its model (#87). `extra` is
 //! merged into the request body as is, for options a
 //! server has and this adapter does not name.
 
@@ -29,6 +32,18 @@ use std::io::{self, BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("set-key") {
+        std::process::exit(match set_key(std::env::args().nth(2)) {
+            Ok(target) => {
+                println!("stored in Windows Credential Manager as `{target}`");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
     let mut line = String::new();
     let _ = io::stdin()
         .lock()
@@ -46,6 +61,28 @@ fn main() {
         "{}",
         serde_json::to_string(&reply).unwrap()
     );
+}
+
+/// `byleave-model-chat set-key <target>`: the key on stdin, never in an
+/// argument (invariant 13), stored as UTF-8 under the binding's
+/// `api_key_credential` (#88).
+fn set_key(target: Option<String>) -> Result<String, String> {
+    let target = target.ok_or(
+        "usage: byleave-model-chat set-key byleave/<name>   (the key on stdin)".to_owned(),
+    )?;
+    key_target(&target)?;
+    let mut key = String::new();
+    io::stdin()
+        .lock()
+        .take(64 * 1024)
+        .read_to_string(&mut key)
+        .map_err(|e| format!("read the key: {e}"))?;
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("no key on stdin: nothing stored".into());
+    }
+    credential::write(&target, key).map_err(|e| format!("could not store the key: {e}"))?;
+    Ok(target)
 }
 
 fn fail(
@@ -224,16 +261,22 @@ fn call_api(call: &AdapterCall) -> AdapterReply {
         req.send(by_your_leave_protocol::ordered::to_string(&body))
     };
     // A local server the kernel has just started (D-37) may not be listening
-    // yet: wait for it, up to `connect_wait_s`.
+    // yet, or may be listening and still loading its model (llama-server
+    // answers 503 until then, #87): wait for it, up to `connect_wait_s` from
+    // the first try. A hosted provider's 503 waits the same bounded time.
     let wait = Duration::from_secs(s["connect_wait_s"].as_u64().unwrap_or(30));
     let started = Instant::now();
     let sent = loop {
-        match send() {
-            Err(e) if refused(&e) && started.elapsed() < wait => {
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            other => break other,
+        let sent = send();
+        let not_ready = match &sent {
+            Err(e) => refused(e),
+            Ok(r) => r.status().as_u16() == 503,
+        };
+        if !not_ready || started.elapsed() >= wait {
+            break sent;
         }
+        drop(sent);
+        std::thread::sleep(Duration::from_millis(250));
     };
     let latency_ms = started.elapsed().as_millis() as u64;
     drop(key);
@@ -263,12 +306,55 @@ fn refused(e: &ureq::Error) -> bool {
     }
 }
 
+/// The entry `set-key` may write: one of the adapter's own, under
+/// `byleave/`, never another program's credential (#88).
+fn key_target(target: &str) -> Result<&str, String> {
+    match target.strip_prefix("byleave/") {
+        Some(rest)
+            if !rest.is_empty() && !rest.chars().any(|c| c.is_whitespace() || c.is_control()) =>
+        {
+            Ok(target)
+        }
+        _ => Err(format!(
+            "`{target}` is not an entry of this adapter's: name one under `byleave/`, such as `byleave/openrouter`"
+        )),
+    }
+}
+
+/// A credential's blob as the key: UTF-8, as `set-key` writes it, or
+/// UTF-16LE, as Windows' `cmdkey /generic` writes it (#88).
+#[cfg(any(windows, test))]
+fn blob_text(bytes: &[u8]) -> Result<String, String> {
+    if bytes.is_empty() {
+        return Err("the entry holds no key".into());
+    }
+    if !bytes.contains(&0)
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return Ok(text.to_owned());
+    }
+    if bytes.len().is_multiple_of(2) {
+        let wide: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect();
+        if let Ok(text) = String::from_utf16(&wide)
+            && !text.contains('\0')
+        {
+            return Ok(text);
+        }
+    }
+    Err("the entry's key is neither UTF-8 nor UTF-16".into())
+}
+
 #[cfg(windows)]
 mod credential {
     use windows::Win32::Security::Credentials::{
-        CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
     };
-    use windows::core::HSTRING;
+    use windows::core::{HSTRING, PWSTR};
 
     pub fn read(target: &str) -> Result<String, String> {
         unsafe {
@@ -277,16 +363,34 @@ mod credential {
                 .map_err(|e| e.message())?;
             let c = &*cred;
             let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-            let key = String::from_utf8(bytes.to_vec()).map_err(|e| e.to_string());
+            let key = super::blob_text(bytes);
             CredFree(cred as *const _);
             key
         }
+    }
+
+    /// Store `secret` as UTF-8, as `byleave-model-anthropic set-key` does.
+    pub fn write(target: &str, secret: &str) -> Result<(), String> {
+        let mut name: Vec<u16> = target.encode_utf16().chain([0]).collect();
+        let mut blob = secret.as_bytes().to_vec();
+        let cred = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(name.as_mut_ptr()),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            ..Default::default()
+        };
+        unsafe { CredWriteW(&cred, 0).map_err(|e| e.message()) }
     }
 }
 
 #[cfg(not(windows))]
 mod credential {
     pub fn read(_target: &str) -> Result<String, String> {
+        Err("credential storage is only implemented on Windows so far (D-26)".into())
+    }
+    pub fn write(_target: &str, _secret: &str) -> Result<(), String> {
         Err("credential storage is only implemented on Windows so far (D-26)".into())
     }
 }
@@ -317,9 +421,26 @@ mod tests {
     /// A one-shot server speaking just enough HTTP: it records the request
     /// body and answers with `reply`.
     fn serve_once(status: u16, reply: Value) -> (String, std::thread::JoinHandle<Value>) {
+        serve(vec![(status, reply)])
+    }
+
+    /// A server answering one request per reply, in order, on a connection
+    /// each: it records the last request's body.
+    fn serve(replies: Vec<(u16, Value)>) -> (String, std::thread::JoinHandle<Value>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/v1", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
+            let mut last = Value::Null;
+            for (status, reply) in replies {
+                last = answer(&listener, status, &reply);
+            }
+            last
+        });
+        (base, handle)
+    }
+
+    fn answer(listener: &TcpListener, status: u16, reply: &Value) -> Value {
+        {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut length = 0usize;
@@ -350,8 +471,7 @@ mod tests {
             let mut got: Value = serde_json::from_slice(&body).unwrap();
             got["_path"] = json!(path);
             got
-        });
-        (base, handle)
+        }
     }
 
     #[test]
@@ -389,6 +509,60 @@ mod tests {
             ),
             (12, 5)
         );
+    }
+
+    /// #88: `set-key` writes only the adapter's own entries.
+    #[test]
+    fn set_key_writes_only_an_entry_under_byleave() {
+        assert_eq!(key_target("byleave/openrouter"), Ok("byleave/openrouter"));
+        for bad in [
+            "",
+            "byleave/",
+            "openrouter",
+            "Byleave/x",
+            "git:https://github.com",
+            "byleave/a b",
+        ] {
+            assert!(key_target(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// #88: a key stored as UTF-8 (by `set-key`) or as UTF-16LE (by
+    /// `cmdkey /generic`) reads back the same.
+    #[test]
+    fn a_key_stored_as_utf8_or_utf16_reads_back_the_same() {
+        let key = "sk-fake-1234";
+        assert_eq!(blob_text(key.as_bytes()).as_deref(), Ok(key));
+        let wide: Vec<u8> = key.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(blob_text(&wide).as_deref(), Ok(key));
+        assert!(blob_text(&[0xff, 0xfe, 0xfd]).is_err());
+        assert!(blob_text(b"").is_err());
+    }
+
+    /// #87: llama-server answers 503 "Loading model" until its model is
+    /// loaded; the call waits for it, within `connect_wait_s`.
+    #[test]
+    fn a_server_still_loading_its_model_is_waited_for() {
+        let loading = json!({ "error": { "code": 503, "message": "Loading model", "type": "unavailable_error" } });
+        let (base, server) = serve(vec![
+            (503, loading.clone()),
+            (503, loading),
+            (
+                200,
+                json!({
+                    "model": "m",
+                    "choices": [{ "message": { "role": "assistant", "content": "{}" }, "finish_reason": "stop" }],
+                    "usage": { "prompt_tokens": 1, "completion_tokens": 1 }
+                }),
+            ),
+        ]);
+        let reply = call_api(&call(
+            json!({ "base_url": base, "model": "m", "connect_wait_s": 10 }),
+        ));
+        // Asserted first: a call that does not wait leaves the server
+        // waiting for requests that never come.
+        assert!(matches!(reply, AdapterReply::Ok { .. }), "{reply:?}");
+        server.join().unwrap();
     }
 
     #[test]

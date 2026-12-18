@@ -118,6 +118,7 @@ It stops the PIDs in `state.json` and their children, then deletes `.verificatio
 - **The one-time link works once.** A second `goto(state.link)` is refused, so keep one browser for the desktop session.
 - **The pages have no timers** (a test forbids `setTimeout` in `app.js`). Wait on the page's state with `waitFor`, not on time.
 - **Engaged kill switch.** Once engaged, the scratch kernel runs no action until it is released, and a release is a hand-over. Engage it last in a journey, or relaunch.
+- **A model call in progress can outlive `stop.ps1`.** A scripted model rule with a long `sleep_ms` (a checker kept pending, say) leaves `byleave-model-scripted.exe` running after the kernel is stopped. After cleanup, `tasklist | grep -i byleave` should list nothing; stop what it lists by PID.
 - **The network dashboard keeps its sessions in memory.** After a restart, a phone's idle time starts again.
 
 ## Features
