@@ -88,6 +88,9 @@ pub struct State {
     pub sensitive_packs: BTreeSet<String>,
     /// Model usage per root goal.
     pub usage: BTreeMap<GoalId, Usage>,
+    /// What the orchestrator itself used per root goal (D-116): its budget
+    /// counts this, not the whole root goal's use.
+    pub orchestrator_usage: BTreeMap<GoalId, Usage>,
     /// What each tool's approved actions add up to, per root goal (D-42).
     pub amounts: BTreeMap<(GoalId, String), u64>,
     /// When each tool's actions were approved, per root goal (rate limits).
@@ -331,6 +334,9 @@ pub struct ReviewState {
     /// For a need the orchestrator could not route (D-112): the need, by
     /// its `task.blocked`.
     pub need: Option<EventId>,
+    /// For the orchestrator's work a budget stopped: the need it was
+    /// routing, which its invocation on `continue` routes (D-116).
+    pub held_need: Option<EventId>,
     pub answered: Option<(EventId, String)>,
 }
 
@@ -482,7 +488,8 @@ pub struct Usage {
 
 impl State {
     /// The need an orchestrator's invocation triggered by `trigger` routes:
-    /// the need itself (D-48), or the human's `retry` of one (D-112).
+    /// the need itself (D-48), the human's `retry` of one (D-112), or the
+    /// human's `continue` after a budget stopped its routing (D-116).
     pub fn need_of_trigger(&self, trigger: EventId) -> Option<EventId> {
         if self.needs.contains_key(&trigger) {
             return Some(trigger);
@@ -490,7 +497,7 @@ impl State {
         self.reviews
             .values()
             .find(|r| r.answered.as_ref().is_some_and(|(a, _)| *a == trigger))
-            .and_then(|r| r.need)
+            .and_then(|r| r.need.or(r.held_need))
     }
 
     /// Rebuild from events in log order.
@@ -671,11 +678,20 @@ impl State {
                     });
                 }
                 if let Some(g) = e.goal {
-                    let u = self.usage.entry(g.root_goal_id).or_default();
-                    u.model_calls += 1;
-                    u.input_tokens += p["input_tokens"].as_u64().unwrap_or(0);
-                    u.output_tokens += p["output_tokens"].as_u64().unwrap_or(0);
-                    u.cost_micros += p["cost_micros"].as_u64().unwrap_or(0);
+                    let orchestrator = e.scope.as_str() == crate::config::ORCHESTRATOR;
+                    for u in [
+                        Some(self.usage.entry(g.root_goal_id).or_default()),
+                        orchestrator
+                            .then(|| self.orchestrator_usage.entry(g.root_goal_id).or_default()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        u.model_calls += 1;
+                        u.input_tokens += p["input_tokens"].as_u64().unwrap_or(0);
+                        u.output_tokens += p["output_tokens"].as_u64().unwrap_or(0);
+                        u.cost_micros += p["cost_micros"].as_u64().unwrap_or(0);
+                    }
                 }
                 let cost = p["cost_micros"].as_u64().unwrap_or(0);
                 for d in self.days_of(e) {
@@ -1057,6 +1073,16 @@ impl State {
                         p["hold"]["reason"].as_str().unwrap_or_default().to_owned(),
                     )
                 });
+                // The orchestrator stopped while routing a need: `continue`
+                // invokes it again for that need (D-116). The hold is raised
+                // on its invocation, or on an answer that invoked it again.
+                let held_need = e
+                    .caused_by
+                    .filter(|_| hold.is_some() && e.scope.as_str() == crate::config::ORCHESTRATOR)
+                    .and_then(|c| {
+                        let trigger = self.invocations.get(&c).map_or(c, |i| i.trigger);
+                        self.need_of_trigger(trigger)
+                    });
                 // An invocation a budget stopped before its call: settled.
                 if hold.is_some()
                     && let Some(inv) = e.caused_by.and_then(|c| self.invocations.get_mut(&c))
@@ -1111,6 +1137,7 @@ impl State {
                         hold,
                         sandbox,
                         need,
+                        held_need,
                         answered: None,
                     },
                 );
@@ -1162,6 +1189,12 @@ impl State {
                             *self.amounts.entry(key.clone()).or_default() += a.amount;
                             self.approvals.entry(key).or_default().push(e.time_ms);
                             self.usage.entry(g.root_goal_id).or_default().actions += 1;
+                            if e.scope.as_str() == crate::config::ORCHESTRATOR {
+                                self.orchestrator_usage
+                                    .entry(g.root_goal_id)
+                                    .or_default()
+                                    .actions += 1;
+                            }
                         }
                         for d in self.days_of(e) {
                             d.actions += 1;
@@ -1664,6 +1697,25 @@ impl State {
         }
     }
 
+    /// What a scope's budget per root goal counts (D-116): for the
+    /// orchestrator, only its own use within the root goal; for a pack, the
+    /// whole root goal's.
+    pub fn budget_used(&self, root_goal: GoalId, scope: &str) -> crate::policy::Used {
+        if scope != crate::config::ORCHESTRATOR {
+            return self.used(root_goal);
+        }
+        let u = self
+            .orchestrator_usage
+            .get(&root_goal)
+            .cloned()
+            .unwrap_or_default();
+        crate::policy::Used {
+            spend_micros: u.cost_micros,
+            model_calls: u.model_calls,
+            actions: u.actions,
+        }
+    }
+
     /// A policy value: what the human set for this scope, or else the
     /// pack's default, or else the kernel's.
     pub fn policy_value(&self, scope: &str, key: &str) -> Option<Value> {
@@ -1847,4 +1899,114 @@ pub fn network_of(v: &Value) -> Option<Vec<String>> {
             .filter_map(|d| d.as_str().map(str::to_owned))
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log::Trust;
+    use serde_json::json;
+
+    fn called(scope: &str, root: GoalId, cost: u64) -> Event {
+        Event {
+            id: EventId::new(),
+            seq: 0,
+            time_ms: 0,
+            event_type: "model.called".into(),
+            schema_version: 1,
+            goal: Some(GoalContext {
+                root_goal_id: root,
+                goal_id: root,
+                task_id: None,
+            }),
+            caused_by: None,
+            scope: Scope::pack(scope).unwrap(),
+            actor: Actor::Kernel,
+            trust: Trust::Authoritative,
+            payload: json!({ "cost_micros": cost }),
+            prev_hash: None,
+            hash: None,
+        }
+    }
+
+    /// D-116: the orchestrator's budget counts only its own use within a
+    /// root goal; a pack's counts the whole root goal's, the orchestrator's
+    /// included.
+    #[test]
+    fn the_orchestrator_s_budget_counts_only_its_own_use_in_a_root_goal() {
+        let (root, other) = (GoalId::new(), GoalId::new());
+        let events = [
+            called("notes", root, 5),
+            called("notes", root, 5),
+            called(crate::config::ORCHESTRATOR, root, 2),
+            called(crate::config::ORCHESTRATOR, other, 7),
+        ];
+        let s = State::replay(&events);
+        let own = s.budget_used(root, crate::config::ORCHESTRATOR);
+        assert_eq!((own.model_calls, own.spend_micros), (1, 2));
+        let pack = s.budget_used(root, "notes");
+        assert_eq!((pack.model_calls, pack.spend_micros), (3, 12));
+        assert_eq!(
+            s.budget_used(GoalId::new(), crate::config::ORCHESTRATOR)
+                .model_calls,
+            0
+        );
+    }
+
+    fn after(cause: Option<EventId>, t: &str, scope: &str, root: GoalId, p: Value) -> Event {
+        Event {
+            event_type: t.into(),
+            caused_by: cause,
+            payload: p,
+            ..called(scope, root, 0)
+        }
+    }
+
+    /// D-116: the orchestrator a budget stopped is invoked again on the
+    /// human's `continue`; that invocation still routes the need it was
+    /// routing, so the role waiting on it is resumed.
+    #[test]
+    fn continue_on_an_orchestrator_hold_keeps_the_need_it_was_routing() {
+        let root = GoalId::new();
+        let orch = crate::config::ORCHESTRATOR;
+        let goal = after(None, "goal.submitted", "notes", root, json!({}));
+        let writer = after(
+            Some(goal.id),
+            "role.invoked",
+            "notes",
+            root,
+            json!({ "role": "w" }),
+        );
+        let need = after(
+            Some(writer.id),
+            "task.blocked",
+            "notes",
+            root,
+            json!({ "need": "a code" }),
+        );
+        let invoked = after(
+            Some(need.id),
+            "role.invoked",
+            orch,
+            root,
+            json!({ "role": orch }),
+        );
+        let held = after(
+            Some(invoked.id),
+            "escalation.raised",
+            orch,
+            root,
+            json!({ "question": "q", "options": ["continue", "stop"],
+                    "hold": { "role": orch, "reason": "the budget" } }),
+        );
+        let answered = after(
+            Some(held.id),
+            "escalation.answered",
+            orch,
+            root,
+            json!({ "answer": "continue" }),
+        );
+        let s = State::replay(&[goal, writer, need.clone(), invoked, held, answered.clone()]);
+        assert_eq!(s.need_of_trigger(answered.id), Some(need.id));
+    }
 }
