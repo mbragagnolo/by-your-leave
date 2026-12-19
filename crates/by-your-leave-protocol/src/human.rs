@@ -438,6 +438,10 @@ pub struct StatusView {
     /// removes it (D-104): the global `phone_idle_days`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone_idle_days: Option<u64>,
+    /// The orchestrator's budgets per root goal, when the installation has
+    /// one (D-116): they count only its own use in each root goal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<PolicyView>,
     /// The chatbot, when the installation has one (D-90): what it runs on
     /// and who can read the conversation (FR-ENC-5).
     #[serde(default, skip_serializing_if = "Option::is_none")]

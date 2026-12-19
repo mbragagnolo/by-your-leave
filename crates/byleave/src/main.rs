@@ -962,13 +962,32 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                         v.class3_delay_seconds
                     );
                 }
-                if flag(args, "--pack").is_none() {
-                    let status: StatusView = parse(ask(&data, HumanRequest::Status)?)?;
-                    if let Some(days) = status.phone_idle_days {
-                        println!(
-                            "installation: a paired phone unused for {days} days is removed (phone_idle_days)"
-                        );
-                    }
+                let status: StatusView = parse(ask(&data, HumanRequest::Status)?)?;
+                // The orchestrator's budget is set as a pack's is (D-116).
+                if let Some(v) = status
+                    .orchestrator
+                    .as_ref()
+                    .filter(|_| flag(args, "--pack").is_none_or(|name| name == "orchestrator"))
+                {
+                    println!(
+                        "the orchestrator (`orchestrator`), counting only its own use in each \
+                         root goal:"
+                    );
+                    println!(
+                        "  budgets per root goal: ${:.2} of model spend (budget.spend_micros = \
+                         {}), {} model calls (budget.model_calls), {} actions (budget.actions)",
+                        v.budget_spend_micros as f64 / 1e6,
+                        v.budget_spend_micros,
+                        v.budget_model_calls,
+                        v.budget_actions
+                    );
+                }
+                if flag(args, "--pack").is_none()
+                    && let Some(days) = status.phone_idle_days
+                {
+                    println!(
+                        "installation: a paired phone unused for {days} days is removed (phone_idle_days)"
+                    );
                 }
             }
             [set, key, value] if set == "set" => {

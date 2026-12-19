@@ -3201,7 +3201,7 @@ impl Kernel {
     /// only a role that calls a model (`calls_model`): a handler's work
     /// spends none (B-85).
     fn budget_refusal(&self, scope: &str, root: GoalId, calls_model: bool) -> Option<String> {
-        let spent = self.state.used(root);
+        let spent = self.state.budget_used(root, scope);
         let budgets = self.state.budgets(scope);
         let calls = || {
             policy::model_call_refused(spent, budgets)
@@ -3242,11 +3242,17 @@ impl Kernel {
         if cause.scope.as_str() == CHATBOT && cause.goal.is_none() {
             return self.chat_failed(cause, reason);
         }
-        let pack = cause
-            .goal
-            .and_then(|g| self.state.goals.get(&g.goal_id))
-            .map(|g| g.pack.clone())
-            .unwrap_or_default();
+        // The orchestrator's own budget is raised in its scope (D-116).
+        let (pack, whose) = if cause.scope.as_str() == ORCHESTRATOR {
+            (ORCHESTRATOR.to_owned(), "the orchestrator's")
+        } else {
+            let pack = cause
+                .goal
+                .and_then(|g| self.state.goals.get(&g.goal_id))
+                .map(|g| g.pack.clone())
+                .unwrap_or_default();
+            (pack, "the pack's")
+        };
         let open_root = cause
             .goal
             .and_then(|g| self.state.open_root_of(g.root_goal_id))
@@ -3261,7 +3267,7 @@ impl Kernel {
         } else {
             format!(
                 "A budget stopped the work of `{role}`: {reason}. It waits for you. Raise the \
-                 budget (`byleave policy set KEY VALUE --pack {pack}` for the pack's, \
+                 budget (`byleave policy set KEY VALUE --pack {pack}` for {whose}, \
                  `--global` for the daily ones every pack shares{open_root}), then answer \
                  `continue`; or answer `stop` to stop the goal."
             )
@@ -3437,7 +3443,17 @@ impl Kernel {
             return self.chat_context(invocation, role);
         }
         let inv = &self.state.invocations[&invocation];
-        let trigger = self.log.get(inv.trigger)?;
+        // The orchestrator invoked again on the human's answer (`retry`,
+        // D-112; `continue`, D-116) routes the need it was routing: that
+        // need is its trigger, not the answer.
+        let trigger_id = if role.routes {
+            self.state
+                .need_of_trigger(inv.trigger)
+                .unwrap_or(inv.trigger)
+        } else {
+            inv.trigger
+        };
+        let trigger = self.log.get(trigger_id)?;
         let goal = inv
             .goal
             .and_then(|g| self.state.goals.get(&g.goal_id))
@@ -3709,7 +3725,8 @@ impl Kernel {
         }
         let goal = invoked.goal?;
         policy::model_call_refused(
-            self.state.used(goal.root_goal_id),
+            self.state
+                .budget_used(goal.root_goal_id, invoked.scope.as_str()),
             self.state.budgets(invoked.scope.as_str()),
         )
         .or_else(|| self.day_refusal(invoked.scope.as_str(), Some(goal.root_goal_id), false))
@@ -4482,7 +4499,7 @@ impl Kernel {
                 .goal
                 .and_then(|g| {
                     policy::action_refused(
-                        self.state.used(g.root_goal_id),
+                        self.state.budget_used(g.root_goal_id, scope),
                         self.state.budgets(scope),
                     )
                 })
@@ -5531,6 +5548,21 @@ impl Kernel {
                 "`{key}` is set for the whole installation: set it as a global policy"
             ));
         }
+        // The orchestrator's budget is set as a pack's is (D-116).
+        if pack == Some(ORCHESTRATOR) {
+            if self.config.orchestrator().is_none() {
+                return Err("no orchestrator is configured in this installation".into());
+            }
+            if !policy::orchestrator_key(key) {
+                return Err(format!(
+                    "`{key}` is not set for the orchestrator: it takes its budget's keys, {}",
+                    policy::ORCHESTRATOR_KEYS
+                        .map(|k| format!("`{k}`"))
+                        .join(", ")
+                ));
+            }
+            return Scope::pack(ORCHESTRATOR).map_err(|e| e.to_string());
+        }
         Ok(self.pack_named(pack)?.scope())
     }
 
@@ -6016,6 +6048,10 @@ impl Kernel {
             open_roots: self.open_root_views(),
             last_seq: self.state.last_seq,
             phone_idle_days: Some(self.state.phone_idle_days()),
+            orchestrator: self
+                .config
+                .orchestrator()
+                .map(|_| self.policy_view(ORCHESTRATOR)),
             chatbot: self.chatbot_view(),
             sensitive_packs: self.config.sensitive_packs.iter().cloned().collect(),
         })

@@ -122,6 +122,22 @@ pub fn global_key(key: &str) -> bool {
     )
 }
 
+/// The keys the orchestrator's budget is set with (D-116): those of a
+/// pack's budget per root goal, and the daily ones.
+pub const ORCHESTRATOR_KEYS: [&str; 6] = [
+    BUDGET_CALLS,
+    BUDGET_SPEND,
+    BUDGET_ACTIONS,
+    DAY_CALLS,
+    DAY_SPEND,
+    DAY_ACTIONS,
+];
+
+/// Keys that may be set for the orchestrator (D-116).
+pub fn orchestrator_key(key: &str) -> bool {
+    ORCHESTRATOR_KEYS.contains(&key)
+}
+
 /// Keys set for the whole installation only.
 pub fn only_global(key: &str) -> bool {
     matches!(
@@ -419,6 +435,24 @@ pub fn decide(facts: &ActionFacts, threshold: u8) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D-116: the orchestrator takes its budget's keys and the daily ones,
+    /// and no other per-pack key.
+    #[test]
+    fn the_orchestrator_takes_only_the_budget_keys() {
+        for key in ORCHESTRATOR_KEYS {
+            assert!(orchestrator_key(key), "{key}");
+        }
+        for key in [
+            THRESHOLD,
+            "cumulative.t",
+            "rate.t",
+            CLASS3_DELAY,
+            SAMPLE_RATE,
+        ] {
+            assert!(!orchestrator_key(key), "{key}");
+        }
+    }
 
     fn facts(class: u8) -> ActionFacts<'static> {
         ActionFacts {
