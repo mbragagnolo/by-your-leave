@@ -22,6 +22,10 @@
 //! or answering 503 while it loads its model (#87). `extra` is
 //! merged into the request body as is, for options a
 //! server has and this adapter does not name.
+//!
+//! The reply's `message.content` is read as a string, or as a list of blocks
+//! as Mistral's reasoning models give it: the `text` blocks are the reply,
+//! and a `thinking` block is left in the logged response only (#116).
 
 use by_your_leave_protocol::{
     AdapterCall, AdapterError, AdapterReply, Exchange, MAX_LINE_BYTES, ModelResponse, Speaker,
@@ -148,6 +152,38 @@ fn build_body(call: &AdapterCall) -> Result<Value, String> {
     Ok(body)
 }
 
+/// Why a reply carries no text to return.
+#[derive(Debug, PartialEq)]
+enum NoReply {
+    /// `content` is null, absent, or neither a string nor a list.
+    Absent,
+    /// `content` is a list of blocks with no non-empty `text` block.
+    NoText,
+}
+
+/// The reply's text from `message.content`: a string as it is, or a list of
+/// blocks, as Mistral's reasoning models give, whose top-level `text` blocks
+/// are joined in order (#116). A `thinking` block, or any other type, is not
+/// part of the reply; it stays in the logged provider response.
+fn reply_text(content: &Value) -> Result<String, NoReply> {
+    match content {
+        Value::String(s) => Ok(s.clone()),
+        Value::Array(blocks) => {
+            let text: String = blocks
+                .iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect();
+            if text.is_empty() {
+                Err(NoReply::NoText)
+            } else {
+                Ok(text)
+            }
+        }
+        _ => Err(NoReply::Absent),
+    }
+}
+
 /// Turn the server's reply into the internal response.
 fn parse_reply(status: u16, text: &str, body: Value, latency_ms: u64) -> AdapterReply {
     let raw: Value =
@@ -177,17 +213,20 @@ fn parse_reply(status: u16, text: &str, body: Value, latency_ms: u64) -> Adapter
             latency_ms,
         );
     }
-    let Some(content) = message["content"].as_str() else {
-        return fail(
-            "bad_response",
-            "the reply has no message content".into(),
-            Some(body),
-            Some(raw),
-            latency_ms,
-        );
+    let text = match reply_text(&message["content"]) {
+        Ok(text) => text,
+        Err(why) => {
+            let message = match why {
+                NoReply::Absent => "the reply has no message content".to_owned(),
+                NoReply::NoText => {
+                    format!("the reply has no text content (finish_reason `{finish}`)")
+                }
+            };
+            return fail("bad_response", message, Some(body), Some(raw), latency_ms);
+        }
     };
     let response = ModelResponse {
-        text: content.to_owned(),
+        text,
         stop_reason: finish,
         model_version: raw["model"]
             .as_str()
@@ -563,6 +602,37 @@ mod tests {
         // waiting for requests that never come.
         assert!(matches!(reply, AdapterReply::Ok { .. }), "{reply:?}");
         server.join().unwrap();
+    }
+
+    /// #116: content is a string, or a list of blocks of which only the
+    /// top-level `text` blocks are the reply.
+    #[test]
+    fn the_reply_text_is_the_string_or_the_text_blocks_joined() {
+        assert_eq!(reply_text(&json!("{}")), Ok("{}".to_owned()));
+        assert_eq!(reply_text(&json!("")), Ok(String::new()));
+        assert_eq!(
+            reply_text(&json!([
+                { "type": "thinking", "thinking": [{ "type": "text", "text": "no" }] },
+                { "type": "text", "text": "{\"a\":" },
+                { "type": "image_url", "text": "no" },
+                { "type": "text", "text": "1}" }
+            ])),
+            Ok("{\"a\":1}".to_owned())
+        );
+    }
+
+    #[test]
+    fn content_with_no_text_is_told_apart_from_no_content() {
+        for none in [
+            json!([]),
+            json!([{ "type": "thinking", "thinking": [{ "type": "text", "text": "x" }] }]),
+            json!([{ "type": "text", "text": "" }, { "type": "text" }]),
+        ] {
+            assert_eq!(reply_text(&none), Err(NoReply::NoText), "{none}");
+        }
+        for absent in [json!(null), json!(5), json!({ "text": "x" })] {
+            assert_eq!(reply_text(&absent), Err(NoReply::Absent), "{absent}");
+        }
     }
 
     #[test]
