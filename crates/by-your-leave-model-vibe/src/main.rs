@@ -30,6 +30,18 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("set-key") {
+        std::process::exit(match set_key() {
+            Ok(()) => {
+                println!("stored in Windows Credential Manager as `{CREDENTIAL}`");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        });
+    }
     let mut line = String::new();
     let _ = io::stdin()
         .lock()
@@ -89,6 +101,45 @@ fn call_api(call: &AdapterCall) -> AdapterReply {
 const DEFAULT_TIMEOUT_S: u64 = 120;
 /// The longest `timeout_s` accepted (#121: an integer in 1..=3600).
 const MAX_TIMEOUT_S: u64 = 3600;
+/// The fixed Windows Credential Manager entry of this adapter (#121).
+const CREDENTIAL: &str = "byleave/vibe";
+/// The longest key `set-key` stores (#121: 64 KiB).
+const KEY_CAP: usize = 64 * 1024;
+
+/// The key on stdin for `set-key`: at most `KEY_CAP` bytes once one trailing
+/// CR/LF pair is stripped (the read runs to `KEY_CAP + 3` bytes so an
+/// over-long input is seen), then trimmed, non-empty, UTF-8.
+fn read_key_from(r: impl Read) -> Result<String, String> {
+    let mut buf = Vec::new();
+    r.take((KEY_CAP + 3) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read the key: {e}"))?;
+    if buf.ends_with(b"\r\n") {
+        buf.truncate(buf.len() - 2);
+    } else if buf.ends_with(b"\n") || buf.ends_with(b"\r") {
+        buf.truncate(buf.len() - 1);
+    }
+    if buf.len() > KEY_CAP {
+        return Err(format!(
+            "the key is longer than {} KiB: nothing stored",
+            KEY_CAP / 1024
+        ));
+    }
+    let key = String::from_utf8(buf).map_err(|_| "the key is not UTF-8: nothing stored")?;
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("no key on stdin: nothing stored".into());
+    }
+    Ok(key.to_owned())
+}
+
+/// `byleave-model-vibe set-key`: the key on stdin, never in an argument
+/// (invariant 13), stored as UTF-8 under this adapter's one fixed entry
+/// `byleave/vibe` (#121). The command takes no target argument.
+fn set_key() -> Result<(), String> {
+    let key = read_key_from(io::stdin().lock())?;
+    credential::write(CREDENTIAL, &key).map_err(|e| format!("could not store the key: {e}"))
+}
 
 /// The initial settings, parsed and validated once at the boundary:
 /// everything the call path needs, already checked.
@@ -135,6 +186,37 @@ impl Settings {
             python,
             timeout: Duration::from_secs(timeout_s),
         })
+    }
+}
+
+#[cfg(windows)]
+mod credential {
+    use windows::Win32::Security::Credentials::{
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW,
+    };
+    use windows::core::PWSTR;
+
+    /// Store `secret` as UTF-8 under the adapter's fixed entry, as
+    /// `byleave-model-chat set-key` does (#88, #121).
+    pub fn write(target: &str, secret: &str) -> Result<(), String> {
+        let mut name: Vec<u16> = target.encode_utf16().chain([0]).collect();
+        let mut blob = secret.as_bytes().to_vec();
+        let cred = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: PWSTR(name.as_mut_ptr()),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            ..Default::default()
+        };
+        unsafe { CredWriteW(&cred, 0).map_err(|e| e.message()) }
+    }
+}
+
+#[cfg(not(windows))]
+mod credential {
+    pub fn write(_target: &str, _secret: &str) -> Result<(), String> {
+        Err("credential storage is only implemented on Windows so far (D-26)".into())
     }
 }
 
@@ -316,5 +398,65 @@ mod tests {
         settings.as_object_mut().unwrap().remove("model");
         let reply = reply_for(&call_line(PROTOCOL_VERSION, settings));
         assert_eq!(error_kind(&reply), "settings");
+    }
+
+    // -- The key on stdin for `set-key` (piece d) ---------------------------
+
+    /// Done when: "It reads a trimmed nonempty key from stdin".
+    #[test]
+    fn the_key_is_trimmed_and_one_trailing_line_ending_is_stripped() {
+        assert_eq!(
+            read_key_from(&b"  sk-fake-key  \r\n"[..]).as_deref(),
+            Ok("sk-fake-key")
+        );
+        assert_eq!(
+            read_key_from(&b"sk-fake-key\n"[..]).as_deref(),
+            Ok("sk-fake-key")
+        );
+        assert_eq!(
+            read_key_from(&b"sk-fake-key"[..]).as_deref(),
+            Ok("sk-fake-key")
+        );
+    }
+
+    /// Done when: "a trimmed nonempty key" — an empty or blank key is
+    /// rejected.
+    #[test]
+    fn an_empty_or_blank_key_is_rejected() {
+        for input in [&b""[..], &b"   \r\n"[..], &b"\n"[..]] {
+            assert!(read_key_from(input).is_err(), "{input:?} was accepted");
+        }
+    }
+
+    /// Done when: "capped at 64 KiB", the cap applied to the key after
+    /// stripping one trailing CR/LF pair.
+    #[test]
+    fn the_key_is_capped_at_64_kib() {
+        let exact = vec![b'a'; KEY_CAP];
+        assert_eq!(
+            read_key_from(&exact[..]).unwrap().len(),
+            KEY_CAP,
+            "a 64 KiB key is within the cap"
+        );
+        // 64 KiB plus the CR/LF pair stripped before the cap is applied.
+        let mut with_ending = exact.clone();
+        with_ending.extend_from_slice(b"\r\n");
+        assert_eq!(read_key_from(&with_ending[..]).unwrap().len(), KEY_CAP);
+        // One byte over, with or without a line ending, is rejected.
+        let mut over = exact.clone();
+        over.push(b'a');
+        assert!(read_key_from(&over[..]).is_err());
+        let mut over_with_ending = over.clone();
+        over_with_ending.extend_from_slice(b"\r\n");
+        assert!(read_key_from(&over_with_ending[..]).is_err());
+        // Far over: the read itself is capped, and the overflow is seen.
+        let far_over = vec![b'a'; KEY_CAP + 100];
+        assert!(read_key_from(&far_over[..]).is_err());
+    }
+
+    /// The key is stored as UTF-8, so a key that is not UTF-8 is rejected.
+    #[test]
+    fn a_key_that_is_not_utf8_is_rejected() {
+        assert!(read_key_from(&[0xff, 0xfe, 0xfd][..]).is_err());
     }
 }
