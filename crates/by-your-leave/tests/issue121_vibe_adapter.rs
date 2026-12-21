@@ -633,7 +633,10 @@ fn a_call_without_timeout_s_is_accepted_as_well_formed() {
     let _guard = EntryGuard::assert_absent();
     let canary = Canary::new();
     let mut settings = valid_settings(&canary.python);
-    settings.as_object_mut().expect("object").remove("timeout_s");
+    settings
+        .as_object_mut()
+        .expect("object")
+        .remove("timeout_s");
     let out = run_adapter(&[], &call_line(PROTOCOL_VERSION, settings), TIMEOUT);
     let err = expect_error(one_reply(&out));
     assert_eq!(
