@@ -85,16 +85,42 @@ fn reply_for(line: &str) -> AdapterReply {
     }
 }
 
-/// Answer one call: validate the initial settings, then read the credential
-/// and build the launch spec (the pieces that follow). Stub: the same
-/// placeholder reply once the settings are valid.
+/// Answer one call: validate the initial settings, read the `byleave/vibe`
+/// credential, build the launch spec, and answer. This part (#121) stops
+/// after building the spec: the settled reply is a bounded `unsupported`
+/// error naming #122, with the spec shown sanitized; the helper launch and
+/// the completion call land in #122.
 fn call_api(call: &AdapterCall) -> AdapterReply {
     let settings = match Settings::from_value(&call.settings) {
         Ok(s) => s,
         Err(e) => return fail("settings", e, None, None, 0),
     };
-    let _ = &settings;
-    fail("stub", "stub".into(), None, None, 0)
+    let key = match credential::read(CREDENTIAL) {
+        Ok(k) => k,
+        Err(e) => {
+            return fail(
+                "credential",
+                format!(
+                    "no API key in Windows Credential Manager entry `{CREDENTIAL}` ({e}). \
+                     Store one with: byleave-model-vibe set-key"
+                ),
+                None,
+                None,
+                0,
+            );
+        }
+    };
+    let spec = LaunchSpec::build(&settings, &key, &adapter_root());
+    drop(key);
+    fail(
+        "unsupported",
+        "the Vibe helper launch and the completion call land in #122; this part stops \
+         after building the launch spec"
+            .into(),
+        Some(logged_launch(&spec, &settings)),
+        None,
+        0,
+    )
 }
 
 /// How long a call may take when `timeout_s` is absent (#121: default 120).
@@ -105,6 +131,109 @@ const MAX_TIMEOUT_S: u64 = 3600;
 const CREDENTIAL: &str = "byleave/vibe";
 /// The longest key `set-key` stores (#121: 64 KiB).
 const KEY_CAP: usize = 64 * 1024;
+/// The dedicated credential variable the helper alone receives (#121).
+const CREDENTIAL_ENV: &str = "BYLEAVE_VIBE_API_KEY";
+
+/// A credential's blob as the key: UTF-8, as `set-key` writes it, or
+/// UTF-16LE, as Windows' `cmdkey /generic` writes it (#88).
+#[cfg(any(windows, test))]
+fn blob_text(bytes: &[u8]) -> Result<String, String> {
+    if bytes.is_empty() {
+        return Err("the entry holds no key".into());
+    }
+    if !bytes.contains(&0)
+        && let Ok(text) = std::str::from_utf8(bytes)
+    {
+        return Ok(text.to_owned());
+    }
+    if bytes.len().is_multiple_of(2) {
+        let wide: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect();
+        if let Ok(text) = String::from_utf16(&wide)
+            && !text.contains('\0')
+        {
+            return Ok(text);
+        }
+    }
+    Err("the entry's key is neither UTF-8 nor UTF-16".into())
+}
+
+/// The adapter's own root folder: `%LOCALAPPDATA%\byleave\vibe` (the system
+/// temp folder where LOCALAPPDATA is not set). Never the user's own setup.
+fn adapter_root() -> PathBuf {
+    std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("byleave")
+        .join("vibe")
+}
+
+/// What #122 will run for one call, built here without side effects so its
+/// contents are testable: the pinned interpreter, an environment built from
+/// nothing (`env_clear`) carrying only the adapter's own variables, the
+/// adapter's own home and temp folders, and the timeout. Executing it —
+/// spawn, kill/wait — is #122's.
+#[derive(Debug, Clone)]
+struct LaunchSpec {
+    python: PathBuf,
+    env_clear: bool,
+    home: PathBuf,
+    temp: PathBuf,
+    env: Vec<(String, String)>,
+    timeout: Duration,
+}
+
+impl LaunchSpec {
+    /// The spec for one call. The environment carries the adapter's own
+    /// folders and the dedicated credential variable `BYLEAVE_VIBE_API_KEY`;
+    /// the key appears nowhere else.
+    fn build(settings: &Settings, key: &str, root: &std::path::Path) -> LaunchSpec {
+        let home = root.join("home");
+        let temp = root.join("temp");
+        LaunchSpec {
+            python: settings.python.clone(),
+            env_clear: true,
+            home: home.clone(),
+            temp: temp.clone(),
+            env: vec![
+                ("HOME".into(), home.display().to_string()),
+                ("USERPROFILE".into(), home.display().to_string()),
+                ("TEMP".into(), temp.display().to_string()),
+                ("TMP".into(), temp.display().to_string()),
+                (CREDENTIAL_ENV.into(), key.to_owned()),
+            ],
+            timeout: settings.timeout,
+        }
+    }
+}
+
+/// What the kernel log shows of the launch: the spec with the credential
+/// variable masked, as byleave-model-claude-code masks its token. The key
+/// itself is never serialized (#121's sanitization line).
+fn logged_launch(spec: &LaunchSpec, settings: &Settings) -> Value {
+    let env: serde_json::Map<String, Value> = spec
+        .env
+        .iter()
+        .map(|(k, v)| {
+            let shown = if k == CREDENTIAL_ENV { "(set)" } else { v };
+            (k.clone(), Value::String(shown.to_owned()))
+        })
+        .collect();
+    serde_json::json!({
+        "python": spec.python.display().to_string(),
+        "env_clear": spec.env_clear,
+        "home": spec.home.display().to_string(),
+        "temp": spec.temp.display().to_string(),
+        "env": env,
+        "timeout_s": spec.timeout.as_secs(),
+        "model": settings.model,
+        "max_tokens": settings.max_tokens,
+    })
+}
 
 /// The key on stdin for `set-key`: at most `KEY_CAP` bytes once one trailing
 /// CR/LF pair is stripped (the read runs to `KEY_CAP + 3` bytes so an
@@ -192,9 +321,24 @@ impl Settings {
 #[cfg(windows)]
 mod credential {
     use windows::Win32::Security::Credentials::{
-        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW,
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
     };
-    use windows::core::PWSTR;
+    use windows::core::{HSTRING, PWSTR};
+
+    /// Read the entry's blob as the key: UTF-8, as `set-key` writes it, or
+    /// UTF-16LE, as `cmdkey /generic` writes it (#88).
+    pub fn read(target: &str) -> Result<String, String> {
+        unsafe {
+            let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
+            CredReadW(&HSTRING::from(target), CRED_TYPE_GENERIC, None, &mut cred)
+                .map_err(|e| e.message())?;
+            let c = &*cred;
+            let bytes = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
+            let key = super::blob_text(bytes);
+            CredFree(cred as *const _);
+            key
+        }
+    }
 
     /// Store `secret` as UTF-8 under the adapter's fixed entry, as
     /// `byleave-model-chat set-key` does (#88, #121).
@@ -215,6 +359,9 @@ mod credential {
 
 #[cfg(not(windows))]
 mod credential {
+    pub fn read(_target: &str) -> Result<String, String> {
+        Err("credential storage is only implemented on Windows so far (D-26)".into())
+    }
     pub fn write(_target: &str, _secret: &str) -> Result<(), String> {
         Err("credential storage is only implemented on Windows so far (D-26)".into())
     }
@@ -458,5 +605,70 @@ mod tests {
     #[test]
     fn a_key_that_is_not_utf8_is_rejected() {
         assert!(read_key_from(&[0xff, 0xfe, 0xfd][..]).is_err());
+    }
+
+    // -- The credential blob and the launch spec (pieces e, f) --------------
+
+    /// #88: a key stored as UTF-8 (by `set-key`) or as UTF-16LE (by
+    /// `cmdkey /generic`) reads back the same.
+    #[test]
+    fn a_key_stored_as_utf8_or_utf16_reads_back_the_same() {
+        let key = "sk-fake-1234";
+        assert_eq!(blob_text(key.as_bytes()).as_deref(), Ok(key));
+        let wide: Vec<u8> = key.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(blob_text(&wide).as_deref(), Ok(key));
+        assert!(blob_text(&[0xff, 0xfe, 0xfd]).is_err());
+        assert!(blob_text(b"").is_err());
+    }
+
+    /// Done when: the launcher boundary "specifies `Command::env_clear()`, an
+    /// absolute `settings.python`, adapter-owned home/temp paths, a dedicated
+    /// credential variable (`BYLEAVE_VIBE_API_KEY`), timeout".
+    #[test]
+    fn the_launch_spec_carries_the_isolated_environment() {
+        let settings = Settings::from_value(&valid_settings()).expect("valid settings");
+        let root = if cfg!(windows) {
+            std::path::Path::new(r"C:\byleave-test\vibe")
+        } else {
+            std::path::Path::new("/tmp/byleave-test/vibe")
+        };
+        let spec = LaunchSpec::build(&settings, "sk-fake-key", root);
+        assert!(spec.env_clear, "the environment is built from nothing");
+        assert_eq!(spec.python, PathBuf::from(absolute_python()));
+        assert!(spec.python.is_absolute());
+        assert_eq!(spec.home, root.join("home"));
+        assert_eq!(spec.temp, root.join("temp"));
+        assert_eq!(spec.timeout, Duration::from_secs(5));
+        let env: std::collections::HashMap<_, _> = spec.env.iter().cloned().collect();
+        assert_eq!(env[CREDENTIAL_ENV], "sk-fake-key");
+        assert_eq!(env["HOME"], spec.home.display().to_string());
+        assert_eq!(env["USERPROFILE"], spec.home.display().to_string());
+        assert_eq!(env["TEMP"], spec.temp.display().to_string());
+        assert_eq!(env["TMP"], spec.temp.display().to_string());
+        // Nothing else rides along: no inherited variable.
+        assert_eq!(
+            env.len(),
+            5,
+            "the environment carries only our own: {env:?}"
+        );
+    }
+
+    /// Behavior: "Every returned payload is sanitized before logging. The
+    /// credential-bearing environment … [is] never serialized."
+    #[test]
+    fn the_logged_launch_masks_the_credential_variable() {
+        let settings = Settings::from_value(&valid_settings()).expect("valid settings");
+        let spec = LaunchSpec::build(&settings, "sk-fake-key", std::path::Path::new("root"));
+        let logged = logged_launch(&spec, &settings);
+        let text = logged.to_string();
+        assert!(
+            !text.contains("sk-fake-key"),
+            "the key is never serialized: {text}"
+        );
+        assert_eq!(logged["env"][CREDENTIAL_ENV], "(set)");
+        assert_eq!(logged["env_clear"], true);
+        assert_eq!(logged["model"], "mistral-large-4-0");
+        assert_eq!(logged["max_tokens"], 4096);
+        assert_eq!(logged["timeout_s"], 5);
     }
 }
