@@ -286,6 +286,28 @@ This milestone is the test of HR-1. **Every kernel change it forces is a finding
 
 **Not part of it:** refusing a load after the skill's effective version changed; any change to how a loaded skill's text is given to a role.
 
+## The Mistral Vibe adapter (D-117)
+
+**Status:** the route confirmed by the product owner on 2026-12-21 as D-117 (#117), after spike #118 (the headless `vibe -p` CLI, no-go) and spike #120 (the embeddable Python harness, conditional go). Built in parts: #121 (the crate, the credential and the decision records — built 2026-12-22), #122 (the generic helper and the sanitized mapping), #123 (the pinned no-spend loopback contract), #124 (the kernel binding, docs and verification). The detail and the requirement mapping live in `DECISIONS.md` (D-117, B-144).
+
+**Background:**
+- Vibe's embeddable harness (`execute_utility_completion` with `backend="generic"` and explicit `api_style="openai"`) reached the model in the spike with zero credential occurrences, canary changes or child processes; the headless CLI leaked tool definitions and system text despite isolation flags.
+- The adapter is a separate trusted process (D-27, NFR-EXT-1) speaking the existing adapter protocol: one `AdapterCall` line in, one `AdapterReply` line out.
+- **No real-model calls and no provider network are authorized**: stand-ins and loopback only, until the hard cumulative ceiling is designed and authorized (it remains open and blocks any real call).
+
+**Build (part #121):**
+- the crate `by-your-leave-model-vibe` (binary `byleave-model-vibe`), the workspace's only new member, following the existing model adapters;
+- the outer protocol and the initial-settings validation (`model`, `max_tokens` and an absolute `python` required; `timeout_s` optional, default 120, an integer in 1..=3600);
+- `byleave-model-vibe set-key`: the key on stdin (input cap 64 KiB), stored as UTF-8 in the fixed Windows Credential Manager entry `byleave/vibe` (CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE), read back as UTF-8 or UTF-16LE;
+- a well-formed call reads that credential and builds the launch spec (env_clear, the absolute pinned python, adapter-owned home/temp paths, the dedicated variable `BYLEAVE_VIBE_API_KEY`, timeout) behind an injected `Runner` trait, then returns the settled bounded `unsupported` error naming #122, with the spec logged sanitized — no helper starts and no network code exists in this part.
+
+**Exit criteria (part #121):**
+- Bad calls (malformed JSON, unsupported protocol, invalid settings) get bounded error replies and start no helper; `set-key` starts no helper either (canary-tested).
+- The credential never appears in the reply, stdout or stderr; the kernel names neither `byleave/vibe`, `BYLEAVE_VIBE_API_KEY` nor `api.mistral.ai` (invariants 5 and 13 extended, nothing weakened).
+- `docs/DECISIONS.md` and this file record #117, the defaults, the no-real-call gate and the requirement/test mapping (FR-MOD-1/3/4/5, FR-ROLE-2/4, FR-TOOL-3, NFR-EXT-1, NFR-SEC-1, NFR-COST-1, D-27/D-72/D-77, invariants 4, 5, 6 and 13).
+
+**Not part of it:** the helper launch and the completion call (#122); the pinned interpreter distribution and `requirements.lock` hashes (#123); any real-model call, call-time Python installation, saved sessions, caching, tools, plugins, skills, hooks, MCP, connectors or subagents.
+
 ## Chat track
 
 The stages of `CHAT_REQUIREMENTS.md` section 7. The product owner put stage A before M8 on 2026-11-27, and stage B after it. A stage follows the same rules as a milestone: its exit criteria become tests first.

@@ -77,6 +77,9 @@ fn invariant_13_kernel_code_never_touches_a_model_credential() {
             "x-api-key",
             "ANTHROPIC_API_KEY",
             "byleave/anthropic",
+            // The Vibe adapter's dedicated entry and variable (#117, #121).
+            "byleave/vibe",
+            "BYLEAVE_VIBE_API_KEY",
             "CredReadW",
             "Bearer ",
         ] {
@@ -232,7 +235,15 @@ fn invariant_11_only_the_clock_waits_on_time() {
 #[test]
 fn invariant_5_kernel_code_makes_no_direct_model_or_http_call() {
     for (file, text) in kernel_sources() {
-        for needle in ["ureq", "reqwest", "api.anthropic.com", "https://"] {
+        for needle in [
+            "ureq",
+            "reqwest",
+            "api.anthropic.com",
+            // The Mistral host the Vibe adapter's helper will reach (#117,
+            // #121); the kernel never names it.
+            "api.mistral.ai",
+            "https://",
+        ] {
             assert!(
                 !text.contains(needle),
                 "{} contains `{needle}`",
