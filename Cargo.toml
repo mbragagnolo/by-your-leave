@@ -11,6 +11,7 @@ members = [
     "crates/by-your-leave-model-anthropic",
     "crates/by-your-leave-model-chat",
     "crates/by-your-leave-model-claude-code",
+    "crates/by-your-leave-model-vibe",
     "crates/by-your-leave-tool-workspace",
     "crates/by-your-leave-tool-scripted",
     "crates/by-your-leave-handler-scripted",

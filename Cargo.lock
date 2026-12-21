@@ -226,6 +226,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "by-your-leave-model-vibe"
+version = "0.18.0"
+dependencies = [
+ "by-your-leave-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "by-your-leave-probe"
 version = "0.18.0"
 dependencies = [
