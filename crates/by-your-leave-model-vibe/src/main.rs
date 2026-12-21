@@ -235,6 +235,25 @@ fn logged_launch(spec: &LaunchSpec, settings: &Settings) -> Value {
     })
 }
 
+/// The launcher boundary (#121): the helper is run behind an injected runner
+/// so tests need no Python. This part injects no `Command`-backed runner —
+/// executing the spec (spawn, kill/wait) is #122's — and proves the spec's
+/// contents with a fake runner.
+trait Runner {
+    /// Run the helper the spec describes and return its reply.
+    fn run(&mut self, spec: &LaunchSpec) -> Result<String, String>;
+}
+
+/// Hand the spec to the runner — the launcher boundary (#121). This part
+/// calls it only from its unit tests: the call path stops after building
+/// the spec (the settled `unsupported` reply), and the `Command`-backed
+/// runner that executes it (spawn, kill/wait) lands in #122, which is when
+/// the call path starts calling this.
+#[allow(dead_code)] // used by the unit tests; the call path starts using it in #122
+fn run_helper(spec: &LaunchSpec, runner: &mut dyn Runner) -> Result<String, String> {
+    runner.run(spec)
+}
+
 /// The key on stdin for `set-key`: at most `KEY_CAP` bytes once one trailing
 /// CR/LF pair is stripped (the read runs to `KEY_CAP + 3` bytes so an
 /// over-long input is seen), then trimmed, non-empty, UTF-8.
@@ -670,5 +689,53 @@ mod tests {
         assert_eq!(logged["model"], "mistral-large-4-0");
         assert_eq!(logged["max_tokens"], 4096);
         assert_eq!(logged["timeout_s"], 5);
+    }
+
+    /// A fake runner: it records the spec it was handed and gives a fixed
+    /// answer. No Python, no process.
+    struct FakeRunner {
+        seen: Option<LaunchSpec>,
+        answer: Result<String, String>,
+    }
+
+    impl Runner for FakeRunner {
+        fn run(&mut self, spec: &LaunchSpec) -> Result<String, String> {
+            self.seen = Some(spec.clone());
+            self.answer.clone()
+        }
+    }
+
+    /// Done when: "The launcher boundary is expressed behind an injected
+    /// runner so tests need no Python" — the spec reaches the runner whole,
+    /// and the runner's answer (or failure) is what the call gets.
+    #[test]
+    fn the_spec_reaches_the_runner_whole() {
+        let settings = Settings::from_value(&valid_settings()).expect("valid settings");
+        let spec = LaunchSpec::build(&settings, "sk-fake-key", std::path::Path::new("root"));
+        let mut fake = FakeRunner {
+            seen: None,
+            answer: Ok("helper reply".into()),
+        };
+        let out = run_helper(&spec, &mut fake).expect("the fake answers");
+        assert_eq!(out, "helper reply");
+        let seen = fake.seen.expect("the runner was handed the spec");
+        assert_eq!(seen.python, spec.python);
+        assert!(seen.env_clear);
+        assert_eq!(seen.home, spec.home);
+        assert_eq!(seen.temp, spec.temp);
+        assert_eq!(seen.timeout, spec.timeout);
+        assert_eq!(
+            seen.env
+                .iter()
+                .find(|(k, _)| k == CREDENTIAL_ENV)
+                .map(|(_, v)| v.as_str()),
+            Some("sk-fake-key")
+        );
+        // A runner's failure is passed through.
+        let mut fake = FakeRunner {
+            seen: None,
+            answer: Err("no helper".into()),
+        };
+        assert_eq!(run_helper(&spec, &mut fake).unwrap_err(), "no helper");
     }
 }
