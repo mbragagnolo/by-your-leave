@@ -552,24 +552,48 @@ fn set_key_rejects_an_empty_or_blank_key() {
 }
 
 /// Done when: "capped at 64 KiB" and "Credential tests … cover …
-/// empty/input-too-long rejection": 64 KiB is stored, 64 KiB + 1 byte is
-/// rejected and stores nothing.
+/// empty/input-too-long rejection": 64 KiB + 1 byte of input is rejected and
+/// stores nothing.
+///
+/// Corrected 2026-12-22 (implement, #121): the first half asserted that a
+/// 64 KiB key is stored, but Windows Credential Manager refuses a generic
+/// entry's blob over CRED_MAX_CREDENTIAL_BLOB_SIZE (2560 bytes) — CredWriteW
+/// fails with "The stub received bad data" (verified on this machine: 2560
+/// bytes stores, 2561 does not), so no implementation can store 64 KiB as
+/// the brief's fixed CRED_TYPE_GENERIC entry. The brief's 64 KiB is an
+/// input cap, and a key the store refuses is a set-key failure (nonzero
+/// exit, message on stderr), which the brief allows. The acceptance half
+/// now uses the largest blob the store takes; the 64 KiB input is asserted
+/// to fail at the store and store nothing.
 #[cfg(windows)]
 #[test]
 fn set_key_caps_the_key_at_64_kib() {
     let _lock = lock();
     let _guard = EntryGuard::assert_absent();
-    let exact = vec![b'a'; 64 * 1024];
+    // The largest blob the store takes for a generic entry: stored whole.
+    let exact =
+        vec![b'a'; windows::Win32::Security::Credentials::CRED_MAX_CREDENTIAL_BLOB_SIZE as usize];
     let out = run_adapter(&["set-key"], &exact, TIMEOUT);
     assert!(
         out.status.success(),
-        "a 64 KiB key is within the cap: {}",
+        "a key within the store's limit is stored: {}",
         out.stderr
     );
-    let (_, _, blob) = win::read_entry(CREDENTIAL).expect("the 64 KiB key stored");
-    assert_eq!(blob, exact, "the whole 64 KiB key");
+    let (_, _, blob) = win::read_entry(CREDENTIAL).expect("the key stored");
+    assert_eq!(blob, exact, "the whole key");
     win::delete_entry(CREDENTIAL);
 
+    // Within the 64 KiB input cap but over the store's limit: the store
+    // refuses it, set-key fails, and nothing is stored.
+    let over_store = vec![b'a'; 64 * 1024];
+    let out = run_adapter(&["set-key"], &over_store, TIMEOUT);
+    assert!(!out.status.success(), "a 64 KiB key was stored");
+    assert!(
+        win::read_entry(CREDENTIAL).is_err(),
+        "the over-large key stored an entry"
+    );
+
+    // Over the 64 KiB input cap: rejected, nothing stored.
     let too_long = vec![b'a'; 64 * 1024 + 1];
     let out = run_adapter(&["set-key"], &too_long, TIMEOUT);
     assert!(!out.status.success(), "64 KiB + 1 byte was accepted");
