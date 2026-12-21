@@ -329,8 +329,9 @@ mod win {
 // The outer protocol and the initial-settings validation.
 // ---------------------------------------------------------------------------
 
-/// Done when: "Malformed JSON, unsupported protocol, and invalid initial
-/// settings return bounded `settings` errors without starting Python."
+/// Done when: "Malformed JSON and invalid initial settings return bounded
+/// `settings` errors; an unsupported protocol returns a bounded `protocol`
+/// error … None of these starts Python."
 #[test]
 fn malformed_json_is_a_bounded_settings_error() {
     let _lock = lock();
@@ -339,14 +340,12 @@ fn malformed_json_is_a_bounded_settings_error() {
     assert_eq!(err.kind, "settings", "{err:?}");
 }
 
-/// Done when: "Malformed JSON, unsupported protocol, and invalid initial
-/// settings return bounded `settings` errors without starting Python."
-///
-/// [default] The brief names the `settings` kind for all three pre-launch
-/// failures; the older adapters use `protocol` for this one case. The brief's
-/// literal text is tested here; refine may overturn it.
+/// Done when: "Malformed JSON and invalid initial settings return bounded
+/// `settings` errors; an unsupported protocol returns a bounded `protocol`
+/// error, matching the existing adapters (`by-your-leave-model-chat`,
+/// `by-your-leave-model-claude-code`). None of these starts Python."
 #[test]
-fn an_unsupported_protocol_is_a_bounded_settings_error() {
+fn an_unsupported_protocol_is_a_bounded_protocol_error() {
     let _lock = lock();
     let _guard = EntryGuard::assert_absent();
     let canary = Canary::new();
@@ -356,11 +355,12 @@ fn an_unsupported_protocol_is_a_bounded_settings_error() {
         TIMEOUT,
     );
     let err = expect_error(one_reply(&out));
-    assert_eq!(err.kind, "settings", "{err:?}");
+    assert_eq!(err.kind, "protocol", "{err:?}");
     canary.assert_not_started();
 }
 
-/// Done when: "`model` and `max_tokens` are required" (initial settings).
+/// Done when: "`model`, `max_tokens`, and `python` are required" (initial
+/// settings).
 #[test]
 fn a_call_without_model_is_a_bounded_settings_error() {
     let _lock = lock();
@@ -372,7 +372,8 @@ fn a_call_without_model_is_a_bounded_settings_error() {
     assert_eq!(err.kind, "settings", "{err:?}");
 }
 
-/// Done when: "`model` and `max_tokens` are required" (initial settings).
+/// Done when: "`model`, `max_tokens`, and `python` are required" (initial
+/// settings).
 #[test]
 fn a_call_without_max_tokens_is_a_bounded_settings_error() {
     let _lock = lock();
@@ -387,7 +388,21 @@ fn a_call_without_max_tokens_is_a_bounded_settings_error() {
     assert_eq!(err.kind, "settings", "{err:?}");
 }
 
-/// Done when: "`timeout_s` is positive and bounded."
+/// Done when: "`model`, `max_tokens`, and `python` are required" (initial
+/// settings).
+#[test]
+fn a_call_without_python_is_a_bounded_settings_error() {
+    let _lock = lock();
+    let _guard = EntryGuard::assert_absent();
+    let mut settings = valid_settings(&adapter_python());
+    settings.as_object_mut().expect("object").remove("python");
+    let out = run_adapter(&[], &call_line(PROTOCOL_VERSION, settings), TIMEOUT);
+    let err = expect_error(one_reply(&out));
+    assert_eq!(err.kind, "settings", "{err:?}");
+}
+
+/// Done when: "`timeout_s` … when present must be an integer in 1..=3600" —
+/// zero and negatives are outside the named range.
 #[test]
 fn a_non_positive_timeout_s_is_a_bounded_settings_error() {
     let _lock = lock();
@@ -403,16 +418,33 @@ fn a_non_positive_timeout_s_is_a_bounded_settings_error() {
     }
 }
 
-/// Done when: "`timeout_s` is positive and bounded." The brief names no upper
-/// number, so the test uses a value no sane bound admits (2^40 seconds) rather
-/// than pinning one.
+/// Done when: "`timeout_s` … when present must be an integer in 1..=3600".
+/// The brief now names the bound, so the test rejects the first value above
+/// it (3601) as well as a value no bound admits (2^40 seconds).
 #[test]
-fn an_unbounded_timeout_s_is_a_bounded_settings_error() {
+fn a_timeout_s_above_3600_is_a_bounded_settings_error() {
+    let _lock = lock();
+    let _guard = EntryGuard::assert_absent();
+    let canary = Canary::new();
+    for timeout_s in [3601i64, 1i64 << 40] {
+        let mut settings = valid_settings(&canary.python);
+        settings["timeout_s"] = json!(timeout_s);
+        let out = run_adapter(&[], &call_line(PROTOCOL_VERSION, settings), TIMEOUT);
+        let err = expect_error(one_reply(&out));
+        assert_eq!(err.kind, "settings", "timeout_s {timeout_s}: {err:?}");
+        canary.assert_not_started();
+    }
+}
+
+/// Done when: "`timeout_s` … when present must be an integer in 1..=3600" —
+/// a non-integer is not in the named range.
+#[test]
+fn a_non_integer_timeout_s_is_a_bounded_settings_error() {
     let _lock = lock();
     let _guard = EntryGuard::assert_absent();
     let canary = Canary::new();
     let mut settings = valid_settings(&canary.python);
-    settings["timeout_s"] = json!(1u64 << 40);
+    settings["timeout_s"] = json!(1.5);
     let out = run_adapter(&[], &call_line(PROTOCOL_VERSION, settings), TIMEOUT);
     let err = expect_error(one_reply(&out));
     assert_eq!(err.kind, "settings", "{err:?}");
@@ -547,10 +579,11 @@ fn set_key_caps_the_key_at_64_kib() {
     );
 }
 
-/// Behavior: "Credential flow: Windows Credential Manager → Rust adapter →
-/// dedicated variable to the helper only." [default] A call with no entry
-/// fails with the `credential` error kind, as the other model adapters do;
-/// the brief does not name the kind.
+/// Done when: "A well-formed call in this part validates settings and reads
+/// the `byleave/vibe` entry while building the launch spec; a missing entry
+/// returns a bounded `credential` error (repo convention)." Behavior:
+/// "Credential flow: Windows Credential Manager → Rust adapter → dedicated
+/// variable to the helper only."
 #[cfg(windows)]
 #[test]
 fn a_call_without_the_stored_key_fails_with_a_credential_error() {
@@ -565,12 +598,34 @@ fn a_call_without_the_stored_key_fails_with_a_credential_error() {
     assert_eq!(err.kind, "credential", "{err:?}");
 }
 
+/// Done when: "`timeout_s` is optional, defaults to 120 when absent" — a call
+/// without `timeout_s` is accepted as well-formed: settings validation passes
+/// (the failure is the missing `byleave/vibe` entry, past settings — see the
+/// well-formed-call line above), and no helper starts.
+#[cfg(windows)]
+#[test]
+fn a_call_without_timeout_s_is_accepted_as_well_formed() {
+    let _lock = lock();
+    let _guard = EntryGuard::assert_absent();
+    let canary = Canary::new();
+    let mut settings = valid_settings(&canary.python);
+    settings.as_object_mut().expect("object").remove("timeout_s");
+    let out = run_adapter(&[], &call_line(PROTOCOL_VERSION, settings), TIMEOUT);
+    let err = expect_error(one_reply(&out));
+    assert_eq!(
+        err.kind, "credential",
+        "settings without timeout_s are well-formed (default 120); the failure \
+         is the missing entry, past settings: {err:?}"
+    );
+    canary.assert_not_started();
+}
+
 /// Done when: "Credential tests … cover round trip": the key `set-key` stores
-/// is the key a call reads. [default] A well-formed call in this part reads the
-/// entry while building the launch (the launcher boundary of this part
-/// includes "a dedicated credential variable"); what the call returns beyond
-/// the credential read belongs to the next part, so the test asserts only that
-/// the failure is past the credential and that the key is never serialized.
+/// is the key a call reads. Done when: "A well-formed call in this part
+/// validates settings and reads the `byleave/vibe` entry while building the
+/// launch spec" — what the call returns beyond the credential read belongs to
+/// #122, so the test asserts only that the failure is past the credential and
+/// that the key is never serialized.
 #[cfg(windows)]
 #[test]
 fn a_key_stored_by_set_key_is_read_by_a_call() {
