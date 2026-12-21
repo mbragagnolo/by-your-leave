@@ -13,6 +13,10 @@
     },
     "claude-code": {
       "command": "byleave-model-claude-code"
+    },
+    "mistral": {
+      "command": "byleave-model-chat",
+      "network": ["api.mistral.ai:443"]
     }
   },
   "services": {
@@ -54,6 +58,20 @@
       "price": {
         "input_micros_per_mtok": 0,
         "output_micros_per_mtok": 0
+      }
+    },
+    "mistral-large": {
+      "adapter": "mistral",
+      "settings": {
+        "base_url": "https://api.mistral.ai/v1",
+        "model": "mistral-large-4-0",
+        "max_tokens": 8000,
+        "api_key_credential": "byleave/mistral"
+      },
+      "price": {
+        "input_micros_per_mtok": 700000,
+        "output_micros_per_mtok": 2100000,
+        "cache_read_micros_per_mtok": 70000
       }
     },
     "ollama-qwen3-14b": {

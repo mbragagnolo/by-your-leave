@@ -9,9 +9,10 @@
 //! The bindings come from `examples/models.json` (or the file in
 //! `BYLEAVE_TEST_MODELS_FILE`). `BYLEAVE_TEST_MODELS` picks some by name,
 //! comma-separated; the default is all of them. A hosted model needs its key
-//! stored first (`byleave-model-anthropic set-key`); a subscription one its
-//! token (`byleave-model-claude-code set-token`, B-75); a local one needs its
-//! server running (`ollama serve`).
+//! stored first (`byleave-model-anthropic set-key`, or for a hosted chat
+//! provider such as Mistral `byleave-model-chat set-key byleave/<name>`); a
+//! subscription one its token (`byleave-model-claude-code set-token`, B-75); a
+//! local one needs its server running (`ollama serve`).
 #![cfg(windows)]
 
 use by_your_leave::config::Config;
