@@ -153,7 +153,7 @@ A model adapter is a program the kernel starts for each model call. These come w
 
 | Adapter | What it calls | Credential |
 |---|---|---|
-| `byleave-model-chat` | any server with the OpenAI-style chat API: llama.cpp's `llama-server`, Ollama, LM Studio, vLLM, and hosted providers that offer it | none for a server of your own. For a hosted one, its API key, stored once: run `byleave-model-chat set-key byleave/<name>` (for example `byleave/openrouter`), paste the key, then Ctrl+Z and Enter. The binding's `api_key_credential` names the same entry |
+| `byleave-model-chat` | any server with the OpenAI-style chat API: llama.cpp's `llama-server`, Ollama, LM Studio, vLLM, and hosted providers that offer it, such as Mistral (`https://api.mistral.ai/v1`) | none for a server of your own. For a hosted one, its API key, stored once: run `byleave-model-chat set-key byleave/<name>` (for example `byleave/mistral` or `byleave/openrouter`), paste the key, then Ctrl+Z and Enter. The binding's `api_key_credential` names the same entry |
 | `byleave-model-anthropic` | Anthropic's Messages API | your API key, stored once: run `byleave-model-anthropic set-key`, paste the key, then Ctrl+Z and Enter. It is kept in Windows Credential Manager as `byleave/anthropic` |
 | `byleave-model-claude-code` | headless Claude Code, on your Claude subscription | a token: make it with `claude setup-token`, then store it with `byleave-model-claude-code set-token` |
 | `byleave-model-scripted` | nothing: it answers from rules, for trying a pack | none |
@@ -165,9 +165,11 @@ An adapter holds its own credential. The kernel never sees it, and neither does 
 - `byleave-model-anthropic`: `model`, `max_tokens`, and optionally `effort` and `fallbacks`;
 - `byleave-model-claude-code`: `model` and `effort`.
 
+A reasoning model, such as Mistral's, thinks before it answers: its thinking counts against `max_tokens` and is not part of the reply, so give it room (the `mistral-large` example in [`examples/models.json`](examples/models.json) sets 8000).
+
 `price` is in millionths of a US dollar per million tokens, from your provider's price list, and is what the budgets count. A model of your own costs 0.
 
-**Local or hosted.** A model is local when its adapter's `network` lists only addresses on this machine (`127.0.0.1`, `localhost`, `[::1]`) or on a private mesh (`100.64.0.0/10`). Anything else, or no `network` at all, makes it hosted. The kernel judges by the declaration, and `byleave status` shows each adapter as local or hosted. Anthropic and Claude Code are hosted: their provider can read what is sent.
+**Local or hosted.** A model is local when its adapter's `network` lists only addresses on this machine (`127.0.0.1`, `localhost`, `[::1]`) or on a private mesh (`100.64.0.0/10`). Anything else, or no `network` at all, makes it hosted. The kernel judges by the declaration, and `byleave status` shows each adapter as local or hosted. Anthropic, Claude Code and Mistral are hosted: their provider can read what is sent.
 
 **Sensitive packs.** List a pack in `sensitive_packs` when its work should reach no hosted model, such as health or finances. Its roles must then be bound to local models, or the kernel refuses to start. Its results still reach you in full. A hosted model, the chatbot's included, is told only that its goals ended. Only you mark a pack sensitive; a pack cannot mark itself.
 
