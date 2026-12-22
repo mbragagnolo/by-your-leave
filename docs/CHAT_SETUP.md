@@ -290,6 +290,17 @@ sudo dpkg-reconfigure -plow unattended-upgrades
 
    The last line prints the desktop's mesh address, such as `100.64.0.7`.
 
+4. Stop Tailscale asking your home router to forward a port (D-117). Left on, it uses UPnP to open a UDP port at home for direct connections. In an administrator PowerShell:
+
+   ```powershell
+   Set-Content -Path "C:\ProgramData\Tailscale\tailscaled-env.txt" -Value "TS_DISABLE_UPNP=true" -Encoding ascii
+   Restart-Service Tailscale
+   ```
+
+   - If `Restart-Service` stays on "Waiting for service 'Tailscale' to stop", press Ctrl+C, stop the `tailscaled.exe` processes by their ids (`tasklist | findstr tailscaled`, then `Stop-Process -Id <ID>,<ID> -Force`), and `Start-Service Tailscale`.
+   - Check on your router's pages that its list of UPnP rules has none for this machine. An old rule can take a few minutes to expire.
+   - Connections that cannot be made directly, as from a phone on mobile data, then go through your server's relay. They stay encrypted end to end.
+
 **The phone (Android, no Google components).**
 
 1. Install Tailscale from F-Droid, package `com.tailscale.ipn`: F-Droid builds it from Tailscale's source.
@@ -405,6 +416,7 @@ The kernel needs no setting for this: it resumes pending work from its log, as a
 - **A break-in runs as you.** Someone who breaks into the network dashboard runs as your account. They can do what you can do without a signature, and read your files, as any program of yours could. Once a device is enrolled, every decision still needs Windows Hello on the desktop (D-105).
 - **Idle time restarts with the server.** The network dashboard counts a phone's idle time from its last request, and from the server's own start after a restart. A restart gives every paired phone its full `phone_idle_days` again.
 - **The password is stored.** Automatic sign-in keeps your password on the machine (D-106).
+- **IPv6 is not behind NAT.** If your provider gives IPv6, the machine has a public address of its own, and Windows' own services (file sharing on 445, RPC on 135) listen on it. What keeps them in is the router's IPv6 firewall, not the mesh. Scan from outside both the home's IPv4 address and the machine's IPv6 address, for example from the rented server: `sudo nmap -Pn -sS -p- <ADDRESS>`, with `-6` for IPv6. Nothing should be open.
 
 ## Troubleshooting
 
