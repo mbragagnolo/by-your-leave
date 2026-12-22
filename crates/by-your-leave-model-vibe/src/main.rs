@@ -15,6 +15,12 @@
 //! pinned interpreter whose `requirements.lock` is installed beforehand,
 //! never at call time. `max_tokens` is an integer in 1..=262144. `timeout_s`
 //! is optional, defaults to 120, and when present is an integer in 1..=3600.
+//! `provider_url` is optional (#123): when present it must be exactly
+//! `http://127.0.0.1:<port>/v1` — scheme `http`, host exactly `127.0.0.1`,
+//! any port, path `/v1`; anything else is a bounded `settings` error and
+//! starts no helper. It reaches the helper as `--base-url <url>` in argv
+//! after the helper path; when absent the helper answers an error reply and
+//! no provider is reachable by construction (#122's settled default).
 //!
 //! **This part (#122) is the launcher and the mapping.** A well-formed call
 //! validates the settings, reads the `byleave/vibe` credential, and runs one
@@ -217,17 +223,25 @@ impl LaunchSpec {
         let temp = run.join("temp");
         let vibe_home = run.join("vibe-home");
         let helper = temp.join("vibe_helper.py");
+        // The call's config flags ride in argv after the helper path (the
+        // #122 convention); #123 adds the provider URL as `--base-url <url>`
+        // exactly when the setting is present.
+        let mut argv = vec![
+            helper.display().to_string(),
+            "--model".into(),
+            settings.model.clone(),
+            "--max-tokens".into(),
+            settings.max_tokens.to_string(),
+            "--timeout-s".into(),
+            settings.timeout.as_secs().to_string(),
+        ];
+        if let Some(url) = &settings.provider_url {
+            argv.push("--base-url".into());
+            argv.push(url.clone());
+        }
         LaunchSpec {
             python: settings.python.clone(),
-            argv: vec![
-                helper.display().to_string(),
-                "--model".into(),
-                settings.model.clone(),
-                "--max-tokens".into(),
-                settings.max_tokens.to_string(),
-                "--timeout-s".into(),
-                settings.timeout.as_secs().to_string(),
-            ],
+            argv,
             call_line: String::new(),
             env_clear: true,
             run,
@@ -919,6 +933,31 @@ fn set_key() -> Result<(), String> {
     credential::write(CREDENTIAL, &key).map_err(|e| format!("could not store the key: {e}"))
 }
 
+/// The provider URL contract (#123's loopback-only boundary): when present,
+/// exactly `http://127.0.0.1:<port>/v1` — scheme `http`, host exactly
+/// `127.0.0.1` (a lookalike DNS name such as `127.0.0.1.evil.com` is
+/// external and refused), an explicit numeric port, path exactly `/v1`,
+/// nothing else. Anything else is a bounded `settings` error and starts no
+/// helper, so no external destination can be configured through a call.
+/// Returns the URL unchanged when it matches; the parse is the boundary.
+fn parse_provider_url(raw: &str) -> Result<String, String> {
+    const SHAPE: &str = "settings.provider_url must be exactly http://127.0.0.1:<port>/v1";
+    let rest = raw.strip_prefix("http://").ok_or(SHAPE)?;
+    let rest = rest.strip_suffix("/v1").ok_or(SHAPE)?;
+    let (host, port) = rest.split_once(':').ok_or(SHAPE)?;
+    if host != "127.0.0.1" {
+        return Err(format!("{SHAPE}: host `{host}` is not exactly 127.0.0.1"));
+    }
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("{SHAPE}: port `{port}` is not a number"));
+    }
+    let port: u16 = port.parse().map_err(|_| SHAPE)?;
+    if port == 0 {
+        return Err(format!("{SHAPE}: port 0 is not connectable"));
+    }
+    Ok(raw.to_owned())
+}
+
 /// The initial settings, parsed and validated once at the boundary:
 /// everything the call path needs, already checked.
 struct Settings {
@@ -926,6 +965,10 @@ struct Settings {
     max_tokens: u64,
     python: PathBuf,
     timeout: Duration,
+    /// The loopback provider URL (#123), present only when it parsed as
+    /// exactly `http://127.0.0.1:<port>/v1`; absent keeps #122's behavior
+    /// (the helper answers an error reply, no provider reachable).
+    provider_url: Option<String>,
 }
 
 impl Settings {
@@ -958,11 +1001,17 @@ impl Settings {
                 .filter(|n| (1..=MAX_TIMEOUT_S).contains(n))
                 .ok_or("settings.timeout_s must be an integer in 1..=3600")?,
         };
+        let provider_url = match &s["provider_url"] {
+            Value::Null => None,
+            Value::String(url) => Some(parse_provider_url(url)?),
+            _ => return Err("settings.provider_url must be a string".into()),
+        };
         Ok(Settings {
             model: model.to_owned(),
             max_tokens,
             python,
             timeout: Duration::from_secs(timeout_s),
+            provider_url,
         })
     }
 }
@@ -1215,6 +1264,133 @@ mod tests {
         settings.as_object_mut().unwrap().remove("model");
         let reply = reply_for(&call_line(PROTOCOL_VERSION, settings));
         assert_eq!(error_kind(&reply), "settings");
+    }
+
+    // -- The provider URL (#123's loopback contract) -------------------------
+
+    /// Done when: "When `settings.provider_url` is present it must be exactly
+    /// `http://127.0.0.1:<port>/v1` — scheme `http`, host exactly `127.0.0.1`,
+    /// any port, path `/v1`" — a loopback URL of that exact shape is accepted
+    /// and carried, and the setting is optional (absent reads as None, so the
+    /// #121/#122 call shapes keep working).
+    #[test]
+    fn a_loopback_provider_url_of_the_exact_shape_is_accepted() {
+        for url in [
+            "http://127.0.0.1:8137/v1",
+            "http://127.0.0.1:1/v1",
+            "http://127.0.0.1:65535/v1",
+        ] {
+            let mut settings = valid_settings();
+            settings["provider_url"] = json!(url);
+            let s = Settings::from_value(&settings).expect("a loopback provider_url");
+            assert_eq!(s.provider_url.as_deref(), Some(url), "{url}");
+        }
+        // Absent (and explicit null) reads as no provider URL.
+        let s = Settings::from_value(&valid_settings()).expect("valid settings");
+        assert_eq!(s.provider_url, None);
+        let mut settings = valid_settings();
+        settings["provider_url"] = Value::Null;
+        assert_eq!(
+            Settings::from_value(&settings)
+                .expect("null reads as absent")
+                .provider_url,
+            None
+        );
+    }
+
+    /// Done when: "anything else (including lookalike hosts such as
+    /// `127.0.0.1.evil.com`) is a bounded `settings` error and starts no
+    /// helper" — every deviation from the exact shape is refused at the
+    /// settings boundary: a different scheme, a different or lookalike host,
+    /// a missing or malformed port, a different path, extra URL parts, and
+    /// non-string values.
+    #[test]
+    fn a_provider_url_outside_the_exact_loopback_shape_is_refused() {
+        for bad in [
+            "https://api.mistral.ai/v1",
+            "https://127.0.0.1:8137/v1",
+            "http://192.168.1.20:8000/v1",
+            "http://example.com/v1",
+            "http://127.0.0.1.evil.com/v1",
+            "http://localhost:8137/v1",
+            "http://[::1]:8137/v1",
+            "http://127.0.0.1:8137",
+            "http://127.0.0.1:8137/v1/",
+            "http://127.0.0.1:8137/v1?x=1",
+            "http://127.0.0.1:8137/v1#frag",
+            "http://127.0.0.1/v1",
+            "http://127.0.0.1:/v1",
+            "http://127.0.0.1:0/v1",
+            "http://127.0.0.1:65536/v1",
+            "http://127.0.0.1:+8137/v1",
+            "http://127.0.0.1:81:37/v1",
+            "http://user@127.0.0.1:8137/v1",
+            "HTTP://127.0.0.1:8137/v1",
+            "not a url",
+            "",
+        ] {
+            let mut settings = valid_settings();
+            settings["provider_url"] = json!(bad);
+            assert!(
+                Settings::from_value(&settings).is_err(),
+                "provider_url {bad:?} was accepted"
+            );
+        }
+        for bad in [json!(42), json!(true), json!(["http://127.0.0.1:8137/v1"])] {
+            let mut settings = valid_settings();
+            settings["provider_url"] = bad.clone();
+            assert!(
+                Settings::from_value(&settings).is_err(),
+                "provider_url {bad} was accepted"
+            );
+        }
+    }
+
+    /// Done when: a refused provider URL "is a bounded `settings` error and
+    /// starts no helper" — the call path answers it before the credential
+    /// read and before anything is launched.
+    #[test]
+    fn a_call_with_a_bad_provider_url_is_a_bounded_settings_error() {
+        let mut settings = valid_settings();
+        settings["provider_url"] = json!("https://api.mistral.ai/v1");
+        let reply = reply_for(&call_line(PROTOCOL_VERSION, settings));
+        assert_eq!(error_kind(&reply), "settings");
+    }
+
+    /// Done when: "Pass it to the helper as `--base-url <url>` in argv after
+    /// the helper path (the #122 argv convention)" — the launch spec carries
+    /// the flag exactly when the setting is present, and never otherwise.
+    #[test]
+    fn the_launch_spec_passes_the_provider_url_as_base_url_after_the_helper_path() {
+        let root = if cfg!(windows) {
+            std::path::Path::new(r"C:\byleave-test\vibe")
+        } else {
+            std::path::Path::new("/tmp/byleave-test/vibe")
+        };
+        let mut settings = valid_settings();
+        settings["provider_url"] = json!("http://127.0.0.1:8137/v1");
+        let settings = Settings::from_value(&settings).expect("valid settings");
+        let spec = LaunchSpec::build(&settings, "sk-fake-key", root);
+        assert!(spec.argv[0].ends_with("vibe_helper.py"), "{:?}", spec.argv);
+        let flag = spec
+            .argv
+            .windows(2)
+            .position(|w| w == ["--base-url", "http://127.0.0.1:8137/v1"])
+            .expect("the provider URL rides as --base-url <url>");
+        assert!(
+            flag >= 1,
+            "the flag follows the helper path: {:?}",
+            spec.argv
+        );
+
+        // Absent: the #122 argv is unchanged, no --base-url.
+        let settings = Settings::from_value(&valid_settings()).expect("valid settings");
+        let spec = LaunchSpec::build(&settings, "sk-fake-key", root);
+        assert!(
+            !spec.argv.iter().any(|a| a == "--base-url"),
+            "no provider_url means no --base-url: {:?}",
+            spec.argv
+        );
     }
 
     // -- The key on stdin for `set-key` (piece d) ---------------------------
