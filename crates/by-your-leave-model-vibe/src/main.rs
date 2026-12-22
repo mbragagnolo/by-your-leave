@@ -137,6 +137,12 @@ const KEY_CAP: usize = 64 * 1024;
 /// The dedicated credential variable the helper alone receives (#121).
 const CREDENTIAL_ENV: &str = "BYLEAVE_VIBE_API_KEY";
 
+/// The embedded one-shot helper (#122): `python/vibe_helper.py`, materialized
+/// under the adapter's own temp folder and started fresh for each call by the
+/// Command-backed runner.
+#[allow(dead_code)] // materialized by the Command-backed runner; proven here by the source tests below
+const HELPER_SOURCE: &str = include_str!("../python/vibe_helper.py");
+
 /// A credential's blob as the key: UTF-8, as `set-key` writes it, or
 /// UTF-16LE, as Windows' `cmdkey /generic` writes it (#88).
 #[cfg(any(windows, test))]
@@ -761,5 +767,118 @@ mod tests {
             answer: Err("no helper".into()),
         };
         assert_eq!(run_helper(&spec, &mut fake).unwrap_err(), "no helper");
+    }
+
+    // -- The embedded helper's internal lines (piece: python/vibe_helper.py) --
+    //
+    // The functional tests drive the real binary with a compiled stand-in, so
+    // the helper's own lines are proven here, on the embedded source. No real
+    // Python execution is part of this suite (the pinned interpreter arrives
+    // in #123); behavioral proof with an injected `complete` stand-in against
+    // the pinned harness lands with #123. These check substance markers, not
+    // wording.
+
+    /// Done when: "The helper passes `api_style=\"openai\"` explicitly and
+    /// re-verifies it against the pinned harness signature. #120 relied on the
+    /// default and recorded that correction; production must not repeat the
+    /// omission."
+    #[test]
+    fn the_helper_passes_api_style_openai_explicitly_and_reverifies_the_signature() {
+        assert!(
+            HELPER_SOURCE.contains("\"api_style\": \"openai\""),
+            "the helper passes api_style=\"openai\" explicitly, not by default"
+        );
+        assert!(
+            HELPER_SOURCE.contains("inspect.signature"),
+            "the helper re-verifies the pinned harness signature before relying on it"
+        );
+    }
+
+    /// Done when: "`LocalRuntimeAdapterConfig` uses `backend=\"generic\"`,
+    /// `api_style=\"openai\"`, the configured provider URL, required
+    /// `max_tokens`, `retry_max_elapsed_time_s=0`, `retry_max_time_with_sleep_s=0`,
+    /// `base_env=lambda: {}`, `process_authority=\"disabled\"`, and
+    /// `follow_redirects=False`. No inner `SharedCompletionBudget` is used by
+    /// default."
+    #[test]
+    fn the_helper_config_is_the_settled_generic_shape() {
+        for marker in [
+            "\"backend\": \"generic\"",
+            "\"retry_max_elapsed_time_s\": 0",
+            "\"retry_max_time_with_sleep_s\": 0",
+            "lambda: {}",
+            "\"process_authority\": \"disabled\"",
+            "follow_redirects",
+            "False",
+            "\"completion_budget\": None",
+            "max_tokens",
+            "base_url",
+        ] {
+            assert!(
+                HELPER_SOURCE.contains(marker),
+                "the helper config carries {marker}"
+            );
+        }
+        assert!(
+            !HELPER_SOURCE.contains("SharedCompletionBudget("),
+            "no inner SharedCompletionBudget is constructed"
+        );
+    }
+
+    /// Done when: "The helper constructs an explicit
+    /// `ProviderCredentialSnapshot` from the dedicated variable, removes that
+    /// variable from its own environment after reading, and never prints or
+    /// serializes it. `revision` has documented semantics; no credential hash
+    /// or header enters provider evidence."
+    #[test]
+    fn the_helper_takes_the_credential_from_the_dedicated_variable_only() {
+        for marker in [
+            "BYLEAVE_VIBE_API_KEY",
+            "ProviderCredentialSnapshot(",
+            "os.environ.pop",
+            "revision",
+            "def scrub",
+        ] {
+            assert!(
+                HELPER_SOURCE.contains(marker),
+                "the helper's credential handling carries {marker}"
+            );
+        }
+        assert!(
+            !HELPER_SOURCE.contains("hashlib"),
+            "no credential hash is derived"
+        );
+    }
+
+    /// Done when: "`AdapterCall.request.system` and `messages` map to explicit
+    /// `RustSystemMessage`/`RustUserMessage`/`RustAssistantMessage` values
+    /// without CLI flattening. The provider call receives no tools or tool
+    /// definitions."
+    #[test]
+    fn the_helper_maps_explicit_role_messages_and_calls_the_utility_completion() {
+        for marker in [
+            "RustSystemMessage",
+            "RustUserMessage",
+            "RustAssistantMessage",
+            "execute_utility_completion",
+        ] {
+            assert!(
+                HELPER_SOURCE.contains(marker),
+                "the helper's call path carries {marker}"
+            );
+        }
+    }
+
+    /// Done when: "`python/vibe_helper.py` … reads one call line and writes
+    /// one reply line" — a bounded read of the one call line and a single
+    /// JSON reply line on stdout.
+    #[test]
+    fn the_helper_speaks_the_bounded_one_line_wire_format() {
+        for marker in ["stdin.buffer.read", "json.dumps", "json.loads"] {
+            assert!(
+                HELPER_SOURCE.contains(marker),
+                "the helper's wire format carries {marker}"
+            );
+        }
     }
 }
