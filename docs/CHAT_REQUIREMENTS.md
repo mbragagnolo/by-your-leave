@@ -165,7 +165,7 @@ In stage A, the chat's own turns are not in the log either. Claude Code calls it
 
 ## 7. Stages
 
-The stages after C ship as two releases, the dashboard (stage E and FR-NTF-5) and then the phone (stage C's phone part, stage D's notifications and stage F), with stage G after both (D-107; `ROADMAP.md`).
+The stages after C ship as three releases: the dashboard (stage E and FR-NTF-5), then the phone's dashboard (stage C's phone part), then notifications and approvals on the phone (stage D's notifications and stage F), with stage G after them (D-107, D-118; `ROADMAP.md`).
 
 | Stage | Content | Requirements |
 |---|---|---|
