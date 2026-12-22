@@ -16,10 +16,18 @@
 //! never at call time. `max_tokens` is an integer in 1..=262144. `timeout_s`
 //! is optional, defaults to 120, and when present is an integer in 1..=3600.
 //!
-//! **This part (#121) is the skeleton.** It validates the call, reads the
-//! `byleave/vibe` credential and builds the launch spec behind an injected
-//! runner; the helper launch and the completion call land in #122. No real
-//! model call or provider network is authorized (#117's no-spend gate).
+//! **This part (#122) is the launcher and the mapping.** A well-formed call
+//! validates the settings, reads the `byleave/vibe` credential, and runs one
+//! fresh embedded helper (`python/vibe_helper.py`, materialized under the
+//! call's own scratch tree) behind the Command-backed runner: the isolated
+//! environment (`env_clear`, only required system variables plus the
+//! adapter's own paths and the dedicated `BYLEAVE_VIBE_API_KEY`), the one
+//! inner call line on stdin, one bounded reply line back under the timeout
+//! with kill/wait, and — on Windows — the helper tree held in a kill-on-close
+//! job object so it dies with the adapter. The helper's reply is mapped to
+//! the sanitized `AdapterReply` (see `mod wire`). No real model call or
+//! provider network is authorized (#117's no-spend gate); the provider URL
+//! arrives with #123's loopback contract.
 
 use by_your_leave_protocol::{
     AdapterCall, AdapterError, AdapterReply, Exchange, MAX_LINE_BYTES, ModelRequest, ModelResponse,
@@ -87,10 +95,9 @@ fn reply_for(line: &str) -> AdapterReply {
 }
 
 /// Answer one call: validate the initial settings, read the `byleave/vibe`
-/// credential, build the launch spec, and answer. This part (#121) stops
-/// after building the spec: the settled reply is a bounded `unsupported`
-/// error naming #122, with the spec shown sanitized; the helper launch and
-/// the completion call land in #122.
+/// credential, and run the one helper launch behind the Command-backed
+/// runner (#122). The credential reaches the helper's dedicated variable
+/// only and is dropped before the reply is built.
 fn call_api(call: &AdapterCall) -> AdapterReply {
     let settings = match Settings::from_value(&call.settings) {
         Ok(s) => s,
@@ -111,17 +118,9 @@ fn call_api(call: &AdapterCall) -> AdapterReply {
             );
         }
     };
-    let spec = LaunchSpec::build(&settings, &key, &adapter_root());
+    let reply = wire::answer_call(call, &settings, &key, &mut CommandRunner);
     drop(key);
-    fail(
-        "unsupported",
-        "the Vibe helper launch and the completion call land in #122; this part stops \
-         after building the launch spec"
-            .into(),
-        Some(logged_launch(&spec, &settings)),
-        None,
-        0,
-    )
+    reply
 }
 
 /// How long a call may take when `timeout_s` is absent (#121: default 120).
@@ -139,9 +138,8 @@ const KEY_CAP: usize = 64 * 1024;
 const CREDENTIAL_ENV: &str = "BYLEAVE_VIBE_API_KEY";
 
 /// The embedded one-shot helper (#122): `python/vibe_helper.py`, materialized
-/// under the adapter's own temp folder and started fresh for each call by the
+/// under the call's own temp folder and started fresh for each call by the
 /// Command-backed runner.
-#[allow(dead_code)] // materialized by the Command-backed runner; proven here by the source tests below
 const HELPER_SOURCE: &str = include_str!("../python/vibe_helper.py");
 
 /// A credential's blob as the key: UTF-8, as `set-key` writes it, or
@@ -195,18 +193,15 @@ struct LaunchSpec {
     /// confirmed inner call line carries only system and messages, and the
     /// launch environment is restricted to system variables, the adapter's
     /// own paths and the dedicated credential variable.
-    #[allow(dead_code)] // read by the Command-backed runner
     argv: Vec<String>,
     /// The one inner call line the helper reads on stdin.
     call_line: String,
     env_clear: bool,
     /// The call's own scratch tree: one call per adapter process, so the
     /// process id names it.
-    #[allow(dead_code)] // read by the Command-backed runner
     run: PathBuf,
     home: PathBuf,
     temp: PathBuf,
-    #[allow(dead_code)] // read by the Command-backed runner
     vibe_home: PathBuf,
     env: Vec<(String, String)>,
     timeout: Duration,
@@ -253,61 +248,263 @@ impl LaunchSpec {
 
     /// The spec for one call, carrying the inner call line built from the
     /// request (#122's confirmed wire format).
-    #[allow(dead_code)] // the call path starts using it with the Command-backed runner
     fn with_call_line(mut self, request: &ModelRequest) -> LaunchSpec {
         self.call_line = wire::inner_call_line(request);
         self
     }
 }
 
-/// What the kernel log shows of the launch: the spec with the credential
-/// variable masked, as byleave-model-claude-code masks its token. The key
-/// itself is never serialized (#121's sanitization line).
-fn logged_launch(spec: &LaunchSpec, settings: &Settings) -> Value {
-    let env: serde_json::Map<String, Value> = spec
-        .env
-        .iter()
-        .map(|(k, v)| {
-            let shown = if k == CREDENTIAL_ENV { "(set)" } else { v };
-            (k.clone(), Value::String(shown.to_owned()))
-        })
-        .collect();
-    serde_json::json!({
-        "python": spec.python.display().to_string(),
-        "env_clear": spec.env_clear,
-        "home": spec.home.display().to_string(),
-        "temp": spec.temp.display().to_string(),
-        "env": env,
-        "timeout_s": spec.timeout.as_secs(),
-        "model": settings.model,
-        "max_tokens": settings.max_tokens,
-    })
-}
-
-/// The launcher boundary (#121): the helper is run behind an injected runner
-/// so tests need no Python. This part injects no `Command`-backed runner —
-/// executing the spec (spawn, kill/wait) is #122's — and proves the spec's
-/// contents with a fake runner.
+/// The launcher boundary (#121, executed in #122): the helper is run behind
+/// an injected runner so tests need no Python.
 trait Runner {
-    /// Run the helper the spec describes and return its reply.
+    /// Run the helper the spec describes and return its whole stdout (the
+    /// one reply line the wire mapping then judges), or why the launch
+    /// failed.
     fn run(&mut self, spec: &LaunchSpec) -> Result<String, String>;
 }
 
-/// Hand the spec to the runner — the launcher boundary (#121). This part
-/// calls it only from its unit tests: the call path stops after building
-/// the spec (the settled `unsupported` reply), and the `Command`-backed
-/// runner that executes it (spawn, kill/wait) lands in #122, which is when
-/// the call path starts calling this.
-#[allow(dead_code)] // used by the unit tests; the call path starts using it in #122
+/// Hand the spec to the runner — the launcher boundary.
 fn run_helper(spec: &LaunchSpec, runner: &mut dyn Runner) -> Result<String, String> {
     runner.run(spec)
+}
+
+/// The Command-backed runner (#122): executes the launch spec — materialize
+/// the embedded helper under the call's own temp folder, spawn the pinned
+/// interpreter on it with the isolated environment, write the one call line,
+/// read one bounded reply line under the timeout with kill/wait, and (on
+/// Windows) hold the helper tree in a kill-on-close job object so it dies
+/// with the adapter.
+struct CommandRunner;
+
+impl Runner for CommandRunner {
+    fn run(&mut self, spec: &LaunchSpec) -> Result<String, String> {
+        run_command(spec)
+    }
+}
+
+/// The only ambient variables the helper inherits (#122: "only required
+/// system variables") — machine identity a pinned interpreter needs; never
+/// user data, credentials or proxy settings.
+#[cfg(windows)]
+const SYSTEM_VARIABLES: &[&str] = &[
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "COMSPEC",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+];
+#[cfg(not(windows))]
+const SYSTEM_VARIABLES: &[&str] = &[];
+
+fn system_variables() -> Vec<(String, String)> {
+    SYSTEM_VARIABLES
+        .iter()
+        .filter_map(|name| std::env::var(name).ok().map(|v| ((*name).to_owned(), v)))
+        .collect()
+}
+
+/// Read a stream to EOF, retaining at most `cap` bytes and reporting whether
+/// more arrived (the reply is over the line limit). Keeps draining so the
+/// writer never blocks on a full pipe.
+fn read_bounded(mut reader: impl Read, cap: usize) -> (Vec<u8>, bool) {
+    let mut retained = Vec::new();
+    let mut total = 0u64;
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                total += n as u64;
+                let take = cap.saturating_sub(retained.len()).min(n);
+                retained.extend_from_slice(&buf[..take]);
+            }
+            Err(_) => break,
+        }
+    }
+    (retained, total > cap as u64)
+}
+
+fn run_command(spec: &LaunchSpec) -> Result<String, String> {
+    // The call's own scratch tree and the materialized embedded helper.
+    for dir in [&spec.home, &spec.temp, &spec.vibe_home] {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    }
+    let helper = spec.temp.join("vibe_helper.py");
+    std::fs::write(&helper, HELPER_SOURCE)
+        .map_err(|e| format!("could not materialize the helper: {e}"))?;
+
+    // The job object is created before the spawn: if the helper tree cannot
+    // be supervised, no helper starts (fail closed).
+    #[cfg(windows)]
+    let job = job::Job::kill_on_close()?;
+    let mut command = std::process::Command::new(&spec.python);
+    command.args(&spec.argv);
+    if spec.env_clear {
+        command.env_clear();
+    }
+    command
+        .envs(spec.env.iter().cloned())
+        .envs(system_variables())
+        .current_dir(&spec.home)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("could not start the helper: {e}"))?;
+    // Place the helper in the job immediately after spawn, before the call
+    // line is written, so its whole tree is inside; fail closed and reap.
+    #[cfg(windows)]
+    if let Err(e) = job.assign(child.id()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
+    }
+    let result = converse(&mut child, spec);
+    // The job handle closes here: any process left in the tree dies with the
+    // call (kill-on-close). The call's scratch tree is removed best-effort.
+    #[cfg(windows)]
+    drop(job);
+    let _ = std::fs::remove_dir_all(&spec.run);
+    result
+}
+
+/// Write the one call line and read the one bounded reply line under the
+/// timeout; kill and wait on any overrun. The writer runs on its own thread
+/// so a helper that never reads stdin cannot hang the adapter past the
+/// timeout.
+fn converse(child: &mut std::process::Child, spec: &LaunchSpec) -> Result<String, String> {
+    let deadline = Instant::now() + spec.timeout;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let call_line = spec.call_line.clone();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(call_line.as_bytes());
+        let _ = stdin.write_all(b"\n");
+    });
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (bytes, over_long) = read_bounded(stdout, wire::INNER_REPLY_CAP);
+        let _ = tx.send((bytes, over_long));
+    });
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let (bytes, over_long) = match rx.recv_timeout(remaining) {
+        Ok(received) => received,
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "the helper overran the timeout of {}s",
+                spec.timeout.as_secs()
+            ));
+        }
+    };
+    // Reap the child, still bounded by the same deadline.
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(
+                        "the helper closed its reply but did not exit before the timeout".into(),
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("could not wait for the helper: {e}"));
+            }
+        }
+    };
+    let _ = writer.join();
+    if over_long {
+        return Err("the helper reply is over the line limit".into());
+    }
+    if !status.success() {
+        return Err(format!("the helper exited with {status} before answering"));
+    }
+    String::from_utf8(bytes).map_err(|_| "the helper reply is not UTF-8".into())
+}
+
+/// The Windows job object that holds the helper tree (#122's child-tree
+/// decision, recorded in DECISIONS.md): kill-on-close, so when the adapter
+/// exits or is killed, every process in the job — the helper and its
+/// grandchildren — is terminated with it.
+#[cfg(windows)]
+mod job {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
+    use windows::core::PCWSTR;
+
+    pub struct Job(HANDLE);
+
+    impl Job {
+        /// A kill-on-close job: when its last handle closes, every process
+        /// assigned to it is terminated.
+        pub fn kill_on_close() -> Result<Job, String> {
+            unsafe {
+                let handle = CreateJobObjectW(None, PCWSTR::null()).map_err(|e| e.message())?;
+                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let result = SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    &info as *const _ as *const core::ffi::c_void,
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if let Err(e) = result {
+                    let _ = CloseHandle(handle);
+                    return Err(format!(
+                        "could not set the job object's limits: {}",
+                        e.message()
+                    ));
+                }
+                Ok(Job(handle))
+            }
+        }
+
+        /// Place the process in the job — immediately after spawn, before the
+        /// call line is written, so the helper's whole tree is inside.
+        pub fn assign(&self, pid: u32) -> Result<(), String> {
+            unsafe {
+                let process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid)
+                    .map_err(|e| format!("could not open the helper process: {}", e.message()))?;
+                let result = AssignProcessToJobObject(self.0, process).map_err(|e| {
+                    format!(
+                        "could not assign the helper to its job object: {}",
+                        e.message()
+                    )
+                });
+                let _ = CloseHandle(process);
+                result
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // Closing the last handle kills every process still in the job.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
 }
 
 /// The inner wire format between the adapter and the helper, and the
 /// sanitized mapping of the helper's one reply line to the one adapter reply
 /// (#122). Pure logic: the runner is injected, so every mapping is proven
 /// with zero processes, zero HTTP requests and zero grandchildren.
-#[allow(dead_code)] // wired into the call path by the Command-backed runner
 mod wire {
     use super::*;
 
@@ -1168,25 +1365,6 @@ mod tests {
         assert!(!spec.call_line.contains("output_schema"));
     }
 
-    /// Behavior: "Every returned payload is sanitized before logging. The
-    /// credential-bearing environment … [is] never serialized."
-    #[test]
-    fn the_logged_launch_masks_the_credential_variable() {
-        let settings = Settings::from_value(&valid_settings()).expect("valid settings");
-        let spec = LaunchSpec::build(&settings, "sk-fake-key", std::path::Path::new("root"));
-        let logged = logged_launch(&spec, &settings);
-        let text = logged.to_string();
-        assert!(
-            !text.contains("sk-fake-key"),
-            "the key is never serialized: {text}"
-        );
-        assert_eq!(logged["env"][CREDENTIAL_ENV], "(set)");
-        assert_eq!(logged["env_clear"], true);
-        assert_eq!(logged["model"], "mistral-large-4-0");
-        assert_eq!(logged["max_tokens"], 4096);
-        assert_eq!(logged["timeout_s"], 5);
-    }
-
     /// A fake runner: it records the spec it was handed and gives a fixed
     /// answer. No Python, no process.
     struct FakeRunner {
@@ -1858,5 +2036,57 @@ mod tests {
         let reply = answer_call(&call, &settings, "sk-fake-key", &mut fake);
         assert_eq!(err_of(&reply).kind, "bad_response");
         assert_eq!(fake.calls, 1, "a failed helper is not retried");
+    }
+
+    // -- The Command-backed runner's bounded read and environment -----------
+
+    /// The bounded read retains at most the cap, flags over-long input, and
+    /// keeps draining so the writer never blocks on a full pipe.
+    #[test]
+    fn the_bounded_read_caps_and_flags_over_long_input() {
+        let data = vec![b'x'; 1000];
+        let (retained, over) = read_bounded(&data[..], 1000);
+        assert_eq!(retained.len(), 1000);
+        assert!(!over, "exactly at the cap is not over");
+        let (retained, over) = read_bounded(&data[..], 999);
+        assert_eq!(retained.len(), 999);
+        assert!(over, "one byte over the cap is seen");
+        let big = vec![b'y'; 100_000];
+        let (retained, over) = read_bounded(&big[..], 1024);
+        assert_eq!(retained.len(), 1024, "retained is capped");
+        assert!(over, "a stream far over the cap is drained and flagged");
+        let (retained, over) = read_bounded(&b"one line\n"[..], 1024);
+        assert_eq!(retained, b"one line\n");
+        assert!(!over);
+    }
+
+    /// Done when: launch uses `env_clear()` with "only required system
+    /// variables" — the allowlist cannot carry credentials, proxies or user
+    /// data.
+    #[test]
+    fn the_system_variable_allowlist_cannot_leak_credentials_or_proxies() {
+        for name in SYSTEM_VARIABLES {
+            let lower = name.to_lowercase();
+            for bad in [
+                "key",
+                "token",
+                "secret",
+                "proxy",
+                "credential",
+                "pass",
+                "user",
+            ] {
+                assert!(!lower.contains(bad), "the allowlist carries {name}");
+            }
+        }
+        // What is passed through is a subset of the allowlist, nothing else.
+        for (name, _) in system_variables() {
+            assert!(
+                SYSTEM_VARIABLES
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(&name)),
+                "{name} is not in the allowlist"
+            );
+        }
     }
 }
