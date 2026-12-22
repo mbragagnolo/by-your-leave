@@ -22,12 +22,13 @@
 //! model call or provider network is authorized (#117's no-spend gate).
 
 use by_your_leave_protocol::{
-    AdapterCall, AdapterError, AdapterReply, MAX_LINE_BYTES, check_protocol,
+    AdapterCall, AdapterError, AdapterReply, Exchange, MAX_LINE_BYTES, ModelRequest, ModelResponse,
+    check_protocol,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("set-key") {
@@ -181,17 +182,32 @@ fn adapter_root() -> PathBuf {
         .join("vibe")
 }
 
-/// What #122 will run for one call, built here without side effects so its
-/// contents are testable: the pinned interpreter, an environment built from
-/// nothing (`env_clear`) carrying only the adapter's own variables, the
-/// adapter's own home and temp folders, and the timeout. Executing it —
-/// spawn, kill/wait — is #122's.
+/// What #122 runs for one call, built here without side effects so its
+/// contents are testable: the pinned interpreter and the helper argv, an
+/// environment built from nothing (`env_clear`) carrying only the adapter's
+/// own variables, the call's own scratch tree under the adapter's root, the
+/// one inner call line, and the timeout. Executing it — spawn, kill/wait —
+/// is the Command-backed runner's.
 #[derive(Debug, Clone)]
 struct LaunchSpec {
     python: PathBuf,
+    /// The call's config flags, riding in argv after the helper path: the
+    /// confirmed inner call line carries only system and messages, and the
+    /// launch environment is restricted to system variables, the adapter's
+    /// own paths and the dedicated credential variable.
+    #[allow(dead_code)] // read by the Command-backed runner
+    argv: Vec<String>,
+    /// The one inner call line the helper reads on stdin.
+    call_line: String,
     env_clear: bool,
+    /// The call's own scratch tree: one call per adapter process, so the
+    /// process id names it.
+    #[allow(dead_code)] // read by the Command-backed runner
+    run: PathBuf,
     home: PathBuf,
     temp: PathBuf,
+    #[allow(dead_code)] // read by the Command-backed runner
+    vibe_home: PathBuf,
     env: Vec<(String, String)>,
     timeout: Duration,
 }
@@ -200,23 +216,47 @@ impl LaunchSpec {
     /// The spec for one call. The environment carries the adapter's own
     /// folders and the dedicated credential variable `BYLEAVE_VIBE_API_KEY`;
     /// the key appears nowhere else.
-    fn build(settings: &Settings, key: &str, root: &std::path::Path) -> LaunchSpec {
-        let home = root.join("home");
-        let temp = root.join("temp");
+    fn build(settings: &Settings, key: &str, root: &Path) -> LaunchSpec {
+        let run = root.join("runs").join(std::process::id().to_string());
+        let home = run.join("home");
+        let temp = run.join("temp");
+        let vibe_home = run.join("vibe-home");
+        let helper = temp.join("vibe_helper.py");
         LaunchSpec {
             python: settings.python.clone(),
+            argv: vec![
+                helper.display().to_string(),
+                "--model".into(),
+                settings.model.clone(),
+                "--max-tokens".into(),
+                settings.max_tokens.to_string(),
+                "--timeout-s".into(),
+                settings.timeout.as_secs().to_string(),
+            ],
+            call_line: String::new(),
             env_clear: true,
+            run,
             home: home.clone(),
             temp: temp.clone(),
+            vibe_home: vibe_home.clone(),
             env: vec![
                 ("HOME".into(), home.display().to_string()),
                 ("USERPROFILE".into(), home.display().to_string()),
+                ("VIBE_HOME".into(), vibe_home.display().to_string()),
                 ("TEMP".into(), temp.display().to_string()),
                 ("TMP".into(), temp.display().to_string()),
                 (CREDENTIAL_ENV.into(), key.to_owned()),
             ],
             timeout: settings.timeout,
         }
+    }
+
+    /// The spec for one call, carrying the inner call line built from the
+    /// request (#122's confirmed wire format).
+    #[allow(dead_code)] // the call path starts using it with the Command-backed runner
+    fn with_call_line(mut self, request: &ModelRequest) -> LaunchSpec {
+        self.call_line = wire::inner_call_line(request);
+        self
     }
 }
 
@@ -261,6 +301,390 @@ trait Runner {
 #[allow(dead_code)] // used by the unit tests; the call path starts using it in #122
 fn run_helper(spec: &LaunchSpec, runner: &mut dyn Runner) -> Result<String, String> {
     runner.run(spec)
+}
+
+/// The inner wire format between the adapter and the helper, and the
+/// sanitized mapping of the helper's one reply line to the one adapter reply
+/// (#122). Pure logic: the runner is injected, so every mapping is proven
+/// with zero processes, zero HTTP requests and zero grandchildren.
+#[allow(dead_code)] // wired into the call path by the Command-backed runner
+mod wire {
+    use super::*;
+
+    /// The longest inner reply line retained: the protocol's line limit minus
+    /// headroom for the outer reply envelope, so the adapter's own reply
+    /// stays within what the kernel reads.
+    pub const INNER_REPLY_CAP: usize = MAX_LINE_BYTES - 64 * 1024;
+
+    /// The longest error message written back (bounded replies).
+    pub const MAX_ERROR_MESSAGE_CHARS: usize = 4096;
+
+    /// The inner call line (#122's confirmed wire format): the request's
+    /// system and messages with explicit per-message roles — no tools, no
+    /// response_format, no output_schema, no breaks.
+    pub fn inner_call_line(request: &ModelRequest) -> String {
+        let messages: Vec<Value> = request
+            .messages
+            .iter()
+            .map(|m| json!({ "role": m.role, "content": m.content }))
+            .collect();
+        json!({ "system": request.system, "messages": messages }).to_string()
+    }
+
+    /// What the helper's whole stdout held: exactly one reply line, or why
+    /// not. The one-line protocol is strict — noise around a well-formed
+    /// reply is still noise.
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum HelperOutput {
+        /// The one reply line, trimmed of its line ending and trailing space.
+        Reply(String),
+        /// No line at all (a silent helper, or a crash before answering).
+        Missing,
+        /// More than one line (noise around a reply, or several replies).
+        Multiple,
+    }
+
+    pub fn classify_output(stdout: &str) -> HelperOutput {
+        let mut lines: Vec<&str> = stdout.split('\n').collect();
+        if lines.last() == Some(&"") {
+            lines.pop();
+        }
+        match lines.len() {
+            0 => HelperOutput::Missing,
+            1 => HelperOutput::Reply(lines[0].trim_end_matches(['\r', ' ', '\t']).to_owned()),
+            _ => HelperOutput::Multiple,
+        }
+    }
+
+    /// The usage an inner success reply carries (confirmed wire format).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct InnerUsage {
+        pub input_tokens: u64,
+        pub output_tokens: u64,
+        pub total_tokens: u64,
+        pub cache_read_tokens: u64,
+        pub cache_write_tokens: u64,
+        pub reasoning_tokens: u64,
+    }
+
+    /// The one inner reply line, parsed.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum InnerReply {
+        Success {
+            text: String,
+            finish_reason: String,
+            usage: InnerUsage,
+        },
+        Failure {
+            http_status: Option<u64>,
+            provider_error: Option<String>,
+            message: String,
+        },
+    }
+
+    fn opt_u64(value: &Value, what: &str) -> Result<Option<u64>, String> {
+        match value {
+            Value::Null => Ok(None),
+            Value::Number(n) => n
+                .as_u64()
+                .map(Some)
+                .ok_or_else(|| format!("{what} is not an unsigned integer")),
+            _ => Err(format!("{what} is not an integer or null")),
+        }
+    }
+
+    fn opt_string(value: &Value, what: &str) -> Result<Option<String>, String> {
+        match value {
+            Value::Null => Ok(None),
+            Value::String(s) => Ok(Some(s.clone())),
+            _ => Err(format!("{what} is not a string or null")),
+        }
+    }
+
+    /// Parse the one inner reply line. Absent optional fields read as null;
+    /// wrong types are malformed, never guessed at.
+    pub fn parse_inner_reply(line: &str) -> Result<InnerReply, String> {
+        let value: Value = serde_json::from_str(line).map_err(|e| format!("not JSON: {e}"))?;
+        let object = value
+            .as_object()
+            .ok_or("the reply line is not a JSON object")?;
+        if let Some(error) = object.get("error") {
+            let error = error.as_object().ok_or("the error is not an object")?;
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .ok_or("the error has no message string")?;
+            let http_status = opt_u64(
+                error.get("http_status").unwrap_or(&Value::Null),
+                "http_status",
+            )?;
+            let provider_error = opt_string(
+                error.get("provider_error").unwrap_or(&Value::Null),
+                "provider_error",
+            )?;
+            return Ok(InnerReply::Failure {
+                http_status,
+                provider_error,
+                message: message.to_owned(),
+            });
+        }
+        let text = object
+            .get("text")
+            .and_then(Value::as_str)
+            .ok_or("the reply has no text string")?;
+        let finish_reason = object
+            .get("finish_reason")
+            .and_then(Value::as_str)
+            .ok_or("the reply has no finish_reason string")?;
+        let usage = object
+            .get("usage")
+            .and_then(Value::as_object)
+            .ok_or("the reply has no usage object")?;
+        let required = |key: &str| -> Result<u64, String> {
+            usage
+                .get(key)
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("usage.{key} is required, an unsigned integer"))
+        };
+        let optional = |key: &str| -> Result<u64, String> {
+            Ok(opt_u64(
+                usage.get(key).unwrap_or(&Value::Null),
+                &format!("usage.{key}"),
+            )?
+            .unwrap_or(0))
+        };
+        Ok(InnerReply::Success {
+            text: text.to_owned(),
+            finish_reason: finish_reason.to_owned(),
+            usage: InnerUsage {
+                input_tokens: required("input_tokens")?,
+                output_tokens: required("output_tokens")?,
+                total_tokens: optional("total_tokens")?,
+                cache_read_tokens: optional("cache_read_tokens")?,
+                cache_write_tokens: optional("cache_write_tokens")?,
+                reasoning_tokens: optional("reasoning_tokens")?,
+            },
+        })
+    }
+
+    /// The adapter kind for an inner error reply (#122's binding mapping
+    /// table): 401 or `http_unauthorized` → `credential`; `account_limit` →
+    /// `usage_limit` (never retried); `connect` → `transport";
+    /// `malformed_stream` / `empty_provider_response` → `bad_response`; any
+    /// other HTTP status → `http_status`; anything unmapped → `bad_response`.
+    pub fn error_kind(http_status: Option<u64>, provider_error: Option<&str>) -> &'static str {
+        match (http_status, provider_error) {
+            (Some(401), _) | (_, Some("http_unauthorized")) => "credential",
+            (_, Some("account_limit")) => "usage_limit",
+            (_, Some("connect")) => "transport",
+            (_, Some("malformed_stream" | "empty_provider_response")) => "bad_response",
+            (Some(_), _) => "http_status",
+            (None, _) => "bad_response",
+        }
+    }
+
+    /// Bound a message to the written-back cap.
+    pub fn bounded_message(text: &str) -> String {
+        let mut out: String = text.chars().take(MAX_ERROR_MESSAGE_CHARS).collect();
+        if text.chars().count() > MAX_ERROR_MESSAGE_CHARS {
+            out.push('…');
+        }
+        out
+    }
+
+    /// Remove the credential value from anything the helper echoed, and bound
+    /// the result (#122: the credential is scrubbed from helper error echoes
+    /// before they reach the kernel).
+    pub fn scrub(text: &str, key: &str) -> String {
+        let scrubbed = if key.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(key, "(scrubbed)")
+        };
+        bounded_message(&scrubbed)
+    }
+
+    /// The sanitized settings/messages evidence of the call: what
+    /// `Exchange.provider_request` carries — never the credential
+    /// environment, never a header. The requested-model fallback is labelled
+    /// `model_version_source="requested"`, never provider-reported.
+    pub fn request_evidence(settings: &Settings, request: &ModelRequest) -> Value {
+        let messages: Vec<Value> = request
+            .messages
+            .iter()
+            .map(|m| json!({ "role": m.role, "content": m.content }))
+            .collect();
+        json!({
+            "adapter": "byleave-model-vibe",
+            "model": settings.model,
+            "max_tokens": settings.max_tokens,
+            "model_version": settings.model,
+            "model_version_source": "requested",
+            "system": request.system,
+            "messages": messages,
+        })
+    }
+
+    /// The sanitized result evidence of a reply: the finish reason and the
+    /// full usage. `total_tokens` and `reasoning_tokens` ride here as
+    /// evidence only — `ModelResponse` has no field for them, and reasoning
+    /// tokens are not added to output tokens.
+    pub fn result_evidence(finish_reason: &str, usage: &InnerUsage, settings: &Settings) -> Value {
+        json!({
+            "finish_reason": finish_reason,
+            "usage": {
+                "input_tokens": usage.input_tokens,
+                "output_tokens": usage.output_tokens,
+                "total_tokens": usage.total_tokens,
+                "cache_read_tokens": usage.cache_read_tokens,
+                "cache_write_tokens": usage.cache_write_tokens,
+                "reasoning_tokens": usage.reasoning_tokens,
+            },
+            "model_version": settings.model,
+            "model_version_source": "requested",
+        })
+    }
+
+    /// Map the helper's whole stdout to the one adapter reply (#122's
+    /// sanitized mapping). Helper/protocol failures — noise, missing,
+    /// multiple, malformed or over-long replies — are bounded `bad_response`
+    /// errors; the credential is scrubbed from anything the helper echoed.
+    pub fn map_helper_stdout(
+        stdout: &str,
+        settings: &Settings,
+        request: &ModelRequest,
+        key: &str,
+        latency_ms: u64,
+    ) -> AdapterReply {
+        let request_ev = || request_evidence(settings, request);
+        if stdout.len() > INNER_REPLY_CAP {
+            return fail(
+                "bad_response",
+                "the helper reply is over the line limit".into(),
+                Some(request_ev()),
+                None,
+                latency_ms,
+            );
+        }
+        let line = match classify_output(stdout) {
+            HelperOutput::Missing => {
+                return fail(
+                    "bad_response",
+                    "the helper gave no reply line".into(),
+                    Some(request_ev()),
+                    None,
+                    latency_ms,
+                );
+            }
+            HelperOutput::Multiple => {
+                return fail(
+                    "bad_response",
+                    "the helper gave more than one reply line".into(),
+                    Some(request_ev()),
+                    None,
+                    latency_ms,
+                );
+            }
+            HelperOutput::Reply(line) => line,
+        };
+        match parse_inner_reply(&line) {
+            Err(e) => fail(
+                "bad_response",
+                bounded_message(&format!("the helper reply is malformed: {e}")),
+                Some(request_ev()),
+                None,
+                latency_ms,
+            ),
+            Ok(InnerReply::Failure {
+                http_status,
+                provider_error,
+                message,
+            }) => {
+                let kind = error_kind(http_status, provider_error.as_deref());
+                let evidence = json!({
+                    "error": {
+                        "http_status": http_status,
+                        "provider_error": provider_error,
+                    }
+                });
+                fail(
+                    kind,
+                    scrub(&message, key),
+                    Some(request_ev()),
+                    Some(evidence),
+                    latency_ms,
+                )
+            }
+            Ok(InnerReply::Success {
+                text,
+                finish_reason,
+                usage,
+            }) => {
+                if finish_reason == "content_filter" {
+                    return fail(
+                        "refusal",
+                        "the provider's content filter refused the request".into(),
+                        Some(request_ev()),
+                        Some(result_evidence(&finish_reason, &usage, settings)),
+                        latency_ms,
+                    );
+                }
+                if finish_reason != "stop" && finish_reason != "length" {
+                    return fail(
+                        "bad_response",
+                        bounded_message(&format!(
+                            "the helper reply names an unknown finish_reason `{finish_reason}`"
+                        )),
+                        Some(request_ev()),
+                        Some(result_evidence(&finish_reason, &usage, settings)),
+                        latency_ms,
+                    );
+                }
+                AdapterReply::Ok {
+                    exchange: Exchange {
+                        provider_request: request_ev(),
+                        provider_response: result_evidence(&finish_reason, &usage, settings),
+                        response: ModelResponse {
+                            text,
+                            stop_reason: finish_reason,
+                            model_version: settings.model.clone(),
+                            input_tokens: usage.input_tokens,
+                            output_tokens: usage.output_tokens,
+                            cache_read_tokens: usage.cache_read_tokens,
+                            cache_write_tokens: usage.cache_write_tokens,
+                            model_requests: Some(1),
+                        },
+                        latency_ms,
+                    },
+                }
+            }
+        }
+    }
+
+    /// Answer one call past the credential read: build the launch spec, run
+    /// the helper behind the injected runner, and map its stdout (or its
+    /// failure) to the one reply. Exactly one run per call — retry is zero.
+    pub fn answer_call(
+        call: &AdapterCall,
+        settings: &Settings,
+        key: &str,
+        runner: &mut dyn Runner,
+    ) -> AdapterReply {
+        let spec = LaunchSpec::build(settings, key, &adapter_root()).with_call_line(&call.request);
+        let started = Instant::now();
+        let result = run_helper(&spec, runner);
+        let latency_ms = started.elapsed().as_millis() as u64;
+        match result {
+            Ok(stdout) => map_helper_stdout(&stdout, settings, &call.request, key, latency_ms),
+            Err(e) => fail(
+                "bad_response",
+                bounded_message(&format!("the helper launch failed: {e}")),
+                Some(request_evidence(settings, &call.request)),
+                None,
+                latency_ms,
+            ),
+        }
+    }
 }
 
 /// The key on stdin for `set-key`: at most `KEY_CAP` bytes once one trailing
@@ -672,7 +1096,9 @@ mod tests {
 
     /// Done when: the launcher boundary "specifies `Command::env_clear()`, an
     /// absolute `settings.python`, adapter-owned home/temp paths, a dedicated
-    /// credential variable (`BYLEAVE_VIBE_API_KEY`), timeout".
+    /// credential variable (`BYLEAVE_VIBE_API_KEY`), timeout" — and #122 adds
+    /// the adapter-owned `VIBE_HOME`, the per-call scratch tree and the
+    /// helper argv.
     #[test]
     fn the_launch_spec_carries_the_isolated_environment() {
         let settings = Settings::from_value(&valid_settings()).expect("valid settings");
@@ -682,24 +1108,64 @@ mod tests {
             std::path::Path::new("/tmp/byleave-test/vibe")
         };
         let spec = LaunchSpec::build(&settings, "sk-fake-key", root);
+        // One call per adapter process, so the process id names the call's
+        // own scratch tree under the adapter's root.
+        let run = root.join("runs").join(std::process::id().to_string());
         assert!(spec.env_clear, "the environment is built from nothing");
         assert_eq!(spec.python, PathBuf::from(absolute_python()));
         assert!(spec.python.is_absolute());
-        assert_eq!(spec.home, root.join("home"));
-        assert_eq!(spec.temp, root.join("temp"));
+        assert_eq!(spec.run, run);
+        assert_eq!(spec.home, run.join("home"));
+        assert_eq!(spec.temp, run.join("temp"));
+        assert_eq!(spec.vibe_home, run.join("vibe-home"));
         assert_eq!(spec.timeout, Duration::from_secs(5));
         let env: std::collections::HashMap<_, _> = spec.env.iter().cloned().collect();
         assert_eq!(env[CREDENTIAL_ENV], "sk-fake-key");
         assert_eq!(env["HOME"], spec.home.display().to_string());
         assert_eq!(env["USERPROFILE"], spec.home.display().to_string());
+        assert_eq!(env["VIBE_HOME"], spec.vibe_home.display().to_string());
         assert_eq!(env["TEMP"], spec.temp.display().to_string());
         assert_eq!(env["TMP"], spec.temp.display().to_string());
         // Nothing else rides along: no inherited variable.
         assert_eq!(
             env.len(),
-            5,
+            6,
             "the environment carries only our own: {env:?}"
         );
+        // argv: the materialized helper, then the call's config flags (the
+        // confirmed inner call line carries only system and messages, and the
+        // launch environment is restricted, so the config rides in argv).
+        assert!(spec.argv[0].ends_with("vibe_helper.py"), "{:?}", spec.argv);
+        assert!(
+            spec.argv
+                .windows(2)
+                .any(|w| w == ["--model", "mistral-large-4-0"]),
+            "{:?}",
+            spec.argv
+        );
+        assert!(
+            spec.argv.windows(2).any(|w| w == ["--max-tokens", "4096"]),
+            "{:?}",
+            spec.argv
+        );
+        assert!(
+            spec.argv.windows(2).any(|w| w == ["--timeout-s", "5"]),
+            "{:?}",
+            spec.argv
+        );
+    }
+
+    /// Done when: the spec carries the one inner call line the helper reads
+    /// on stdin — the request's system and messages with explicit roles.
+    #[test]
+    fn the_spec_carries_the_inner_call_line_for_the_call() {
+        let settings = Settings::from_value(&valid_settings()).expect("valid settings");
+        let spec = LaunchSpec::build(&settings, "sk-fake-key", std::path::Path::new("root"))
+            .with_call_line(&test_request());
+        assert!(spec.call_line.contains("\"system\":\"Be brief.\""));
+        assert!(spec.call_line.contains("\"role\":\"user\""));
+        assert!(spec.call_line.contains("\"role\":\"assistant\""));
+        assert!(!spec.call_line.contains("output_schema"));
     }
 
     /// Behavior: "Every returned payload is sanitized before logging. The
@@ -725,11 +1191,13 @@ mod tests {
     /// answer. No Python, no process.
     struct FakeRunner {
         seen: Option<LaunchSpec>,
+        calls: usize,
         answer: Result<String, String>,
     }
 
     impl Runner for FakeRunner {
         fn run(&mut self, spec: &LaunchSpec) -> Result<String, String> {
+            self.calls += 1;
             self.seen = Some(spec.clone());
             self.answer.clone()
         }
@@ -744,10 +1212,12 @@ mod tests {
         let spec = LaunchSpec::build(&settings, "sk-fake-key", std::path::Path::new("root"));
         let mut fake = FakeRunner {
             seen: None,
+            calls: 0,
             answer: Ok("helper reply".into()),
         };
         let out = run_helper(&spec, &mut fake).expect("the fake answers");
         assert_eq!(out, "helper reply");
+        assert_eq!(fake.calls, 1);
         let seen = fake.seen.expect("the runner was handed the spec");
         assert_eq!(seen.python, spec.python);
         assert!(seen.env_clear);
@@ -764,9 +1234,11 @@ mod tests {
         // A runner's failure is passed through.
         let mut fake = FakeRunner {
             seen: None,
+            calls: 0,
             answer: Err("no helper".into()),
         };
         assert_eq!(run_helper(&spec, &mut fake).unwrap_err(), "no helper");
+        assert_eq!(fake.calls, 1);
     }
 
     // -- The embedded helper's internal lines (piece: python/vibe_helper.py) --
@@ -880,5 +1352,511 @@ mod tests {
                 "the helper's wire format carries {marker}"
             );
         }
+    }
+
+    // -- The inner wire format and the sanitized mapping (#122) -------------
+
+    use super::wire::{
+        HelperOutput, INNER_REPLY_CAP, InnerReply, InnerUsage, MAX_ERROR_MESSAGE_CHARS,
+        answer_call, classify_output, error_kind as inner_error_kind, inner_call_line,
+        map_helper_stdout, parse_inner_reply, request_evidence, result_evidence, scrub,
+    };
+
+    /// A request with both roles, a break and an output schema: everything
+    /// the inner call line must NOT flatten or leak.
+    fn test_request() -> ModelRequest {
+        ModelRequest {
+            system: "Be brief.".into(),
+            messages: vec![
+                Message {
+                    role: Speaker::User,
+                    content: "first question".into(),
+                    breaks: vec![],
+                },
+                Message {
+                    role: Speaker::Assistant,
+                    content: "first answer".into(),
+                    breaks: vec![3],
+                },
+                Message {
+                    role: Speaker::User,
+                    content: "second question".into(),
+                    breaks: vec![],
+                },
+            ],
+            output_schema: Some(json!({ "type": "object" })),
+        }
+    }
+
+    fn test_settings() -> Settings {
+        Settings::from_value(&valid_settings()).expect("valid settings")
+    }
+
+    fn test_call() -> AdapterCall {
+        AdapterCall {
+            protocol: PROTOCOL_VERSION,
+            settings: valid_settings(),
+            request: test_request(),
+        }
+    }
+
+    fn ok_exchange(reply: &AdapterReply) -> &Exchange {
+        match reply {
+            AdapterReply::Ok { exchange } => exchange,
+            other => panic!("expected an Ok reply, got {other:?}"),
+        }
+    }
+
+    fn err_of(reply: &AdapterReply) -> &AdapterError {
+        match reply {
+            AdapterReply::Error { error } => error,
+            other => panic!("expected an error reply, got {other:?}"),
+        }
+    }
+
+    /// Done when (confirmed inner wire format): the call line is
+    /// `{"system": …, "messages": [{"role": "user"|"assistant", "content":
+    /// …}]}` — explicit per-message roles, no tools, no response_format, no
+    /// output_schema, no breaks.
+    #[test]
+    fn the_inner_call_line_carries_explicit_roles_and_nothing_else() {
+        let line = inner_call_line(&test_request());
+        assert!(!line.contains('\n'), "one line: {line:?}");
+        let v: Value = serde_json::from_str(&line).expect("one JSON line");
+        assert_eq!(v["system"].as_str(), Some("Be brief."));
+        let messages = v["messages"].as_array().expect("a messages array");
+        assert_eq!(messages.len(), 3, "every message arrives");
+        let roles: Vec<&str> = messages
+            .iter()
+            .map(|m| m["role"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            roles,
+            ["user", "assistant", "user"],
+            "explicit roles, in order"
+        );
+        assert_eq!(messages[1]["content"].as_str(), Some("first answer"));
+        for absent in [
+            "\"tools\"",
+            "\"response_format\"",
+            "\"output_schema\"",
+            "\"breaks\"",
+        ] {
+            assert!(
+                !line.contains(absent),
+                "no {absent} on the inner call line: {line}"
+            );
+        }
+    }
+
+    /// The one-line protocol is strict: exactly one reply line, whatever else
+    /// the helper writes.
+    #[test]
+    fn the_helper_output_is_classified_as_strictly_one_line() {
+        assert!(matches!(classify_output(""), HelperOutput::Missing));
+        assert!(matches!(
+            classify_output("{\"a\":1}\n"),
+            HelperOutput::Reply(ref l) if l == "{\"a\":1}"
+        ));
+        assert!(matches!(
+            classify_output("{\"a\":1}"),
+            HelperOutput::Reply(ref l) if l == "{\"a\":1}"
+        ));
+        assert!(matches!(
+            classify_output("{\"a\":1}\r\n"),
+            HelperOutput::Reply(ref l) if l == "{\"a\":1}"
+        ));
+        assert!(matches!(
+            classify_output("noise\n{\"a\":1}\n"),
+            HelperOutput::Multiple
+        ));
+        assert!(matches!(
+            classify_output("{\"a\":1}\n{\"b\":2}\n"),
+            HelperOutput::Multiple
+        ));
+        assert!(matches!(
+            classify_output("{\"a\":1}\n\n"),
+            HelperOutput::Multiple
+        ));
+    }
+
+    /// The inner success reply parses with the full usage and with only the
+    /// required fields (the optional ones read as zero).
+    #[test]
+    fn the_inner_success_reply_parses_with_full_and_minimal_usage() {
+        let full = parse_inner_reply("{\"text\":\"hi\",\"finish_reason\":\"stop\",\"usage\":{\"input_tokens\":11,\"output_tokens\":7,\"total_tokens\":18,\"cache_read_tokens\":3,\"cache_write_tokens\":2,\"reasoning_tokens\":5}}")
+            .expect("the full success reply parses");
+        let InnerReply::Success {
+            text,
+            finish_reason,
+            usage,
+        } = full
+        else {
+            panic!("expected a success reply")
+        };
+        assert_eq!(text, "hi");
+        assert_eq!(finish_reason, "stop");
+        assert_eq!(
+            usage,
+            InnerUsage {
+                input_tokens: 11,
+                output_tokens: 7,
+                total_tokens: 18,
+                cache_read_tokens: 3,
+                cache_write_tokens: 2,
+                reasoning_tokens: 5,
+            }
+        );
+
+        let minimal = parse_inner_reply(
+            "{\"text\":\"hi\",\"finish_reason\":\"length\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}",
+        )
+        .expect("the minimal success reply parses");
+        let InnerReply::Success { usage, .. } = minimal else {
+            panic!("expected a success reply")
+        };
+        assert_eq!(usage.total_tokens, 0);
+        assert_eq!(usage.cache_read_tokens, 0);
+        assert_eq!(usage.reasoning_tokens, 0);
+    }
+
+    /// The inner error reply parses with values, with nulls, and with the
+    /// optional fields absent (the shape a foreign JSON error leaves them).
+    #[test]
+    fn the_inner_error_reply_parses_with_nulls_and_absent_optionals() {
+        assert_eq!(
+            parse_inner_reply(
+                "{\"error\":{\"http_status\":429,\"provider_error\":\"account_limit\",\"message\":\"weekly limit\"}}"
+            )
+            .expect("the error reply parses"),
+            InnerReply::Failure {
+                http_status: Some(429),
+                provider_error: Some("account_limit".into()),
+                message: "weekly limit".into(),
+            }
+        );
+        assert_eq!(
+            parse_inner_reply("{\"error\":{\"message\":\"bad call\"}}")
+                .expect("absent optionals read as null"),
+            InnerReply::Failure {
+                http_status: None,
+                provider_error: None,
+                message: "bad call".into(),
+            }
+        );
+        assert_eq!(
+            parse_inner_reply(
+                "{\"error\":{\"http_status\":null,\"provider_error\":null,\"message\":\"m\"}}"
+            )
+            .expect("nulls read as None"),
+            InnerReply::Failure {
+                http_status: None,
+                provider_error: None,
+                message: "m".into(),
+            }
+        );
+    }
+
+    /// A malformed inner reply is refused, not guessed at.
+    #[test]
+    fn a_malformed_inner_reply_is_refused() {
+        for bad in [
+            "this is not json",
+            "42",
+            "\"a string\"",
+            "{\"text\":\"hi\"}",
+            "{\"text\":\"hi\",\"finish_reason\":\"stop\"}",
+            "{\"text\":\"hi\",\"finish_reason\":\"stop\",\"usage\":{}}",
+            "{\"text\":\"hi\",\"finish_reason\":\"stop\",\"usage\":{\"input_tokens\":\"many\",\"output_tokens\":1}}",
+            "{\"error\":\"a string\"}",
+            "{\"error\":{\"http_status\":\"401\",\"message\":\"m\"}}",
+            "{\"error\":{\"provider_error\":5,\"message\":\"m\"}}",
+            "{\"error\":{\"http_status\":401}}",
+            "{\"foo\":1}",
+        ] {
+            assert!(parse_inner_reply(bad).is_err(), "{bad} was accepted");
+        }
+    }
+
+    /// The binding mapping table (#120, inlined in #122): every row.
+    #[test]
+    fn the_inner_error_maps_to_the_settled_kinds() {
+        assert_eq!(inner_error_kind(Some(401), None), "credential");
+        assert_eq!(
+            inner_error_kind(None, Some("http_unauthorized")),
+            "credential"
+        );
+        assert_eq!(
+            inner_error_kind(Some(401), Some("http_unauthorized")),
+            "credential"
+        );
+        assert_eq!(
+            inner_error_kind(Some(429), Some("account_limit")),
+            "usage_limit"
+        );
+        assert_eq!(inner_error_kind(Some(429), None), "http_status");
+        assert_eq!(inner_error_kind(Some(500), None), "http_status");
+        assert_eq!(inner_error_kind(None, Some("connect")), "transport");
+        assert_eq!(
+            inner_error_kind(None, Some("malformed_stream")),
+            "bad_response"
+        );
+        assert_eq!(
+            inner_error_kind(None, Some("empty_provider_response")),
+            "bad_response"
+        );
+        assert_eq!(inner_error_kind(None, None), "bad_response");
+        assert_eq!(
+            inner_error_kind(None, Some("something_else")),
+            "bad_response"
+        );
+    }
+
+    /// Done when: the credential is scrubbed from helper error echoes and
+    /// every message is bounded.
+    #[test]
+    fn the_credential_is_scrubbed_and_messages_are_bounded() {
+        assert_eq!(
+            scrub("provider echoed sk-fake-key here", "sk-fake-key"),
+            "provider echoed (scrubbed) here"
+        );
+        assert_eq!(scrub("no key here", ""), "no key here");
+        let long = "x".repeat(MAX_ERROR_MESSAGE_CHARS + 100);
+        assert_eq!(
+            scrub(&long, "").chars().count(),
+            MAX_ERROR_MESSAGE_CHARS + 1,
+            "bounded, plus the ellipsis"
+        );
+    }
+
+    /// Done when: the sanitized evidence names the requested model with
+    /// `model_version_source="requested"` and carries the usage fields as
+    /// evidence only.
+    #[test]
+    fn the_evidence_is_sanitized_and_labels_the_requested_fallback() {
+        let settings = test_settings();
+        let request_ev = request_evidence(&settings, &test_request()).to_string();
+        assert!(request_ev.contains("mistral-large-4-0"), "{request_ev}");
+        assert!(
+            request_ev.contains("\"model_version_source\":\"requested\""),
+            "{request_ev}"
+        );
+        assert!(request_ev.contains("Be brief."), "{request_ev}");
+        assert!(
+            !request_ev.to_lowercase().contains("authorization"),
+            "{request_ev}"
+        );
+
+        let usage = InnerUsage {
+            input_tokens: 11,
+            output_tokens: 7,
+            total_tokens: 18,
+            cache_read_tokens: 3,
+            cache_write_tokens: 2,
+            reasoning_tokens: 5,
+        };
+        let result_ev = result_evidence("stop", &usage, &settings).to_string();
+        assert!(result_ev.contains("\"total_tokens\":18"), "{result_ev}");
+        assert!(result_ev.contains("\"reasoning_tokens\":5"), "{result_ev}");
+        assert!(
+            result_ev.contains("\"model_version_source\":\"requested\""),
+            "{result_ev}"
+        );
+    }
+
+    /// The stand-in's well-formed success line.
+    const SUCCESS_LINE: &str = "{\"text\":\"Hello from the stand-in\",\"finish_reason\":\"stop\",\"usage\":{\"input_tokens\":11,\"output_tokens\":7,\"total_tokens\":18,\"cache_read_tokens\":3,\"cache_write_tokens\":2,\"reasoning_tokens\":5}}";
+
+    /// Done when: `UtilityReply.text`, `usage` and `finish_reason` map to
+    /// `ModelResponse` — input/output tokens to the corresponding fields,
+    /// cache-read/cache-write fields, reasoning tokens as provider evidence
+    /// (not added to output tokens), `model_requests=1`, stop preserved;
+    /// `total_tokens` as sanitized provider evidence only.
+    #[test]
+    fn a_well_formed_helper_reply_maps_to_the_model_response() {
+        let reply = map_helper_stdout(
+            SUCCESS_LINE,
+            &test_settings(),
+            &test_request(),
+            "sk-fake-key",
+            12,
+        );
+        let exchange = ok_exchange(&reply);
+        let r = &exchange.response;
+        assert_eq!(r.text, "Hello from the stand-in");
+        assert_eq!(r.input_tokens, 11);
+        assert_eq!(r.output_tokens, 7);
+        assert_eq!(r.cache_read_tokens, 3);
+        assert_eq!(r.cache_write_tokens, 2);
+        assert_eq!(r.model_requests, Some(1));
+        assert_eq!(r.stop_reason, "stop");
+        assert_eq!(r.model_version, "mistral-large-4-0");
+        assert_eq!(exchange.latency_ms, 12);
+        let evidence = format!(
+            "{}{}",
+            exchange.provider_request, exchange.provider_response
+        );
+        assert!(evidence.contains("\"reasoning_tokens\":5"), "{evidence}");
+        assert!(evidence.contains("\"total_tokens\":18"), "{evidence}");
+        assert!(
+            evidence.contains("\"model_version_source\":\"requested\""),
+            "{evidence}"
+        );
+        // total_tokens is evidence only: the protocol shape does not change.
+        let response = serde_json::to_string(&exchange.response).expect("serialize");
+        assert!(!response.contains("total_tokens"), "{response}");
+        // The credential appears nowhere in the reply.
+        let payload = serde_json::to_string(&reply).expect("serialize");
+        assert!(!payload.contains("sk-fake-key"), "{payload}");
+        assert!(
+            !payload.to_lowercase().contains("authorization"),
+            "{payload}"
+        );
+    }
+
+    /// Done when: stop and length are preserved.
+    #[test]
+    fn a_length_finish_reason_is_preserved() {
+        let line = "{\"text\":\"cut off\",\"finish_reason\":\"length\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}";
+        let reply = map_helper_stdout(line, &test_settings(), &test_request(), "sk-fake-key", 0);
+        assert_eq!(ok_exchange(&reply).response.stop_reason, "length");
+        assert_eq!(ok_exchange(&reply).response.text, "cut off");
+    }
+
+    /// Done when: `content_filter` returns `AdapterError.kind="refusal"`.
+    #[test]
+    fn a_content_filter_finish_reason_is_a_refusal() {
+        let line = "{\"text\":\"\",\"finish_reason\":\"content_filter\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+        let reply = map_helper_stdout(line, &test_settings(), &test_request(), "sk-fake-key", 0);
+        assert_eq!(err_of(&reply).kind, "refusal");
+    }
+
+    /// The confirmed wire format names only stop/length/content_filter; any
+    /// other finish reason is a bounded bad_response, not a guessed mapping.
+    #[test]
+    fn an_unknown_finish_reason_is_a_bounded_bad_response() {
+        let line = "{\"text\":\"hi\",\"finish_reason\":\"tool_calls\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+        let reply = map_helper_stdout(line, &test_settings(), &test_request(), "sk-fake-key", 0);
+        assert_eq!(err_of(&reply).kind, "bad_response");
+    }
+
+    /// Every inner error row maps to its kind through the whole mapping.
+    #[test]
+    fn every_inner_error_row_maps_to_its_kind() {
+        for (line, kind) in [
+            (
+                "{\"error\":{\"http_status\":401,\"provider_error\":null,\"message\":\"no\"}}",
+                "credential",
+            ),
+            (
+                "{\"error\":{\"http_status\":null,\"provider_error\":\"http_unauthorized\",\"message\":\"no\"}}",
+                "credential",
+            ),
+            (
+                "{\"error\":{\"http_status\":429,\"provider_error\":\"account_limit\",\"message\":\"limit\"}}",
+                "usage_limit",
+            ),
+            (
+                "{\"error\":{\"http_status\":429,\"provider_error\":null,\"message\":\"slow down\"}}",
+                "http_status",
+            ),
+            (
+                "{\"error\":{\"http_status\":500,\"provider_error\":null,\"message\":\"oops\"}}",
+                "http_status",
+            ),
+            (
+                "{\"error\":{\"http_status\":null,\"provider_error\":\"connect\",\"message\":\"refused\"}}",
+                "transport",
+            ),
+            (
+                "{\"error\":{\"http_status\":null,\"provider_error\":\"malformed_stream\",\"message\":\"bad stream\"}}",
+                "bad_response",
+            ),
+            (
+                "{\"error\":{\"http_status\":null,\"provider_error\":\"empty_provider_response\",\"message\":\"empty\"}}",
+                "bad_response",
+            ),
+            (
+                "{\"error\":{\"http_status\":null,\"provider_error\":null,\"message\":\"unknown\"}}",
+                "bad_response",
+            ),
+        ] {
+            let reply =
+                map_helper_stdout(line, &test_settings(), &test_request(), "sk-fake-key", 0);
+            assert_eq!(err_of(&reply).kind, kind, "{line}");
+        }
+    }
+
+    /// Done when: stdout noise, missing/multiple/malformed/over-long replies
+    /// are bounded `bad_response` errors.
+    #[test]
+    fn helper_protocol_failures_are_bounded_bad_response_errors() {
+        for (stdout, what) in [
+            ("", "a missing reply"),
+            ("noise before\n{}\nnoise after\n", "stdout noise"),
+            ("{}\n{}\n", "multiple replies"),
+            ("this is not json\n", "a malformed reply"),
+        ] {
+            let reply =
+                map_helper_stdout(stdout, &test_settings(), &test_request(), "sk-fake-key", 0);
+            assert_eq!(err_of(&reply).kind, "bad_response", "{what}");
+        }
+        let big = format!(
+            "{{\"text\":\"{}\",\"finish_reason\":\"stop\",\"usage\":{{\"input_tokens\":1,\"output_tokens\":1}}}}",
+            "x".repeat(INNER_REPLY_CAP)
+        );
+        let reply = map_helper_stdout(&big, &test_settings(), &test_request(), "sk-fake-key", 0);
+        assert_eq!(err_of(&reply).kind, "bad_response", "an over-long reply");
+    }
+
+    /// Done when: the credential is scrubbed from helper error echoes before
+    /// they reach the kernel — in the message and in every payload.
+    #[test]
+    fn the_credential_is_scrubbed_from_helper_error_echoes() {
+        let line = "{\"error\":{\"http_status\":500,\"provider_error\":null,\"message\":\"provider echoed sk-fake-key verbatim\"}}";
+        let reply = map_helper_stdout(line, &test_settings(), &test_request(), "sk-fake-key", 0);
+        let error = err_of(&reply);
+        assert_eq!(error.kind, "http_status");
+        assert!(!error.message.contains("sk-fake-key"), "{}", error.message);
+        assert!(error.message.contains("(scrubbed)"), "{}", error.message);
+        let payload = serde_json::to_string(&reply).expect("serialize");
+        assert!(!payload.contains("sk-fake-key"), "{payload}");
+    }
+
+    /// Done when: "Vibe's `complete` injection and Rust's injected process
+    /// runner prove every mapping with zero HTTP requests and zero
+    /// grandchildren" — the call path runs the helper exactly once behind the
+    /// injected runner, handing it the whole spec, and maps the answer.
+    #[test]
+    fn the_call_path_runs_the_helper_once_behind_the_injected_runner() {
+        let call = test_call();
+        let settings = test_settings();
+        let mut fake = FakeRunner {
+            seen: None,
+            calls: 0,
+            answer: Ok(SUCCESS_LINE.into()),
+        };
+        let reply = answer_call(&call, &settings, "sk-fake-key", &mut fake);
+        assert!(matches!(reply, AdapterReply::Ok { .. }));
+        assert_eq!(fake.calls, 1, "exactly one run: retry is zero");
+        let seen = fake.seen.expect("the runner was handed the spec");
+        assert!(seen.call_line.contains("\"system\":\"Be brief.\""));
+        assert!(seen.call_line.contains("\"role\":\"assistant\""));
+        assert_eq!(
+            seen.env.iter().filter(|(k, _)| k == CREDENTIAL_ENV).count(),
+            1,
+            "the dedicated credential variable reaches the helper"
+        );
+        assert!(seen.argv[0].ends_with("vibe_helper.py"));
+
+        // A launch failure is a bounded bad_response — and still one run.
+        let mut fake = FakeRunner {
+            seen: None,
+            calls: 0,
+            answer: Err("no helper".into()),
+        };
+        let reply = answer_call(&call, &settings, "sk-fake-key", &mut fake);
+        assert_eq!(err_of(&reply).kind, "bad_response");
+        assert_eq!(fake.calls, 1, "a failed helper is not retried");
     }
 }
