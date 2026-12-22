@@ -476,6 +476,14 @@ fn handle_one(
     canned: &CannedReply,
     requests: &Mutex<Vec<CapturedRequest>>,
 ) {
+    // The listener is non-blocking (its accept loop polls); on Windows an
+    // accepted socket inherits that mode, so a read racing the client's
+    // first bytes fails with WSAEWOULDBLOCK and this handler would drop the
+    // connection unanswered (the harness then reports ReadError). Put the
+    // connection back into blocking mode so the timeouts below govern, as
+    // intended. (Test-setup correction, 2026-12-22; see the issue #123
+    // changelog.)
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let mut head = Vec::new();
