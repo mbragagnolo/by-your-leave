@@ -6,7 +6,7 @@
 
 Part 1's manual check, a request to the dashboard server from the chat's client account, was not made. The product owner chose not to make it (D-101); see "Not made" below.
 
-Part 4 is built (B-114 to B-116), and its setup is in `CHAT_SETUP.md`, "The phone and the private network" (B-117). Its manual check was begun on 2026-12-22, on a rented server, the mesh and the owner's phone: the phone reaches the dashboard by its name on the mesh, from home and from mobile data, and pairs. The rest is not made yet. See "Part 4" below.
+Part 4 is built (B-114 to B-116), and its setup is in `CHAT_SETUP.md`, "The phone and the private network" (B-117). Its manual check was made on 2026-12-22, on a rented server, the mesh and the owner's phone: the pages work on the phone, the relay carries nothing readable, a device off the mesh reaches nothing, and a scan from the internet finds nothing open at home. The power cut (NFR-CHAT-1) is not made yet: it waits for 0.18.0, so that the sign-in task starts the owner's installed kernel. See "Part 4" below.
 
 It also records the manual checks of the dashboard release's three steps, made on 2026-12-14; see "The dashboard release (0.17.0)" below.
 
@@ -121,19 +121,23 @@ The manual check from `ROADMAP.md`, part 4, on the owner's machine and phone, fo
 
 **2026-12-22, the setup.** A rented server (Debian 13) ran Headscale 0.29.8 with its own relay and Tailscale's relays off, behind a firewall open only on SSH, 80, 443 and 3478/UDP. Its certificate came from Let's Encrypt, and its health check answered from outside. The desktop (Windows 11) and the owner's Android phone joined the mesh. A scratch kernel (verify-byleave, a debug build of `main` at 80289b4) ran with the network dashboard on the desktop's mesh address. What the setup steps lacked was fixed in `CHAT_SETUP.md` the same day.
 
-- **The pages on the owner's Android phone, without Google components (NFR-CHAT-2):** partly made.
-  - Seen: the phone was paired from the desktop's Phones view with the QR code, and the kernel logged `phone.paired` and `phone.claimed`. The kill switch was engaged from the phone and released on the desktop (`killswitch.engaged`, `killswitch.released`).
-  - The phone runs without Google services, and its browser is Vanadium, which is built on Chromium. Its version was not recorded.
-  - Not made: the chat, goals entered and cancelled, the log, and an approval shown read-only were not tried.
+- **The pages on the owner's Android phone, without Google components (NFR-CHAT-2):** made.
+  - The phone runs without Google services. Its browser is Vanadium 159.0.8154.112.0, which is built on Chromium.
+  - The first session: the phone was paired from the desktop's Phones view with the QR code (`phone.paired`, `phone.claimed`). The kill switch was engaged from the phone and released on the desktop (`killswitch.engaged`, `killswitch.released`).
+  - The second session, on a kernel with a scripted chatbot and a tool that waits for approval: from the phone, a message in the chat was answered and started a goal, whose result the chatbot then reported (`chat.said`, `chat.replied`, `chat.goal_finished`). A goal was entered (`goal.submitted` by the human) and one cancelled (`goal.cancelled`). The log was read, an event opened with its causes and effects. A pending approval was shown, with no way to answer it, and the log holds no answer to it. A phone was removed on the desktop and paired again.
   - Found: Vanadium tried HTTPS on the mesh address and hung, because the dashboard does not answer HTTPS (#126). By its mesh name it loaded.
-- **Traffic on the rented server's relay is unreadable (FR-ENC-1):** not made yet. The phone and the desktop connected directly, from home Wi-Fi and from mobile data, so no traffic went through the relay. A capture needs the relay forced, for example by blocking the direct path. To record: a capture on the server's relay port while the phone uses the dashboard, and that it holds no readable request.
-- **A device the mesh does not know cannot reach the kernel's machine; the phone reaches it by its name on the mesh (FR-ENC-2, FR-ENC-3):** half made.
-  - Made: the phone reached the dashboard by its name on the mesh, on home Wi-Fi and on mobile data with Wi-Fi off. Both times the connection was direct.
-  - Not made: a device the mesh does not know was not tried.
-- **A scan from the internet finds nothing open at home (FR-ENC-4):** not made yet.
-  - Found: the desktop's Tailscale client asked the home router, through UPnP, to forward a UDP port for direct connections (`tailscale netcheck`: "PortMapping: UPnP"). Only the mesh's own peers can use that port, but it is a mapping at home. The owner is to decide whether to turn it off before the scan.
-  - To record: the scan, from outside the home network, of the home's public address.
-- **The power is cut (NFR-CHAT-1):** not made yet. The sign-in task (D-106) was not set up. To record: the machine back signed in and locked, the dashboard back on the phone, and pending work resumed.
+- **Traffic on the rented server's relay is unreadable (FR-ENC-1):** made.
+  - The desktop's Tailscale was set to use only the relay (`TS_DEBUG_ALWAYS_USE_DERP=true` in `tailscaled-env.txt`, for the check only). `tailscale ping` to the phone answered through the relay, with no direct connection.
+  - On the server, `tcpdump` captured the relay's port, TCP 443, for two minutes: 1395 packets. Meanwhile the phone sent a marker in the chat, and the kernel logged it. Neither the marker nor the word "chat" is anywhere in the capture.
+  - What the capture shows is the TLS around the relay's traffic. Inside it the relay forwards WireGuard packets, which it cannot read without the devices' keys.
+- **A device the mesh does not know cannot reach the kernel's machine; the phone reaches it by its name on the mesh (FR-ENC-2, FR-ENC-3):** made.
+  - The phone reached the dashboard by its name on the mesh, on home Wi-Fi and on mobile data with Wi-Fi off.
+  - With Tailscale off, on home Wi-Fi, the phone was refused on the mesh name, the mesh address and the desktop's address on the home network. The rented server, which is not on the mesh, timed out on the mesh address.
+  - The network dashboard listens only on the mesh address, and the desktop dashboard only on loopback.
+- **A scan from the internet finds nothing open at home (FR-ENC-4):** made.
+  - The first session found that the desktop's Tailscale had asked the home router, through UPnP, to forward a UDP port. The owner had it turned off (D-117, `TS_DISABLE_UPNP=true`). Afterwards the router listed no UPnP rule, and the desktop still connected to the phone directly at home.
+  - From the rented server, `nmap` found all 65535 TCP ports of the home's IPv4 address filtered, and none of the 100 most common UDP ports open. All 65535 TCP ports of the desktop's own IPv6 address were filtered too: the desktop has a public IPv6 address, and Windows' own services listen on it, so the router's IPv6 firewall is what keeps them in.
+- **The power is cut (NFR-CHAT-1):** not made yet. The owner chose to make it after 0.18.0, with the sign-in task (D-106) starting the installed kernel. To record: the machine back signed in and locked, the dashboard back on the phone, and pending work resumed.
 
 What the tests cover meanwhile:
 - `part4_exit_criteria.rs` and `part4_command_and_pages.rs`: the network dashboard, against a stand-in kernel.
