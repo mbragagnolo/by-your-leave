@@ -123,8 +123,9 @@ The manual check from `ROADMAP.md`, part 4, on the owner's machine and phone, fo
 
 - **The pages on the owner's Android phone, without Google components (NFR-CHAT-2):** partly made.
   - Seen: the phone was paired from the desktop's Phones view with the QR code, and the kernel logged `phone.paired` and `phone.claimed`. The kill switch was engaged from the phone and released on the desktop (`killswitch.engaged`, `killswitch.released`).
-  - Not made: the chat, goals entered and cancelled, the log, and an approval shown read-only were not tried. The browser, its version, and whether the phone has Google components were not recorded.
-  - Found: the phone's browser tried HTTPS on the mesh address and hung, because the dashboard does not answer HTTPS (#126). By its mesh name it loaded.
+  - The phone runs without Google services, and its browser is Vanadium, which is built on Chromium. Its version was not recorded.
+  - Not made: the chat, goals entered and cancelled, the log, and an approval shown read-only were not tried.
+  - Found: Vanadium tried HTTPS on the mesh address and hung, because the dashboard does not answer HTTPS (#126). By its mesh name it loaded.
 - **Traffic on the rented server's relay is unreadable (FR-ENC-1):** not made yet. The phone and the desktop connected directly, from home Wi-Fi and from mobile data, so no traffic went through the relay. A capture needs the relay forced, for example by blocking the direct path. To record: a capture on the server's relay port while the phone uses the dashboard, and that it holds no readable request.
 - **A device the mesh does not know cannot reach the kernel's machine; the phone reaches it by its name on the mesh (FR-ENC-2, FR-ENC-3):** half made.
   - Made: the phone reached the dashboard by its name on the mesh, on home Wi-Fi and on mobile data with Wi-Fi off. Both times the connection was direct.
