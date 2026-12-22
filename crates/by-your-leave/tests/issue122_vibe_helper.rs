@@ -2,7 +2,10 @@
 //! sanitized mapping (part 4 of #117) — a fresh helper process per call, the
 //! isolated launch environment, the helper failure modes, the timeout and
 //! kill/wait, the grandchild decision, and the UtilityReply → ModelResponse /
-//! AdapterError mapping. Written from the brief alone, before the build.
+//! AdapterError mapping. Written from the brief alone, before the build;
+//! updated 2026-12-22 for the refined brief (the named `max_tokens` bound,
+//! `total_tokens` as sanitized evidence only, the confirmed inner wire format,
+//! and the binding #120 mapping table inlined in the body).
 //!
 //! Like the issue121 tests (B-13: "the kernel's tests build the other binaries
 //! through cargo before using them"), these build `byleave-model-vibe` through
@@ -18,19 +21,20 @@
 //! outer mapping with zero HTTP requests and no real Python, per the brief's
 //! build notes ("one proves process/supervision behavior").
 //!
-//! The brief names no inner wire format between the adapter and the helper, so
-//! the format the stand-in speaks is a settled [default], posted on issue #122
-//! (2026-12-21 changelog comment): one JSON call line `{"system": …,
-//! "messages": [{"role": "user"|"assistant", "content": …}]}` in, one JSON
-//! reply line out — success `{"text": …, "finish_reason": "stop"|"length"|
-//! "content_filter", "usage": {"input_tokens": n, "output_tokens": n,
-//! "total_tokens": n, "cache_read_tokens": n, "cache_write_tokens": n,
-//! "reasoning_tokens": n}}`, failure `{"error": {"http_status": n|null,
-//! "provider_error": s|null, "message": s}}`, with the brief's error mapping
-//! done by the Rust adapter. Helper/protocol failures (noise, missing,
-//! multiple, malformed, crash, timeout, over-long reply) settle to kind
-//! `bad_response` [default]. When the kernel kills the adapter, the helper
-//! tree dies with it (Windows job object, kill-on-close) [default].
+//! The inner wire format the stand-in speaks is the one the brief's "Inner
+//! wire format (adapter ↔ helper)" section confirms (refined 2026-12-22;
+//! first settled as [default]s in the 2026-12-21 changelog comment on issue
+//! #122): one JSON call line `{"system": …, "messages": [{"role":
+//! "user"|"assistant", "content": …}]}` in, one JSON reply line out — success
+//! `{"text": …, "finish_reason": "stop"|"length"|"content_filter", "usage":
+//! {"input_tokens": n, "output_tokens": n, "total_tokens": n,
+//! "cache_read_tokens": n, "cache_write_tokens": n, "reasoning_tokens": n}}`,
+//! failure `{"error": {"http_status": n|null, "provider_error": s|null,
+//! "message": s}}`, with the brief's error mapping done by the Rust adapter.
+//! Helper/protocol failures (noise, missing, multiple, malformed, crash,
+//! timeout, over-long reply) are bounded `bad_response` [default]. When the
+//! kernel kills the adapter, the helper tree dies with it (Windows job
+//! object, kill-on-close) [default].
 //!
 //! Every launch test needs the fixed `byleave/vibe` credential entry (the
 //! adapter reads it before launching), so they run on Windows only (D-26) and
@@ -882,9 +886,11 @@ fn the_helper_environment_is_cleared_and_adapter_owned() {
 // ---------------------------------------------------------------------------
 
 /// Done when: "`UtilityReply.text`, `usage`, and `finish_reason` map to
-/// `ModelResponse`: text; input/output/total tokens; cache-read/cache-write
-/// fields; reasoning tokens as provider evidence; `model_requests=1`; stop
-/// and length preserved."
+/// `ModelResponse`: text; input/output tokens to the corresponding fields;
+/// cache-read/cache-write fields; reasoning tokens as provider evidence;
+/// `model_requests=1`; stop and length preserved." (Refined 2026-12-22: the
+/// old "input/output/total tokens" read as a total field that does not
+/// exist; `total_tokens` is covered by its own test below.)
 #[cfg(windows)]
 #[test]
 fn a_well_formed_helper_reply_maps_to_the_model_response() {
@@ -916,7 +922,9 @@ fn a_well_formed_helper_reply_maps_to_the_model_response() {
     assert_eq!(r.cache_write_tokens, 2);
     assert_eq!(r.model_requests, Some(1));
     assert_eq!(r.stop_reason, "stop");
-    // Reasoning tokens ride as provider evidence, not as a ModelResponse field.
+    // Reasoning tokens ride as provider evidence, not as a ModelResponse
+    // field, and are not added to output tokens: output_tokens stays 7 with
+    // reasoning_tokens 5 (mapping table, binding).
     let evidence = format!(
         "{}{}",
         exchange.provider_request, exchange.provider_response
@@ -933,6 +941,48 @@ fn a_well_formed_helper_reply_maps_to_the_model_response() {
             .contains("mistral-large-4-0"),
         "settings evidence in provider_request: {}",
         exchange.provider_request
+    );
+}
+
+/// Done when (refined 2026-12-22): "`usage.total_tokens` has no
+/// `ModelResponse` field and the protocol shape does not change, so it is
+/// carried as sanitized provider evidence only `[default]`." Mapping table
+/// (binding, from #120, inlined in the body): "`usage.total_tokens` →
+/// Sanitized provider evidence only — no `ModelResponse` field `[default]`."
+#[cfg(windows)]
+#[test]
+fn usage_total_tokens_is_carried_as_sanitized_provider_evidence_only() {
+    let (_lock, _guard) = stored();
+    let out = standin_call(
+        "tot",
+        "reply",
+        &[
+            ("text", "Hello from the stand-in"),
+            ("fin", "stop"),
+            ("in", "11"),
+            ("out", "7"),
+            ("tot", "18"),
+        ],
+        30,
+    );
+    let exchange = match one_reply(&out) {
+        AdapterReply::Ok { exchange } => exchange,
+        other => panic!("expected an Ok reply, got {other:?}"),
+    };
+    // It lands in the sanitized provider evidence of the successful reply.
+    let evidence = format!(
+        "{}{}",
+        exchange.provider_request, exchange.provider_response
+    );
+    assert!(
+        evidence.contains("\"total_tokens\":18"),
+        "usage.total_tokens as sanitized provider evidence: {evidence}"
+    );
+    // And not as a ModelResponse field: the protocol shape does not change.
+    let response = serde_json::to_string(&exchange.response).expect("serialize the response");
+    assert!(
+        !response.contains("\"total_tokens\""),
+        "usage.total_tokens became a ModelResponse field: {response}"
     );
 }
 
@@ -1053,6 +1103,20 @@ fn a_connect_failure_maps_to_transport() {
 fn a_malformed_stream_maps_to_bad_response() {
     let (_lock, _guard) = stored();
     let out = standin_call("stream", "err", &[("perr", "malformed_stream")], 30);
+    assert_eq!(expect_error(one_reply(&out)).kind, "bad_response");
+}
+
+/// Mapping table (binding, from #120, inlined in the body 2026-12-22):
+/// "`cause_type=EmptyProviderResponse` → `bad_response`." [default] the inner
+/// error reply signals it as `provider_error` "empty_provider_response" —
+/// snake_case, like the confirmed `http_unauthorized`, `account_limit`,
+/// `connect` and `malformed_stream`; the brief names no string for this row
+/// (flagged for refine on the issue).
+#[cfg(windows)]
+#[test]
+fn an_empty_provider_response_maps_to_bad_response() {
+    let (_lock, _guard) = stored();
+    let out = standin_call("empty", "err", &[("perr", "empty_provider_response")], 30);
     assert_eq!(expect_error(one_reply(&out)).kind, "bad_response");
 }
 
@@ -1223,6 +1287,45 @@ fn the_credential_is_scrubbed_from_helper_error_echoes() {
         !text.contains(CANARY),
         "the helper echoed the credential and it reached the kernel: {text}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The `max_tokens` bound named by the 2026-12-22 refinement.
+// ---------------------------------------------------------------------------
+
+/// Done when (refined 2026-12-22): "Rust validates `settings.python` as an
+/// absolute pinned interpreter, `model` as nonempty, `max_tokens` as an
+/// integer in 1..=262144 `[default]` (the bound #121 left unnamed; above
+/// every Mistral context window, so it never binds a legitimate call), and
+/// `timeout_s` as positive and bounded (1..=3600 per #121)." The `timeout_s`
+/// analog is the issue121 test `a_timeout_s_above_3600_is_a_bounded_settings_error`;
+/// what was missing is the upper bound #121 never named — the lower half
+/// (required, a positive integer) is already enforced and tested by #121, so
+/// only the bound is tested here. The credential is stored so the call would
+/// reach the launch, and the stand-in proves no helper starts for a rejected
+/// call.
+#[cfg(windows)]
+#[test]
+fn a_max_tokens_above_262144_is_a_bounded_settings_error() {
+    let (_lock, _guard) = stored();
+    for (tag, max_tokens) in [("mt262145", 262145i64), ("mt2p40", 1i64 << 40)] {
+        let mut settings = valid_settings(&standin_exe().display().to_string(), 30);
+        settings["max_tokens"] = json!(max_tokens);
+        let input = call_line(
+            &marked_system(tag, "reply", &[]),
+            &[("user", "List the files.")],
+            settings,
+            None,
+        );
+        let out = run_adapter(&[], &input, TIMEOUT);
+        let err = expect_error(one_reply(&out));
+        assert_eq!(err.kind, "settings", "max_tokens {max_tokens}: {err:?}");
+        assert_eq!(
+            launch_pids(tag).len(),
+            0,
+            "max_tokens {max_tokens} started a helper; a bounded settings error starts none"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
