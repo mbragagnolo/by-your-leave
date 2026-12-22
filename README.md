@@ -156,6 +156,7 @@ A model adapter is a program the kernel starts for each model call. These come w
 | `byleave-model-chat` | any server with the OpenAI-style chat API: llama.cpp's `llama-server`, Ollama, LM Studio, vLLM, and hosted providers that offer it | none for a server of your own. For a hosted one, its API key, stored once: run `byleave-model-chat set-key byleave/<name>` (for example `byleave/openrouter`), paste the key, then Ctrl+Z and Enter. The binding's `api_key_credential` names the same entry |
 | `byleave-model-anthropic` | Anthropic's Messages API | your API key, stored once: run `byleave-model-anthropic set-key`, paste the key, then Ctrl+Z and Enter. It is kept in Windows Credential Manager as `byleave/anthropic` |
 | `byleave-model-claude-code` | headless Claude Code, on your Claude subscription | a token: make it with `claude setup-token`, then store it with `byleave-model-claude-code set-token` |
+| `byleave-model-vibe` | Mistral's API (api.mistral.ai) through Vibe's embeddable Python harness, one fresh helper process per call | your Mistral API key, stored once: run `byleave-model-vibe set-key` (it takes no target argument; the entry is fixed), paste the key, then Ctrl+Z and Enter. It is kept in Windows Credential Manager as `byleave/vibe`, and the binding's `api_key_credential` names the same entry |
 | `byleave-model-scripted` | nothing: it answers from rules, for trying a pack | none |
 
 An adapter holds its own credential. The kernel never sees it, and neither does any agent.
@@ -163,7 +164,8 @@ An adapter holds its own credential. The kernel never sees it, and neither does 
 **A binding** names an adapter and passes it `settings`:
 - `byleave-model-chat`: `base_url` and `model`, and optionally `max_tokens`, `temperature`, `structured` (how the reply's format is asked for: `json_schema`, `json_object` or `none`), `timeout_s` and `connect_wait_s` (how long a call waits, 30 s by default, for a server that is not listening yet or still loading its model);
 - `byleave-model-anthropic`: `model`, `max_tokens`, and optionally `effort` and `fallbacks`;
-- `byleave-model-claude-code`: `model` and `effort`.
+- `byleave-model-claude-code`: `model` and `effort`;
+- `byleave-model-vibe`: `model`, `max_tokens` (required, an output cap), `python` (the absolute path of the pinned interpreter, see below) and `timeout_s` (how long a call waits, 120 s by default); the binding also records `api_key_credential: byleave/vibe`, the fixed credential entry named in the table above.
 
 `price` is in millionths of a US dollar per million tokens, from your provider's price list, and is what the budgets count. A model of your own costs 0.
 
@@ -188,10 +190,25 @@ The kernel gives the program a small environment of its own and writes its outpu
 
 **Choosing a local model.** A small model follows its instructions less reliably than a hosted one. It may skip an action it was asked for and say it was done. The log shows what really happened, and nothing happens without a proposal the kernel checked. Before you move the chatbot to another model, you can replay your own recent conversation against it and read the replies side by side: see "Comparing chat models" in [`CHAT_SETUP.md`](docs/CHAT_SETUP.md).
 
-**The Vibe adapter's loopback tests run on request.** `byleave-model-vibe` (#117, in build) drives Vibe's embeddable Python harness through a pinned interpreter that a binding's `settings.python` names. Its real-harness tests are marked ignored and run on request, against a loopback provider only, once the documented one-time pin setup has created that interpreter from the lock `crates/by-your-leave-model-vibe/python/requirements.lock` (the exact commands are in the header of `crates/by-your-leave/tests/issue123_vibe_loopback.rs`):
+**The Vibe adapter.** `byleave-model-vibe` (#117) drives Mistral's API through Vibe's embeddable Python harness: each model call starts one fresh helper process under a pinned interpreter, and nothing carries over between calls. The Vibe adapter is **hosted**: its `network` declaration names `api.mistral.ai:443`, so the kernel classifies it as hosted and `byleave status` shows it so — the declaration is recorded, not enforced (D-77), and a pack listed in `sensitive_packs` cannot be bound to it.
+
+**Installing the pinned Python and harness (once per machine).** The binding's `settings.python` names the absolute path of a pinned interpreter created from the lock `crates/by-your-leave-model-vibe/python/requirements.lock`, installed beforehand, never at call time:
+
+```powershell
+"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"
+copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"
+"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock
+```
+
+(The copy replaces the uv-managed interpreter's two-process launcher shim with the real interpreter binary, so the helper runs as one process.) In `examples/models.json` the `python` setting writes that path with a `<you>` placeholder: replace it with your Windows user name, that is, `%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe`.
+
+**What the adapter does and does not do.** The Vibe adapter retries nothing itself (retry zero): one call means one helper launch and one provider request, and a usage-limit answer holds the goal for you instead of retrying. Because `max_tokens` is only an output cap, a first call can overshoot a small budget before the kernel's stop-before-next-call budget denies the next one. The harness does not report the provider's model identity back, so the logged evidence falls back to the requested model and labels it `model_version_source="requested"`, never provider-reported. No real-model call is authorized yet: the hard cumulative budget ceiling is still open (#117).
+
+**Its tests run on request, against a loopback provider only.** The real-harness tests are marked ignored and need the pinned interpreter above (the exact setup commands are also named in the header of `crates/by-your-leave/tests/issue123_vibe_loopback.rs`):
 
 ```
 cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored
+cargo test -p by-your-leave --test issue124_vibe_kernel -- --ignored
 ```
 
 No real credential, no external host, no spend; CI never installs the pin.
