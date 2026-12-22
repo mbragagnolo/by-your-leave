@@ -188,6 +188,14 @@ The kernel gives the program a small environment of its own and writes its outpu
 
 **Choosing a local model.** A small model follows its instructions less reliably than a hosted one. It may skip an action it was asked for and say it was done. The log shows what really happened, and nothing happens without a proposal the kernel checked. Before you move the chatbot to another model, you can replay your own recent conversation against it and read the replies side by side: see "Comparing chat models" in [`CHAT_SETUP.md`](docs/CHAT_SETUP.md).
 
+**The Vibe adapter's loopback tests run on request.** `byleave-model-vibe` (#117, in build) drives Vibe's embeddable Python harness through a pinned interpreter that a binding's `settings.python` names. Its real-harness tests are marked ignored and run on request, against a loopback provider only, once the documented one-time pin setup has created that interpreter from the lock `crates/by-your-leave-model-vibe/python/requirements.lock` (the exact commands are in the header of `crates/by-your-leave/tests/issue123_vibe_loopback.rs`):
+
+```
+cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored
+```
+
+No real credential, no external host, no spend; CI never installs the pin.
+
 ## 4. Packs
 
 A pack is a folder: a `pack.json` and the files it names, such as each role's instructions. It holds no code. It says which roles work on a goal, what each may do and what "done" means.

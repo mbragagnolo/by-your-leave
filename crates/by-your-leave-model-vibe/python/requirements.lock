@@ -12,6 +12,10 @@
 # (mistral-vibe's metadata requires Python >=3.12). The pin venv is created
 # with that interpreter:
 #   "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"
+#   copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"
+# (the copy replaces the uv-managed interpreter's two-process venv launcher
+# shim with the real interpreter binary and its DLLs, so the helper runs as
+# one process — the on-request child-process canary expects exactly one)
 #
 # Pinned harness distribution: mistral-vibe==3.2.7 (the Vibe CLI; its wheel
 # ships the mistralai_vibe_local_harness module; License-Expression:
