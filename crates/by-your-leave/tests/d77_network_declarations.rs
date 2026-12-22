@@ -165,6 +165,10 @@ fn the_repository_s_own_adapters_declare_their_network() {
         read("examples/scripted.json")["adapters"]["scripted"]["network"],
         json!([])
     );
+    assert_eq!(
+        read("examples/models.json")["adapters"]["vibe"]["network"],
+        json!(["api.mistral.ai:443"])
+    );
     // Every example configuration still parses with its declarations.
     for entry in std::fs::read_dir(repo().join("examples")).unwrap() {
         let p = entry.unwrap().path();
