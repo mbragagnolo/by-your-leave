@@ -6,7 +6,7 @@
 
 Part 1's manual check, a request to the dashboard server from the chat's client account, was not made. The product owner chose not to make it (D-101); see "Not made" below.
 
-Part 4 is built (B-114 to B-116), and its setup is in `CHAT_SETUP.md`, "The phone and the private network" (B-117). Its manual check was made on 2026-12-22, on a rented server, the mesh and the owner's phone: the pages work on the phone, the relay carries nothing readable, a device off the mesh reaches nothing, and a scan from the internet finds nothing open at home. The power cut (NFR-CHAT-1) is not made yet: it waits for 0.18.0, so that the sign-in task starts the owner's installed kernel. See "Part 4" below.
+Part 4 is built (B-114 to B-116), and its setup is in `CHAT_SETUP.md`, "The phone and the private network" (B-117). Its manual check was made on 2026-12-22, on a rented server, the mesh and the owner's phone: the pages work on the phone, the relay carries nothing readable, a device off the mesh reaches nothing, and a scan from the internet finds nothing open at home. The power cut (NFR-CHAT-1) is not made yet: it is made next, on v0.18.0 installed, so that the sign-in task starts the owner's installed kernel. See "Part 4" below.
 
 It also records the manual checks of the dashboard release's three steps, made on 2026-12-14; see "The dashboard release (0.17.0)" below.
 
