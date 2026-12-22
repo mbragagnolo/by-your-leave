@@ -80,10 +80,11 @@ Asking is cheaper than rebuilding. The event envelope and the process boundaries
 
   Run them before you change `container.rs`, `gateway.rs` or the sandbox. CI cannot run them.
 
-- **The Vibe adapter's real-harness loopback tests are on-request** (#123, part 5 of #117). They are marked `#[ignore]` and need the pinned interpreter that a binding's `settings.python` names, created once per machine by the documented setup step — the exact commands are named in the header of `crates/by-your-leave/tests/issue123_vibe_loopback.rs` (a venv at `%LOCALAPPDATA%\byleave\vibe-pin` from the lock `crates/by-your-leave-model-vibe/python/requirements.lock`, with the shim-replacement copy). Run them with:
+- **The Vibe adapter's real-harness loopback tests are on-request** (#123 and #124, parts 5 and 6 of #117). They are marked `#[ignore]` and need the pinned interpreter that a binding's `settings.python` names, created once per machine by the documented setup step — the exact commands are named in the header of `crates/by-your-leave/tests/issue123_vibe_loopback.rs` (a venv at `%LOCALAPPDATA%\byleave\vibe-pin` from the lock `crates/by-your-leave-model-vibe/python/requirements.lock`, with the shim-replacement copy). Run them with:
 
   ```
   cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored
+  cargo test -p by-your-leave --test issue124_vibe_kernel -- --ignored
   ```
 
   Loopback `127.0.0.1` only, with the dummy credential; no real key, no external host, no spend. CI never installs the pin and never runs these tests.
