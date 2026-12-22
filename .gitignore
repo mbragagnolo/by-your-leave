@@ -10,3 +10,6 @@ models/.tlc/
 
 # Evidence from verify-byleave: for review, not history.
 .verification/
+
+# Python bytecode from local helper runs
+__pycache__/
