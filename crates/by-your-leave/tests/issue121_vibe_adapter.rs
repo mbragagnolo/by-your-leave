@@ -85,10 +85,11 @@ fn build_adapter() -> Result<PathBuf, String> {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        if v["reason"] == "compiler-artifact" && v["target"]["name"] == "byleave-model-vibe" {
-            if let Some(exe) = v["executable"].as_str() {
-                return Ok(PathBuf::from(exe));
-            }
+        if v["reason"] == "compiler-artifact"
+            && v["target"]["name"] == "byleave-model-vibe"
+            && let Some(exe) = v["executable"].as_str()
+        {
+            return Ok(PathBuf::from(exe));
         }
     }
     Err("cargo built no byleave-model-vibe executable".into())
