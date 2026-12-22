@@ -772,7 +772,7 @@ fn receive_timeout(
     use std::os::unix::io::AsRawFd;
     let tv = libc::timeval {
         tv_sec: libc::time_t::try_from(limit.as_secs()).unwrap_or(libc::time_t::MAX),
-        tv_usec: libc::suseconds_t::try_from(limit.subsec_micros()).unwrap_or(0),
+        tv_usec: libc::suseconds_t::from(limit.subsec_micros()),
     };
     // SAFETY: the descriptor is the listener's own and open for this call;
     // the value is a timeval of the size given, as SO_RCVTIMEO takes.
