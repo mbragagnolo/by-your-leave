@@ -11,7 +11,12 @@
 //! comma-separated; the default is all of them. A hosted model needs its key
 //! stored first (`byleave-model-anthropic set-key`); a subscription one its
 //! token (`byleave-model-claude-code set-token`, B-75); a local one needs its
-//! server running (`ollama serve`).
+//! server running (`ollama serve`). The Vibe adapter
+//! (`by-your-leave-model-vibe`) is built too: its key lives in the fixed
+//! `byleave/vibe` Windows Credential Manager entry, stored with
+//! `byleave-model-vibe set-key` (the command takes no target argument), and
+//! its binding is excluded from the default set below — see the note in
+//! `bindings()`.
 #![cfg(windows)]
 
 use by_your_leave::config::Config;
@@ -37,6 +42,7 @@ fn bin_dir() -> PathBuf {
             "by-your-leave-model-anthropic",
             "by-your-leave-model-chat",
             "by-your-leave-model-claude-code",
+            "by-your-leave-model-vibe",
         ] {
             cmd.args(["-p", p]);
         }
