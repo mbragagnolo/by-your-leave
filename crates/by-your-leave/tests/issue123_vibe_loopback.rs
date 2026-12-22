@@ -29,7 +29,11 @@
 //!
 //! Setup (once, per machine) — named in every test doc:
 //!   "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"
+//!   copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"
 //!   "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock
+//! (the copy replaces the uv-managed interpreter's two-process venv launcher
+//! shim with the real interpreter binary and its DLLs, so the helper runs as
+//! one process — the child-process canary expects exactly the one helper)
 //! Run on-request:
 //!   cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored
 //!
@@ -81,7 +85,7 @@ const CANARY: &str = "sk-fake-issue123-loopback-canary-5e2b91c4";
 /// The exact setup command, named in every test doc and in the panic when
 /// the pinned interpreter is missing.
 #[cfg(windows)]
-const SETUP_COMMAND: &str = "\"%APPDATA%\\uv\\python\\cpython-3.12-windows-x86_64-none\\python.exe\" -m venv \"%LOCALAPPDATA%\\byleave\\vibe-pin\" && \"%LOCALAPPDATA%\\byleave\\vibe-pin\\Scripts\\python.exe\" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock";
+const SETUP_COMMAND: &str = "\"%APPDATA%\\uv\\python\\cpython-3.12-windows-x86_64-none\\python.exe\" -m venv \"%LOCALAPPDATA%\\byleave\\vibe-pin\" && copy /y \"%APPDATA%\\uv\\python\\cpython-3.12-windows-x86_64-none\\python*\" \"%LOCALAPPDATA%\\byleave\\vibe-pin\\Scripts\\\" && \"%LOCALAPPDATA%\\byleave\\vibe-pin\\Scripts\\python.exe\" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock";
 
 /// How long a call may take before the test kills the adapter. Generous: a
 /// cold pinned interpreter imports the full harness distribution on first
@@ -870,8 +874,9 @@ fn unexpected_during_call(path: &Path, planted: &[PathBuf]) -> bool {
 /// loopback server, on the OpenAI chat-completions path the generic backend
 /// with `api_style="openai"` speaks (the evidence baseline's wire shape).
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -904,8 +909,9 @@ fn real_call_reaches_the_loopback_provider_on_the_openai_chat_completions_path()
 /// On-request: the server records path and body only (never headers), and
 /// the body must carry exactly the call's messages and stream shape.
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -967,8 +973,9 @@ fn captured_request_body_carries_the_exact_messages_no_tools_max_tokens_stream_a
 /// the pinned harness's error shape, which the brief does not settle, so the
 /// test asserts the bounded error and the not-followed evidence, not a kind.
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1018,8 +1025,9 @@ fn redirects_are_not_followed_beyond_the_loopback_origin() {
 /// provider evidence (total_tokens and reasoning_tokens ride as evidence
 /// only, the #122 convention).
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1065,8 +1073,9 @@ fn sse_success_maps_final_text_usage_fields_and_stop() {
 /// Done when: "Canned SSE cases prove … stop, length, …" — on-request: a
 /// canned `length` finish reason is preserved as the stop reason.
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1089,8 +1098,9 @@ fn sse_length_finish_maps_to_stop_reason_length() {
 /// `refusal` error (the generic backend preserves it; the evidence baseline's
 /// reason for choosing the generic backend).
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1110,8 +1120,9 @@ fn sse_content_filter_maps_to_refusal() {
 /// Done when: "Canned SSE cases prove … 401 → `credential`, …" — on-request:
 /// a canned 401 maps to a bounded `credential` error.
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1136,8 +1147,9 @@ fn http_401_maps_to_credential() {
 /// — on-request: a canned weekly-limit 429 maps to a bounded `usage_limit`
 /// error (never retried; the kernel stops the goal on it, B-75).
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1161,8 +1173,9 @@ fn http_429_account_limit_maps_to_usage_limit() {
 /// Done when: "Canned SSE cases prove … other HTTP status → `http_status`, …"
 /// — on-request: a canned 500 maps to a bounded `http_status` error.
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1187,8 +1200,9 @@ fn http_500_maps_to_http_status() {
 /// on-request: a provider URL on a closed loopback port (nothing listening)
 /// maps to a bounded `transport` error.
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1209,8 +1223,9 @@ fn connect_failure_maps_to_transport() {
 /// — on-request: a canned malformed SSE stream maps to a bounded
 /// `bad_response` error.
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1243,8 +1258,9 @@ fn malformed_stream_maps_to_bad_response() {
 /// adapter-side invention. If refine settles adapter-side `bad_response`
 /// instead, this test flips.
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1282,8 +1298,9 @@ fn schema_mismatched_text_surfaces_as_a_well_formed_reply_for_the_kernel() {
 /// weekly-limit 429 each produce exactly one HTTP request." — on-request,
 /// the success half: one canned success, exactly one captured request.
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1308,8 +1325,9 @@ fn retry_zero_success_makes_exactly_one_http_request() {
 /// weekly-limit 429 each produce exactly one HTTP request." — on-request,
 /// the authentication-failure half.
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1340,8 +1358,9 @@ fn retry_zero_auth_failure_makes_exactly_one_http_request() {
 /// the weekly-limit-429 half (the evidence baseline's exploratory nonzero
 /// retry hazard repeated this exact case; production keeps retry zero).
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1387,8 +1406,9 @@ fn retry_zero_weekly_limit_429_makes_exactly_one_http_request() {
 /// in-process audit hook; the evidence baseline's Python audit hook remains
 /// the strong proof) — this test covers creation, writes, and occurrence.
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
@@ -1519,8 +1539,9 @@ fn canary_checks_show_no_user_vibe_state_and_no_credential_occurrences() {
 /// Requires Windows 8+ nested jobs (the adapter also assigns the helper to
 /// its own job).
 ///
-/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"` then
-/// `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
+/// ON-REQUEST (#[ignore]): setup `"%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python.exe" -m venv "%LOCALAPPDATA%\byleave\vibe-pin"`,
+/// `copy /y "%APPDATA%\uv\python\cpython-3.12-windows-x86_64-none\python*" "%LOCALAPPDATA%\byleave\vibe-pin\Scripts\"` (replaces the two-process launcher shim),
+/// then `"%LOCALAPPDATA%\byleave\vibe-pin\Scripts\python.exe" -m pip install -r crates/by-your-leave-model-vibe/python/requirements.lock`;
 /// run `cargo test -p by-your-leave --test issue123_vibe_loopback -- --ignored`.
 #[cfg(windows)]
 #[test]
