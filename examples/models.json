@@ -13,6 +13,10 @@
     },
     "claude-code": {
       "command": "byleave-model-claude-code"
+    },
+    "vibe": {
+      "command": "byleave-model-vibe",
+      "network": ["api.mistral.ai:443"]
     }
   },
   "services": {
@@ -78,6 +82,20 @@
       "price": {
         "input_micros_per_mtok": 0,
         "output_micros_per_mtok": 0
+      }
+    },
+    "mistral-vibe": {
+      "adapter": "vibe",
+      "settings": {
+        "model": "mistral-large-4-0",
+        "max_tokens": 4096,
+        "python": "C:\\Users\\<you>\\AppData\\Local\\byleave\\vibe-pin\\Scripts\\python.exe",
+        "timeout_s": 120,
+        "api_key_credential": "byleave/vibe"
+      },
+      "price": {
+        "input_micros_per_mtok": 2000000,
+        "output_micros_per_mtok": 6000000
       }
     }
   }
