@@ -27,6 +27,15 @@ qrcode = { version = "0.15.0", default-features = false, features = ["svg"] }
 tiny_http = "=0.12.0"
 uuid = { version = "1.29.3", features = ["v4"] }
 
+# A receive timeout on the listening socket, which the sockets it accepts
+# inherit (#126): tiny_http offers no setting for it, and std none for a
+# listener. Both are already in the workspace's lock.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_Networking_WinSock"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
 [dev-dependencies]
 # Stage C part 4's tests: a data folder for the program's own tests.
 tempfile = "3.27.0"

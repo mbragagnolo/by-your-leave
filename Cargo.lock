@@ -150,6 +150,7 @@ version = "0.18.0"
 dependencies = [
  "by-your-leave",
  "by-your-leave-protocol",
+ "libc",
  "qrcode",
  "rqrr",
  "serde_json",
@@ -157,6 +158,7 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "uuid",
+ "windows",
 ]
 
 [[package]]

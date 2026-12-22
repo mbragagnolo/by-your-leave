@@ -269,7 +269,9 @@ impl Dashboard {
             Some(n) => n.listen,
             None => SocketAddr::from((Ipv4Addr::LOCALHOST, options.port)),
         };
-        let server = tiny_http::Server::http(bind).map_err(|e| format!("listen on {bind}: {e}"))?;
+        let listener = listen(bind).map_err(|e| format!("listen on {bind}: {e}"))?;
+        let server = tiny_http::Server::from_listener(listener, None)
+            .map_err(|e| format!("listen on {bind}: {e}"))?;
         let addr = server
             .server_addr()
             .to_ip()
@@ -722,6 +724,73 @@ fn log_frame(event: &Value) -> String {
 }
 
 // -- requests --------------------------------------------------------------
+
+/// How long the server waits for a connection's next bytes while it reads a
+/// request (#126). A connection that sends nothing, an idle one kept alive
+/// after a request, or one that opens with something other than HTTP (a
+/// browser trying HTTPS first sends a TLS handshake, with no line end for the
+/// server to wait for) is answered `408` or closed after this, so the browser
+/// fails at once instead of waiting, and no worker thread is held. A read
+/// that waits less than this each time is not cut off: the limit is per read,
+/// not on the whole request.
+const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The listening socket, with [`READ_LIMIT`] as its receive timeout, which
+/// every socket it accepts inherits (on Windows and on Linux). tiny_http reads
+/// a request until its line ends, with no limit of its own, and turns a read
+/// that times out into its `408`.
+fn listen(bind: SocketAddr) -> std::io::Result<std::net::TcpListener> {
+    let listener = std::net::TcpListener::bind(bind)?;
+    receive_timeout(&listener, READ_LIMIT)?;
+    Ok(listener)
+}
+
+#[cfg(windows)]
+fn receive_timeout(
+    listener: &std::net::TcpListener,
+    limit: std::time::Duration,
+) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows::Win32::Networking::WinSock::{SO_RCVTIMEO, SOCKET, SOL_SOCKET, setsockopt};
+    let ms = u32::try_from(limit.as_millis()).unwrap_or(u32::MAX);
+    let socket = SOCKET(listener.as_raw_socket() as usize);
+    // SAFETY: the socket is the listener's own and open for this call; the
+    // value is a DWORD of milliseconds, as SO_RCVTIMEO takes on Windows.
+    let r = unsafe { setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, Some(&ms.to_ne_bytes())) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(unix)]
+fn receive_timeout(
+    listener: &std::net::TcpListener,
+    limit: std::time::Duration,
+) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    let tv = libc::timeval {
+        tv_sec: libc::time_t::try_from(limit.as_secs()).unwrap_or(libc::time_t::MAX),
+        tv_usec: libc::suseconds_t::try_from(limit.subsec_micros()).unwrap_or(0),
+    };
+    // SAFETY: the descriptor is the listener's own and open for this call;
+    // the value is a timeval of the size given, as SO_RCVTIMEO takes.
+    let r = unsafe {
+        libc::setsockopt(
+            listener.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_RCVTIMEO,
+            (&raw const tv).cast(),
+            std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+        )
+    };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
 
 type Header = tiny_http::Header;
 
