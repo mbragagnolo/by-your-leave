@@ -208,13 +208,18 @@ Any small Linux server with a public IPv4 address will do. The commands are for 
    sudo ufw enable
    ```
 
-2. **Install Headscale** from the `.deb` on its releases page (github.com/juanfont/headscale/releases), checking the file against the release's checksums:
+   `ufw` may not be on a fresh server image: `sudo apt install ufw unattended-upgrades` first.
+
+2. **Install Headscale** from the `.deb` on its latest stable release (github.com/juanfont/headscale/releases, not an alpha, beta or rc), checking the file against the release's checksums:
 
    ```sh
+   wget https://github.com/juanfont/headscale/releases/download/v<VERSION>/headscale_<VERSION>_linux_amd64.deb
+   wget https://github.com/juanfont/headscale/releases/download/v<VERSION>/checksums.txt
+   sha256sum --ignore-missing -c checksums.txt     # must print "...deb: OK"
    sudo apt install ./headscale_<VERSION>_linux_amd64.deb
    ```
 
-3. **Configure it** in `/etc/headscale/config.yaml`. Set these keys, leave the rest as shipped, then run `sudo systemctl restart headscale`:
+3. **Configure it** in `/etc/headscale/config.yaml`. The shipped file already has every key below: change each where it is rather than adding a second copy, and leave the rest as shipped. Then run `sudo systemctl restart headscale`:
 
    ```yaml
    server_url: https://headscale.example.net
@@ -230,6 +235,8 @@ Any small Linux server with a public IPv4 address will do. The commands are for 
        region_name: "Own relay"
        stun_listen_addr: "0.0.0.0:3478"
        automatically_add_embedded_derp_region: true
+       ipv4: 203.0.113.10       # the server's public IPv4
+       # ipv6: ...              # only if the server's name has an AAAA record
      urls: []                   # Tailscale's relays off
      paths: []
    dns:
@@ -237,7 +244,10 @@ Any small Linux server with a public IPv4 address will do. The commands are for 
      base_domain: mesh.internal
    ```
 
-   With `derp.urls` empty, the clients use only your relay. No vendor is in the path.
+   - With `derp.urls` empty, the clients use only your relay. No vendor is in the path. In the shipped file, `urls:` is followed by a line naming Tailscale's map: comment that line out too.
+   - The shipped `derp.server.ipv4` and `ipv6` are live example addresses, not comments. Left as they are, the clients are told the relay is somewhere it is not.
+   - **To check the file before starting**, run the check as Headscale's own user: `sudo -u headscale headscale configtest`. Run as root, it creates the relay's key file owned by root, and the service then stops at start with "reading private key file: … permission denied". If that happened: `sudo chown -R headscale:headscale /var/lib/headscale`, then restart.
+   - **It works when** `https://headscale.example.net/health` answers `{"status":"pass"}` from outside. The log shows "listening and serving HTTP on: 0.0.0.0:443", and the certificate comes from Let's Encrypt on the first HTTPS request. Headscale renews it by itself through port 80.
 
 4. **Make the one user** the devices belong to:
 
@@ -283,14 +293,19 @@ sudo dpkg-reconfigure -plow unattended-upgrades
 **The phone (Android, no Google components).**
 
 1. Install Tailscale from F-Droid, package `com.tailscale.ipn`: F-Droid builds it from Tailscale's source.
-2. In the app, before signing in, open the menu and choose the alternate server (the item's wording changes between releases). Enter `https://headscale.example.net`.
-3. The app shows a registration key. Register it on the server:
+2. In the app, before signing in, choose the alternate server and enter `https://headscale.example.net`. The item's place changes between releases; in recent ones it is under the settings icon (top right) › **Accounts** › **⋮** › **Use an alternate server**.
+3. The app opens a page on your server with the command that registers the phone. Run it on the server with `sudo` in front and your user's ID. Recent releases (0.29) give:
 
    ```sh
-   sudo headscale nodes register --user <USER-ID> --key <KEY-FROM-THE-PHONE>
+   sudo headscale auth register --auth-id <ID-FROM-THE-PAGE> --user <USER-ID>
    ```
 
+   Older ones gave `headscale nodes register --user <USER-ID> --key <KEY>`. Without `sudo` it fails with "permission denied" on `headscale.sock`.
 4. Check both devices are listed with `sudo headscale nodes list`.
+
+If the phone does not connect:
+- **Android's VPN settings** (Settings › Network & internet › VPN): another VPN app connected, or **Block connections without VPN** turned on, keeps Tailscale from reaching the server to sign in. Leave the block off for Tailscale: it carries only the mesh's traffic.
+- **The app says "Not connected" while the status bar shows the VPN key:** force-stop the app (Settings › Apps › Tailscale › Force stop) and open it again.
 
 ### 3. The network dashboard
 
@@ -310,6 +325,10 @@ New-NetFirewallRule -DisplayName "By Your Leave network dashboard" -Direction In
   -Program "$env:USERPROFILE\.cargo\bin\byleave-dashboard.exe" -Protocol TCP -LocalPort 8123 `
   -LocalAddress 100.64.0.0/10 -RemoteAddress 100.64.0.0/10
 ```
+
+If Windows Security names another firewall product (Settings › Privacy & security › Windows Security › Firewall & network protection), make the same rule there too.
+
+**Open it by its mesh name, not its address:** `http://desk.mesh.internal:8123`. Chrome on Android tries HTTPS first for mesh addresses (`100.x.y.z`), and the dashboard does not answer HTTPS, so the page hangs until it times out (#126). It does not do this for `.internal` names. The name needs **Use Tailscale DNS** on in the phone's Tailscale app. The pairing code already uses the name.
 
 What a paired phone can and cannot do (D-105):
 - **Can:** read the dashboard, chat, enter and cancel goals, answer a role's question, and engage the kill switch.
