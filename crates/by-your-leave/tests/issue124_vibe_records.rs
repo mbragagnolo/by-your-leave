@@ -6,6 +6,12 @@
 //! Written from the brief alone, before the build; the markers are substance,
 //! not wording (the issue121 records convention).
 //!
+//! Updated 2026-12-22 for the refined Done when line 3 (changelog comment on
+//! #124): because the ignored real-model test iterates every model key of
+//! `examples/models.json` when `BYLEAVE_TEST_MODELS` is unset, its default
+//! binding set must exclude the vibe model with a recorded reason — see
+//! `model_contracts_default_binding_set_excludes_the_vibe_model_with_a_recorded_reason`.
+//!
 //! Run alone: `cargo test -p by-your-leave --test issue124_vibe_records`
 
 use by_your_leave_protocol::PROTOCOL_VERSION;
@@ -82,6 +88,120 @@ fn model_contract_builds_the_vibe_package_and_documents_its_credential() {
         text.contains("#[ignore"),
         "model_contract.rs's real-model test lost its `#[ignore]` live marker"
     );
+}
+
+/// Done when (line 3, refined 2026-12-22 — changelog comment on #124):
+/// "Because that test iterates every model key in `examples/models.json` when
+/// `BYLEAVE_TEST_MODELS` is unset, its default binding set **excludes the vibe
+/// model** — a recorded exclusion whose reason is that real-model verification
+/// for vibe is a separate product-owner decision pending hard-budget and
+/// identity approval `[default]`; the exclusion weakens no existing model's
+/// coverage."
+///
+/// Markers are substance, in `model_contract.rs` itself — the file an
+/// on-request `cargo test --test model_contract -- --ignored` run executes:
+/// - the exclusion is written in CODE, not only in a comment: a code line
+///   naming the vibe model sits at a filtering line of the binding selection
+///   (a comment-only "exclusion" would leave the default iteration hazard
+///   open, and an on-request run would still pick the vibe model up);
+/// - the reason is recorded in a comment at the exclusion (or as a
+///   DECISIONS.md row recording the exclusion): real-model verification for
+///   vibe is a separate product-owner decision pending hard-budget and
+///   identity approval;
+/// - guards — the exclusion weakens no existing model's coverage: the default
+///   set still comes from the document's own model keys (`doc["models"]`, not
+///   a hardcoded subset), the explicit `BYLEAVE_TEST_MODELS` override still
+///   stands, and no pre-existing model key is named at a filtering line.
+///
+/// Fails today because `model_contract.rs` names no vibe model anywhere: its
+/// default arm still collects every key of `examples/models.json`.
+#[test]
+fn model_contracts_default_binding_set_excludes_the_vibe_model_with_a_recorded_reason() {
+    let text = read("crates/by-your-leave/tests/model_contract.rs");
+    let code: Vec<&str> = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect();
+    let lower_code: Vec<String> = code.iter().map(|l| l.to_lowercase()).collect();
+    let n = lower_code.len();
+
+    // The selection's filtering mechanics, as substance markers.
+    const MECHANICS: [&str; 8] = [
+        ".filter", "retain", "exclud", "skip", "remov", "omit", "!=", "left out",
+    ];
+
+    // The exclusion is in the code: a line naming the vibe model at a
+    // filtering line (a ±2-line window, so a multi-line closure still counts).
+    let excluded_in_code = n > 0
+        && lower_code.iter().enumerate().any(|(i, l)| {
+            l.contains("vibe") && {
+                let lo = i.saturating_sub(2);
+                let hi = (i + 2).min(n - 1);
+                lower_code[lo..=hi]
+                    .iter()
+                    .any(|w| MECHANICS.iter().any(|m| w.contains(m)))
+            }
+        });
+    assert!(
+        excluded_in_code,
+        "model_contract.rs's default binding selection excludes no vibe model in \\
+         code: an on-request `--ignored` run without BYLEAVE_TEST_MODELS still \\
+         iterates every model key of examples/models.json, vibe's included \\
+         (Done when: \"its default binding set **excludes the vibe model**\")"
+    );
+
+    // The reason is recorded: a comment naming vibe and the product-owner
+    // decision pending hard-budget and identity approval — in model_contract.rs
+    // itself, or as a DECISIONS.md row recording the exclusion.
+    let comments = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_lowercase();
+    let reason_here = comments.contains("vibe")
+        && (comments.contains("product-owner") || comments.contains("product owner"))
+        && (comments.contains("decision")
+            || comments.contains("approval")
+            || comments.contains("pending"))
+        && (comments.contains("budget") || comments.contains("identity"));
+    let decisions = read("docs/DECISIONS.md").to_lowercase();
+    let reason_there = decisions.lines().any(|l| {
+        l.contains("vibe")
+            && l.contains("exclud")
+            && (l.contains("product-owner") || l.contains("product owner"))
+    });
+    assert!(
+        reason_here || reason_there,
+        "the exclusion's reason is recorded nowhere: record, in a model_contract.rs \\
+         comment at the exclusion (or a DECISIONS.md row recording it), that \\
+         real-model verification for vibe is a separate product-owner decision \\
+         pending hard-budget and identity approval (Done when: \"a recorded \\
+         exclusion whose reason is …\")"
+    );
+
+    // Guards: the exclusion weakens no existing model's coverage.
+    let code_text = code.join("\n");
+    assert!(
+        code_text.contains("doc[\"models\"]"),
+        "model_contract.rs's default binding set no longer comes from \\
+         examples/models.json's own model keys: the exclusion must not weaken an \\
+         existing model's coverage by hardcoding a subset"
+    );
+    assert!(
+        code_text.contains("BYLEAVE_TEST_MODELS"),
+        "model_contract.rs lost the explicit BYLEAVE_TEST_MODELS override"
+    );
+    for key in ["claude-opus", "ollama-qwen3", "ollama-llama3"] {
+        let named_at_a_filter = lower_code
+            .iter()
+            .any(|l| l.contains(key) && MECHANICS.iter().any(|m| l.contains(m)));
+        assert!(
+            !named_at_a_filter,
+            "model_contract.rs names the existing model key `{key}` at a filtering \\
+             line: the exclusion must leave every existing model's coverage intact"
+        );
+    }
 }
 
 /// Done when: "`d77_network_declarations.rs` and `invariants.rs` cover the
