@@ -13,8 +13,8 @@
 //!   "python": "<absolute-pinned-python>", "timeout_s": 120 }`.
 //! `model`, `max_tokens` and `python` are required; `python` is an absolute
 //! pinned interpreter whose `requirements.lock` is installed beforehand,
-//! never at call time. `timeout_s` is optional, defaults to 120, and when
-//! present is an integer in 1..=3600.
+//! never at call time. `max_tokens` is an integer in 1..=262144. `timeout_s`
+//! is optional, defaults to 120, and when present is an integer in 1..=3600.
 //!
 //! **This part (#121) is the skeleton.** It validates the call, reads the
 //! `byleave/vibe` credential and builds the launch spec behind an injected
@@ -127,6 +127,9 @@ fn call_api(call: &AdapterCall) -> AdapterReply {
 const DEFAULT_TIMEOUT_S: u64 = 120;
 /// The longest `timeout_s` accepted (#121: an integer in 1..=3600).
 const MAX_TIMEOUT_S: u64 = 3600;
+/// The longest `max_tokens` accepted (#122: an integer in 1..=262144, above
+/// every Mistral context window, so it never binds a legitimate call).
+const MAX_TOKENS_CAP: u64 = 262144;
 /// The fixed Windows Credential Manager entry of this adapter (#121).
 const CREDENTIAL: &str = "byleave/vibe";
 /// The longest key `set-key` stores (#121: 64 KiB).
@@ -308,8 +311,8 @@ impl Settings {
             .ok_or("settings.model is required, a non-empty string")?;
         let max_tokens = s["max_tokens"]
             .as_u64()
-            .filter(|n| *n > 0)
-            .ok_or("settings.max_tokens is required, a positive integer")?;
+            .filter(|n| (1..=MAX_TOKENS_CAP).contains(n))
+            .ok_or("settings.max_tokens must be an integer in 1..=262144")?;
         let python = s["python"]
             .as_str()
             .filter(|p| !p.is_empty())
@@ -509,6 +512,27 @@ mod tests {
         let mut settings = valid_settings();
         settings.as_object_mut().unwrap().remove("max_tokens");
         assert!(Settings::from_value(&settings).is_err());
+    }
+
+    /// Done when (refined 2026-12-22): "`max_tokens` as an integer in
+    /// 1..=262144" — the upper bound #121 left unnamed, above every Mistral
+    /// context window so it never binds a legitimate call.
+    #[test]
+    fn a_max_tokens_above_262144_is_refused() {
+        for bad in [json!(262145u64), json!(1u64 << 40)] {
+            let mut settings = valid_settings();
+            settings["max_tokens"] = bad.clone();
+            assert!(
+                Settings::from_value(&settings).is_err(),
+                "max_tokens {bad} was accepted"
+            );
+        }
+        // The bounds of the named range are accepted.
+        for ok in [1u64, 262144] {
+            let mut settings = valid_settings();
+            settings["max_tokens"] = json!(ok);
+            assert!(Settings::from_value(&settings).is_ok(), "{ok}");
+        }
     }
 
     /// Done when: "`python` [is] required", an absolute path (existence not
