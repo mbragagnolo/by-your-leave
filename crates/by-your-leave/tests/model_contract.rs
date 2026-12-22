@@ -69,7 +69,25 @@ fn bindings() -> (Value, Vec<String>) {
     let doc: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     let names = match std::env::var("BYLEAVE_TEST_MODELS") {
         Ok(list) => list.split(',').map(|s| s.trim().to_owned()).collect(),
-        Err(_) => doc["models"].as_object().unwrap().keys().cloned().collect(),
+        Err(_) => {
+            // #124 [default]: the default set excludes the vibe model
+            // (`mistral-vibe`). This ignored real-model test iterates every
+            // model key of examples/models.json when BYLEAVE_TEST_MODELS is
+            // unset, so once the vibe binding exists an on-request `--ignored`
+            // run would pick it up and attempt a real call. Real-model
+            // verification for vibe is a separate product-owner decision,
+            // pending hard-budget and identity approval; until that decision
+            // is made the vibe model is left out of the default set. The
+            // explicit BYLEAVE_TEST_MODELS override still stands, and no
+            // existing model's coverage is weakened.
+            doc["models"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|name| name.as_str() != "mistral-vibe")
+                .cloned()
+                .collect()
+        }
     };
     (doc, names)
 }
