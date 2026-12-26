@@ -2232,7 +2232,55 @@ impl Kernel {
                 .to_owned();
             return self.fail(event, reason);
         }
+        // A role that keeps repeating the same step waits for the human
+        // (D-122), as work a budget stopped does.
+        if event.event_type == "observation.recorded" {
+            let run = self.state.repeat_run(goal.thread());
+            let pack = self
+                .state
+                .goals
+                .get(&goal.goal_id)
+                .map(|g| g.pack.clone())
+                .unwrap_or_default();
+            if run > 0 && run >= self.state.repeat_limit(&pack) {
+                return self.repeat_hold(event, &role, run);
+            }
+        }
         self.invoke_again(event, &role, goal)
+    }
+
+    /// `role`'s last `run` steps each repeated an earlier step of its task,
+    /// with the same tool, arguments and observation (D-122): the task
+    /// waits for the human, who lets it go on (`continue`, which starts the
+    /// count again) or stops the goal. No answer by the escalation deadline
+    /// stops it (D-36).
+    fn repeat_hold(&mut self, observed: &Event, role: &str, run: u64) -> Result<(), KernelError> {
+        let tool = self
+            .state
+            .action_of
+            .get(&observed.id)
+            .and_then(|a| self.state.actions.get(a))
+            .map(|a| a.tool.clone())
+            .unwrap_or_default();
+        let reason = format!("it repeated the same step {run} times in a row");
+        let question = format!(
+            "`{role}` repeated the same step {run} times in a row: `{tool}`, with the same \
+             arguments and the same result each time. It waits for you. Answer `continue` to \
+             let it go on, or `stop` to stop the goal."
+        );
+        self.append(
+            kernel_event(
+                observed,
+                "escalation.raised",
+                json!({
+                    "question": question,
+                    "options": ["continue", "stop"],
+                    "hold": { "role": role, "reason": reason, "repeat": true },
+                }),
+            )
+            .schema_version(6),
+        )?;
+        Ok(())
     }
 
     /// Whether `rejected` (an `action.rejected`) came from an escalation's
@@ -4727,9 +4775,15 @@ impl Kernel {
             if let Some(g) = self.state.goals.get(&goal.goal_id) {
                 cause.scope = Scope::pack(&g.pack)?;
             }
-            let why = answered.payload["note"]
-                .as_str()
-                .unwrap_or("the human stopped it when a budget ran out");
+            let repeat = answered
+                .caused_by
+                .and_then(|c| self.state.reviews.get(&c))
+                .is_some_and(|r| r.repeat);
+            let why = answered.payload["note"].as_str().unwrap_or(if repeat {
+                "the human stopped it when its role kept repeating the same step"
+            } else {
+                "the human stopped it when a budget ran out"
+            });
             return self.stop_goal(&cause, why);
         }
         let review = answered
@@ -5798,7 +5852,10 @@ impl Kernel {
                     ));
                 }
             }
+            // A repeat hold's `continue` is always taken (D-122): a budget
+            // that refuses then holds the work again on its own.
             if let Some((role, _)) = &r.hold
+                && !r.repeat
                 && answer == "continue"
                 && let Some(g) = r.goal
                 && let Some(raised) = self.log.get(id)?
@@ -6154,6 +6211,8 @@ impl Kernel {
                 id: id.to_string(),
                 kind: if r.need.is_some() {
                     "need".into()
+                } else if r.hold.is_some() && r.repeat {
+                    "repeat".into()
                 } else if r.hold.is_some() {
                     "budget".into()
                 } else if r.sandbox.is_some() {

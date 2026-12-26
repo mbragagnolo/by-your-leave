@@ -94,6 +94,10 @@ pub const DEFAULT_SIGNING_CHALLENGE_S: u64 = 300;
 
 /// D-104: how many days a paired phone may go unused before the dashboard
 /// removes it. For the whole installation only.
+/// How many steps in a row may repeat an earlier step of the same task
+/// before the task is held for the human (D-122). A pack may lower it.
+pub const REPEAT_LIMIT: &str = "repeat_limit";
+pub const DEFAULT_REPEAT_LIMIT: u64 = 3;
 pub const PHONE_IDLE_DAYS: &str = "phone_idle_days";
 pub const DEFAULT_PHONE_IDLE_DAYS: u64 = 30;
 
@@ -183,6 +187,7 @@ pub fn default_value(key: &str) -> Option<Value> {
         BUDGET_SPEND => json!(DEFAULT_BUDGET_SPEND_MICROS),
         BUDGET_CALLS => json!(DEFAULT_BUDGET_MODEL_CALLS),
         BUDGET_ACTIONS => json!(DEFAULT_BUDGET_ACTIONS),
+        REPEAT_LIMIT => json!(DEFAULT_REPEAT_LIMIT),
         _ => return None,
     })
 }
@@ -199,6 +204,13 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
         | OPEN_ROOT_CALLS | OPEN_ROOT_ACTIONS => match value.as_u64() {
             Some(_) => Ok(()),
             None => Err(format!("`{key}` must be a whole number, 0 or more")),
+        },
+        REPEAT_LIMIT => match value.as_u64() {
+            Some(v) if v >= 1 => Ok(()),
+            _ => Err(format!(
+                "`{REPEAT_LIMIT}` must be a whole number, 1 or more: how many steps in a row \
+                 may repeat an earlier one before the task waits for you"
+            )),
         },
         SIGNING_CHALLENGE => match value.as_u64() {
             Some(v) if (1..=86_400).contains(&v) => Ok(()),
@@ -225,7 +237,7 @@ pub fn check_value(key: &str, value: &Value) -> Result<(), String> {
             }
         }
         other => Err(format!(
-            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {SAMPLE_RATE}, {RETENTION_DAYS}, {CLASS3_DELAY}, {SIGNING_CHALLENGE}, {PHONE_IDLE_DAYS}, {TOOL_SANDBOX_MAX_AGE}, {OPEN_ROOT_SPEND}, {OPEN_ROOT_CALLS}, {OPEN_ROOT_ACTIONS}, {CUMULATIVE}<tool> and {RATE}<tool>"
+            "unknown policy key `{other}`; the keys are {THRESHOLD}, {BUDGET_SPEND}, {BUDGET_CALLS}, {BUDGET_ACTIONS}, {DAY_SPEND}, {DAY_CALLS}, {DAY_ACTIONS}, {SAMPLE_RATE}, {REPEAT_LIMIT}, {RETENTION_DAYS}, {CLASS3_DELAY}, {SIGNING_CHALLENGE}, {PHONE_IDLE_DAYS}, {TOOL_SANDBOX_MAX_AGE}, {OPEN_ROOT_SPEND}, {OPEN_ROOT_CALLS}, {OPEN_ROOT_ACTIONS}, {CUMULATIVE}<tool> and {RATE}<tool>"
         )),
     }
 }
@@ -489,6 +501,21 @@ mod tests {
         assert!(check_tightens(THRESHOLD, &json!(3)).is_err());
         assert!(check_tightens(BUDGET_ACTIONS, &json!(100)).is_err());
         assert!(check_tightens("rate.t", &json!(100)).is_ok());
+    }
+
+    /// D-122: `repeat_limit` is a whole number of at least 1, 3 until set,
+    /// and a pack may only lower it.
+    #[test]
+    fn the_repeat_limit_is_at_least_1_and_a_pack_may_only_lower_it() {
+        assert_eq!(default_value(REPEAT_LIMIT), Some(json!(3)));
+        assert!(check_value(REPEAT_LIMIT, &json!(1)).is_ok());
+        assert!(check_value(REPEAT_LIMIT, &json!(5)).is_ok());
+        for bad in [json!(0), json!(-1), json!(2.5), json!("three")] {
+            assert!(check_value(REPEAT_LIMIT, &bad).is_err(), "{bad} was taken");
+        }
+        assert!(check_tightens(REPEAT_LIMIT, &json!(2)).is_ok());
+        let e = check_tightens(REPEAT_LIMIT, &json!(4)).unwrap_err();
+        assert!(e.contains("tighten") && e.contains(REPEAT_LIMIT), "{e}");
     }
 
     /// FR-POL-2: the threshold routes each class. Class 3 is rejected at

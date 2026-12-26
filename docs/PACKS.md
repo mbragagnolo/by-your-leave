@@ -286,8 +286,9 @@ A script in a skill is a tool like any other. It is registered from the skill's 
 | `rate.<tool>` | the most actions with that tool approved in one minute | none |
 | `review.sample_rate` | the share of actions that ran without asking that a person is shown afterwards | 0.05 |
 | `class3.delay_seconds` | how long a signed class 3 approval waits before it runs | 600 |
+| `repeat_limit` | how many steps in a row may each repeat an earlier step of the same task (same tool, arguments and result) before the task waits for a person | 3 |
 
-A budget that runs out holds the goal for a person. A cumulative or rate limit makes the next action wait for a person.
+A budget that runs out holds the goal for a person, and so does a role that keeps repeating the same step (D-122). A cumulative or rate limit makes the next action wait for a person.
 
 The pack may also lower the installation's caps:
 
