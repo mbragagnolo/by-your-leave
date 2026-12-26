@@ -370,31 +370,6 @@ impl HumanRequest {
     ];
 }
 
-#[cfg(test)]
-mod operations_tests {
-    use super::HumanRequest;
-
-    #[test]
-    fn the_list_of_operations_is_every_one_the_kernel_reads() {
-        // serde names every variant it expects when it meets one it does not.
-        let e = serde_json::from_value::<HumanRequest>(serde_json::json!({ "op": "no_such_op" }))
-            .unwrap_err()
-            .to_string();
-        let expected = e
-            .split_once("expected one of ")
-            .unwrap_or_else(|| panic!("{e}"))
-            .1;
-        let mut known: Vec<&str> = expected
-            .split(", ")
-            .map(|s| s.trim().trim_matches('`'))
-            .collect();
-        let mut listed = HumanRequest::OPERATIONS.to_vec();
-        known.sort_unstable();
-        listed.sort_unstable();
-        assert_eq!(listed, known);
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum HumanResponse {
@@ -638,4 +613,29 @@ pub struct PackView {
     /// owner's configuration names it (D-113).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+}
+
+#[cfg(test)]
+mod operations_tests {
+    use super::HumanRequest;
+
+    #[test]
+    fn the_list_of_operations_is_every_one_the_kernel_reads() {
+        // serde names every variant it expects when it meets one it does not.
+        let e = serde_json::from_value::<HumanRequest>(serde_json::json!({ "op": "no_such_op" }))
+            .unwrap_err()
+            .to_string();
+        let expected = e
+            .split_once("expected one of ")
+            .unwrap_or_else(|| panic!("{e}"))
+            .1;
+        let mut known: Vec<&str> = expected
+            .split(", ")
+            .map(|s| s.trim().trim_matches('`'))
+            .collect();
+        let mut listed = HumanRequest::OPERATIONS.to_vec();
+        known.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(listed, known);
+    }
 }
