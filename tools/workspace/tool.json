@@ -1,16 +1,20 @@
 {
   "format": 1,
   "adapter": "workspace",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "command": "byleave-tool-workspace",
   "network": [],
   "tools": [
     {
       "name": "workspace.read",
-      "description": "Read a text file in the workspace. `path` is relative to the workspace folder.",
+      "description": "Read a text file in the workspace. `path` is relative to the workspace folder. To read part of it, give `first_line` (counted from 1) and `lines` (how many); the reply's `total_lines` says how many lines the file has.",
       "input_schema": {
         "type": "object",
-        "properties": { "path": { "type": "string", "minLength": 1 } },
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "first_line": { "type": "integer", "minimum": 1 },
+          "lines": { "type": "integer", "minimum": 1 }
+        },
         "required": ["path"],
         "additionalProperties": false
       },
