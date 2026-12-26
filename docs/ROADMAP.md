@@ -532,7 +532,7 @@ The product owner grouped the rest of the chat track into two releases on 2026-1
 | 0.17.2, two more requests from a distribution | An unroutable need goes to the human (K-13, D-112, amends D-48); the configuration names a pack's project (K-14, D-113). Cut from `main` before the phone release, at the owner's choice (issue #94) | Released, v0.17.2, 2026-12-16 (B-130 to B-132) |
 | 0.17.3, two more requests from a distribution | A sandboxed adapter's image per project (K-15, D-114); an answer's note stays in the role's history (K-16, D-115); and the fixes since 0.17.2 (#82, #83, #87, #88, #99). Cut from `main` before the phone release | Released, v0.17.3, 2026-12-17 (B-138 to B-140) |
 | 0.18.0, the phone's dashboard | Stage C part 4 (D-118, amends D-107); with what `main` holds since 0.17.3: the orchestrator's own budget (K-17, D-116), Mistral's models through `byleave-model-chat` (B-144), and the fixes #107 and #126 | Released, v0.18.0, 2026-12-22 (B-114 to B-117, B-141 to B-146); part 4's manual check made but for the power cut, which is made next on the released kernel (`milestones/CHAT_C.md`) |
-| 0.19.0, notifications and approvals on the phone | Stage D's notifications (FR-NTF-1 to FR-NTF-4); stage F (D-118) | Not built; rests on P-22 and P-21 |
+| 0.19.0, notifications and approvals on the phone | Stage D's notifications (FR-NTF-1 to FR-NTF-4); stage F (D-118) | Not built; notifications settled (D-119), approvals on the phone rest on P-21 |
 | After 0.19.0 | Stage G | Not planned |
 
 | Stage | Content | Requirements | Release |
