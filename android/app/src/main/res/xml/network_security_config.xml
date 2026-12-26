@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The dashboard is reached over the Headscale mesh by plain HTTP (D-103):
+     WireGuard encrypts the traffic, and a mesh address has no certificate. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

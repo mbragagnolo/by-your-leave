@@ -1,0 +1,314 @@
+package net.byyourleave.app
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/**
+ * The phone app's one activity (D-123, #140): the pairing screen, the
+ * dashboard's pages in a WebView, and settings. Its native screens are
+ * named and coloured by the dashboard's design file.
+ */
+class MainActivity : ComponentActivity() {
+    private lateinit var pairings: Pairings
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        pairings = Pairings(this)
+        setContent { App(pairings) }
+    }
+}
+
+@Composable
+private fun App(pairings: Pairings) {
+    var screen by remember { mutableStateOf(Flow.start(pairings.origin, pairings.session)) }
+    var design by remember { mutableStateOf(Designs.parse(pairings.design)) }
+    var settings by remember { mutableStateOf(false) }
+
+    fun happen(h: Happening) {
+        val before = screen
+        val after = Flow.next(before, h)
+        if (after is Screen.Paired && before !is Screen.Paired) pairings.pair(after.origin, after.session)
+        if (after is Screen.Unpaired && before is Screen.Paired) {
+            pairings.forget()
+            WebStorage.getInstance().deleteAllData()
+            settings = false
+        }
+        screen = after
+    }
+
+    // The generic app takes the design of the dashboard it is paired with,
+    // read again at each start (#140).
+    val origin = (screen as? Screen.Paired)?.origin
+    LaunchedEffect(origin) {
+        if (origin != null) {
+            val text = withContext(Dispatchers.IO) { Dashboard.design(origin) }
+            if (text != null) {
+                pairings.design = text
+                design = Designs.parse(text)
+            }
+        }
+    }
+
+    Themed(design) {
+        when (val s = screen) {
+            is Screen.Unpaired -> PairingScreen(design, s.notice) { happen(Happening.Link(it)) }
+            is Screen.Pairing -> PairingPages(s, ::happen)
+            is Screen.Paired ->
+                if (settings) {
+                    SettingsScreen(design, s.origin, onBack = { settings = false }, onForget = { happen(Happening.Forget) })
+                } else {
+                    PagedScreen(design, s, onSettings = { settings = true }, happen = ::happen)
+                }
+        }
+    }
+}
+
+@Composable
+private fun Themed(design: Design, content: @Composable () -> Unit) {
+    val c = design.colors
+    fun k(v: Long) = Color(v.toInt())
+    val scheme = lightColorScheme(
+        primary = k(c.accent),
+        onPrimary = k(c.onAccent),
+        background = k(c.background),
+        onBackground = k(c.text),
+        surface = k(c.background),
+        onSurface = k(c.text),
+        surfaceVariant = k(c.surface),
+        onSurfaceVariant = k(c.muted),
+        outline = k(c.muted),
+        error = k(c.danger),
+    )
+    MaterialTheme(colorScheme = scheme) {
+        Surface(modifier = Modifier.fillMaxSize(), color = scheme.background, content = content)
+    }
+}
+
+@Composable
+private fun PairingScreen(design: Design, notice: String?, onLink: (String) -> Unit) {
+    var typed by remember { mutableStateOf("") }
+    val scan = androidx.activity.compose.rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let(onLink)
+    }
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+    ) {
+        Text(design.name, style = MaterialTheme.typography.headlineMedium)
+        Text("Pair with a computer", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "On the computer's dashboard: Phones, then Add phone. Scan the code it shows, or type its link.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (notice != null) Text(notice, color = MaterialTheme.colorScheme.error)
+        Button(
+            onClick = {
+                scan.launch(
+                    ScanOptions()
+                        .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                        .setPrompt("Scan the code on the computer's screen")
+                        .setBeepEnabled(false),
+                )
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("Scan") }
+        OutlinedTextField(
+            value = typed,
+            onValueChange = { typed = it },
+            label = { Text("Type the link") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedButton(onClick = { onLink(typed) }, enabled = typed.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+            Text("Pair")
+        }
+    }
+}
+
+/** The pairing link loading: the dashboard's redirect pairs, its refusal offers to try again. */
+@Composable
+private fun PairingPages(s: Screen.Pairing, happen: (Happening) -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        if (s.refused) {
+            Row(
+                Modifier.fillMaxWidth().padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("The computer refused this link.", color = MaterialTheme.colorScheme.error)
+                Button(onClick = { happen(Happening.TryAgain) }) { Text("Try again") }
+            }
+        }
+        Pages(url = s.link, origin = s.origin, session = null, happen = happen, modifier = Modifier.weight(1f))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PagedScreen(design: Design, s: Screen.Paired, onSettings: () -> Unit, happen: (Happening) -> Unit) {
+    // Each return to the app, the app's own request says whether the phone
+    // is still paired (#140).
+    var checks by remember { mutableStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { checks++ }
+    LaunchedEffect(checks) {
+        val status = withContext(Dispatchers.IO) { Dashboard.me(s.origin, s.session) }
+        if (status == 401) happen(Happening.Unauthorized)
+    }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(design.name) },
+                actions = { TextButton(onClick = onSettings) { Text("Settings") } },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            )
+        },
+    ) { inner ->
+        Box(Modifier.padding(inner).fillMaxSize()) {
+            Pages(
+                url = "${s.origin}/",
+                origin = s.origin,
+                session = s.session,
+                happen = { h -> if (h is Happening.Visited) checks++ else happen(h) },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsScreen(design: Design, origin: String, onBack: () -> Unit, onForget: () -> Unit) {
+    BackHandler(onBack = onBack)
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings") },
+                navigationIcon = { TextButton(onClick = onBack) { Text("Back") } },
+            )
+        },
+    ) { inner ->
+        Column(Modifier.padding(inner).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(design.name, style = MaterialTheme.typography.titleMedium)
+            Text("Paired with", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(origin)
+            Text(
+                "Forgetting removes the pairing from this phone only. The computer removes it under Phones.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = onForget) { Text("Forget this computer", color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+/**
+ * The dashboard's pages. Only the dashboard's origin loads here; a link
+ * elsewhere opens in the system browser. When paired, the pages find the
+ * session under their localStorage key, `byleave-session`, before they load.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun Pages(url: String, origin: String, session: String?, happen: (Happening) -> Unit, modifier: Modifier) {
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                if (session != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    val script = "localStorage.setItem('byleave-session', ${JSONObject.quote(session)});"
+                    WebViewCompat.addDocumentStartJavaScript(this, script, setOf(origin))
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        val target = request.url.toString()
+                        if (Links.sameOrigin(target, origin)) return false
+                        if (request.isForMainFrame) {
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                // No browser on this profile: the link is not followed.
+                            }
+                        }
+                        return true
+                    }
+
+                    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                        happen(Happening.Visited(url))
+                    }
+
+                    override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                        happen(Happening.Visited(url))
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView,
+                        request: WebResourceRequest,
+                        response: WebResourceResponse,
+                    ) {
+                        if (!request.isForMainFrame) return
+                        if (response.statusCode == 401) happen(Happening.Unauthorized)
+                        if (response.statusCode >= 400) happen(Happening.Refused(response.statusCode))
+                    }
+                }
+                loadUrl(url)
+            }
+        },
+    )
+}
