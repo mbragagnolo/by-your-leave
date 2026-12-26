@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "By Your Leave",
+  "colors": {
+    "background": "#ffffff",
+    "surface": "#f4f4f5",
+    "text": "#18181b",
+    "muted": "#888888",
+    "accent": "#1d4ed8",
+    "on_accent": "#ffffff",
+    "danger": "#b91c1c"
+  }
+}
