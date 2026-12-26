@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -180,7 +181,9 @@ private fun PairingScreen(design: Design, notice: String?, onLink: (String) -> U
 /** The pairing link loading: the dashboard's redirect pairs, its refusal offers to try again. */
 @Composable
 private fun PairingPages(s: Screen.Pairing, happen: (Happening) -> Unit) {
-    Column(Modifier.fillMaxSize()) {
+    // The app draws edge to edge: kept clear of the system bars, which take
+    // the taps over them.
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         if (s.refused) {
             Row(
                 Modifier.fillMaxWidth().padding(12.dp),
