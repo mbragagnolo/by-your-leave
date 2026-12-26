@@ -377,7 +377,7 @@ function daysTable(days) {
 
 // A pending escalation, drawn from its kind and its fields. Its options are
 // offered as buttons; choosing one hands it to `byleave` (D-94).
-const KINDS = { action: 'An action waits for your approval', question: 'A role asks you', review: 'Work failed its checks', task_failed: 'A task failed', need: 'A need no pack could meet' };
+const KINDS = { action: 'An action waits for your approval', question: 'A role asks you', review: 'Work failed its checks', task_failed: 'A task failed', need: 'A need no pack could meet', repeat: 'A role keeps repeating the same step' };
 const QUOTING = ['review', 'task_failed'];
 
 function card(e) {
