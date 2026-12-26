@@ -1511,6 +1511,19 @@ impl State {
     }
 
     /// The action whose chain `cause` belongs to; records `id` in that chain.
+    /// The action an undo names (D-120): given by its `action.proposed`
+    /// event, its `action.approved` one or its `action.executed` one. Any
+    /// other event of an action names none.
+    pub fn undo_action(&self, id: EventId) -> Option<EventId> {
+        if self.actions.contains_key(&id) {
+            return Some(id);
+        }
+        let action = *self.action_of.get(&id)?;
+        let a = self.actions.get(&action)?;
+        let names = a.approved.as_ref().is_some_and(|(e, _)| *e == id) || a.executed == Some(id);
+        names.then_some(action)
+    }
+
     fn action_mut(&mut self, cause: EventId, id: EventId) -> Option<&mut ActionState> {
         let action = *self.action_of.get(&cause)?;
         self.action_of.insert(id, action);
@@ -2008,5 +2021,63 @@ mod tests {
         );
         let s = State::replay(&[goal, writer, need.clone(), invoked, held, answered.clone()]);
         assert_eq!(s.need_of_trigger(answered.id), Some(need.id));
+    }
+
+    /// D-120: an undo may name an action by its proposal, its approval or
+    /// its execution, and by nothing else of it.
+    #[test]
+    fn an_undo_names_an_action_by_its_proposal_approval_or_execution() {
+        let root = GoalId::new();
+        let invoked = after(
+            Some(EventId::new()),
+            "role.invoked",
+            "notes",
+            root,
+            json!({ "role": "writer", "attempt": 1 }),
+        );
+        let proposed = after(
+            Some(invoked.id),
+            "action.proposed",
+            "notes",
+            root,
+            json!({ "tool": "t", "arguments": {} }),
+        );
+        let p = proposed.id;
+        let classified = after(
+            Some(p),
+            "action.classified",
+            "notes",
+            root,
+            json!({ "class": 1, "basis": "b" }),
+        );
+        let approved = after(
+            Some(classified.id),
+            "action.approved",
+            "notes",
+            root,
+            json!({ "by": "policy" }),
+        );
+        let executed = after(
+            Some(approved.id),
+            "action.executed",
+            "notes",
+            root,
+            json!({}),
+        );
+        let observed = after(
+            Some(executed.id),
+            "observation.recorded",
+            "notes",
+            root,
+            json!({ "content": "h" }),
+        );
+        let ids = (classified.id, approved.id, executed.id, observed.id);
+        let s = State::replay(&[invoked, proposed, classified, approved, executed, observed]);
+        assert_eq!(s.undo_action(p), Some(p));
+        assert_eq!(s.undo_action(ids.1), Some(p));
+        assert_eq!(s.undo_action(ids.2), Some(p));
+        assert_eq!(s.undo_action(ids.0), None);
+        assert_eq!(s.undo_action(ids.3), None);
+        assert_eq!(s.undo_action(EventId::new()), None);
     }
 }

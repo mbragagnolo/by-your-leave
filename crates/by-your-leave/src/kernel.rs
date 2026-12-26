@@ -5614,13 +5614,13 @@ impl Kernel {
     /// kill switch is engaged. Logged as `action.undone`, from the human.
     fn undo(&mut self, action: &str) -> Result<Value, KernelError> {
         let bad = |m: String| KernelError::Config(m);
-        let id: EventId = action.parse().map_err(|_| bad("not an action id".into()))?;
-        let a = self
+        let given: EventId = action.parse().map_err(|_| bad("not an action id".into()))?;
+        // The proposal, the approval or the execution names the action (D-120).
+        let id = self
             .state
-            .actions
-            .get(&id)
-            .cloned()
+            .undo_action(given)
             .ok_or_else(|| bad("no action with that id".into()))?;
+        let a = self.state.actions[&id].clone();
         if a.undone.is_some() {
             return Err(bad("that action is already undone".into()));
         }

@@ -409,10 +409,13 @@ impl Kernel {
                 Ok(json!({ "scope": scope.as_str(), "key": key, "old": old, "new": value }))
             }
             HumanRequest::Undo { action } => {
+                // The subject names the proposal however the action was
+                // given (D-120), so what is signed does not change.
                 let a = id(action, "an action")?;
-                if !self.state.actions.contains_key(&a) {
-                    return Err(format!("there is no action {action}"));
-                }
+                let a = self
+                    .state
+                    .undo_action(a)
+                    .ok_or_else(|| format!("there is no action {action}"))?;
                 self.subject_event(a)
             }
             HumanRequest::LoadPack { name } => {

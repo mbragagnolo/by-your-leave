@@ -28,6 +28,8 @@
 //!     Reopen a closed root, setting its budgets again; one left out keeps
 //!     its value.
 //! byleave undo --data DIR ACTION
+//!     ACTION: the id of the action's proposal, approval or execution
+//!     (D-120).
 //!     Undo an executed action, within its tool's undo window (FR-ACT-8).
 //! byleave status --data DIR
 //! byleave escalations --data DIR [--raw]
@@ -215,6 +217,7 @@ const USAGE: &str = "usage:
   byleave close --data DIR ROOT [--reason TEXT]
   byleave reopen --data DIR ROOT [--spend-micros N] [--model-calls N] [--actions N]
   byleave undo --data DIR ACTION
+      ACTION: the id of the action's proposal, approval or execution.
   byleave status --data DIR
   byleave escalations --data DIR [--raw]
   byleave answer --data DIR ID ANSWER [--note TEXT]
