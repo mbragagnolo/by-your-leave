@@ -6,7 +6,7 @@
 //! is assembled from here and from the log.
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 use uuid::Uuid;
@@ -43,6 +43,9 @@ pub struct State {
     pub reviews: BTreeMap<EventId, ReviewState>,
     /// Actions, questions, work and checks per thread, in log order.
     pub steps: BTreeMap<Uuid, Vec<EventId>>,
+    /// Per thread, the steps seen (tool, arguments and observation) and
+    /// how many in a row have repeated an earlier one (D-122).
+    pub repeats: BTreeMap<Uuid, Repeats>,
     /// Work products, by their `work.produced` event: the role and output hash.
     pub works: BTreeMap<EventId, (String, String)>,
     /// The latest work per thread.
@@ -328,6 +331,9 @@ pub struct ReviewState {
     /// For work a budget stopped (B-84): the role to invoke again on
     /// `continue`, and why it stopped.
     pub hold: Option<(String, String)>,
+    /// The hold is for a role that kept repeating itself (D-122), not a
+    /// budget.
+    pub repeat: bool,
     /// For an approved action held because the tool sandbox is unavailable
     /// (P-26): the action, by its `action.proposed`.
     pub sandbox: Option<EventId>,
@@ -338,6 +344,15 @@ pub struct ReviewState {
     /// routing, which its invocation on `continue` routes (D-116).
     pub held_need: Option<EventId>,
     pub answered: Option<(EventId, String)>,
+}
+
+/// A thread's steps, for spotting a role that repeats itself (D-122).
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Repeats {
+    /// Each step seen: its tool, arguments and observation, as one key.
+    pub seen: BTreeSet<String>,
+    /// How many steps in a row each repeated an earlier one.
+    pub run: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1067,6 +1082,11 @@ impl State {
                 if let Some(a) = sandbox {
                     self.action_of.insert(e.id, a);
                 }
+                // A repeat hold starts its thread's count again (D-122).
+                let repeat = p["hold"]["repeat"] == json!(true);
+                if repeat && let Some(g) = e.goal {
+                    self.repeats.entry(g.thread()).or_default().run = 0;
+                }
                 let hold = p["hold"]["role"].as_str().map(|r| {
                     (
                         r.to_owned(),
@@ -1135,6 +1155,7 @@ impl State {
                         options,
                         failed_task,
                         hold,
+                        repeat,
                         sandbox,
                         need,
                         held_need,
@@ -1205,6 +1226,22 @@ impl State {
                     "action.executed" => a.executed = Some(id),
                     "action.failed" => a.failed = Some((id, text("error"))),
                     _ => a.observation = Some((id, text("content"))),
+                }
+                // A role's step, executed and observed (D-122): does it
+                // repeat an earlier step of its thread? A check the kernel
+                // runs on work is no role's step.
+                if e.event_type == "observation.recorded"
+                    && let Some(g) = e.goal
+                    && let Some(a) = self.action_of.get(&id).and_then(|a| self.actions.get(a))
+                    && a.criterion.is_none()
+                {
+                    let key = json!([a.tool, a.arguments, text("content")]).to_string();
+                    let r = self.repeats.entry(g.thread()).or_default();
+                    if r.seen.insert(key) {
+                        r.run = 0;
+                    } else {
+                        r.run += 1;
+                    }
                 }
             }
             "policy.changed" if p["goal"].is_string() => {
@@ -1608,6 +1645,19 @@ impl State {
             .unwrap_or(DEFAULT_TOOL_SANDBOX_MAX_AGE_S)
     }
 
+    /// How many steps in a row of `thread` have each repeated an earlier
+    /// step of it (D-122), counted again from 0 after a repeat hold.
+    pub fn repeat_run(&self, thread: Uuid) -> u64 {
+        self.repeats.get(&thread).map_or(0, |r| r.run)
+    }
+
+    /// The repeat limit in force for a pack (D-122).
+    pub fn repeat_limit(&self, scope: &str) -> u64 {
+        self.policy_value(scope, crate::policy::REPEAT_LIMIT)
+            .and_then(|v| v.as_u64())
+            .unwrap_or(crate::policy::DEFAULT_REPEAT_LIMIT)
+    }
+
     /// The escalation threshold in force for a pack (FR-POL-2).
     pub fn threshold(&self, scope: &str) -> u8 {
         self.policy_value(scope, crate::policy::THRESHOLD)
@@ -2008,5 +2058,97 @@ mod tests {
         );
         let s = State::replay(&[goal, writer, need.clone(), invoked, held, answered.clone()]);
         assert_eq!(s.need_of_trigger(answered.id), Some(need.id));
+    }
+
+    /// D-122: a step repeats when its tool, arguments and observation match
+    /// an earlier step of the same thread; a new step ends the run; a
+    /// failed action is no step; a repeat hold starts the count again.
+    #[test]
+    fn a_thread_counts_its_steps_in_a_row_that_repeat_an_earlier_one() {
+        let root = GoalId::new();
+        let mut events = Vec::new();
+        let step = |events: &mut Vec<Event>, tool: &str, seen: Option<&str>| {
+            let invoked = after(
+                Some(EventId::new()),
+                "role.invoked",
+                "notes",
+                root,
+                json!({ "role": "w", "attempt": 1 }),
+            );
+            let proposed = after(
+                Some(invoked.id),
+                "action.proposed",
+                "notes",
+                root,
+                json!({ "tool": tool, "arguments": { "a": 1 } }),
+            );
+            let approved = after(
+                Some(proposed.id),
+                "action.approved",
+                "notes",
+                root,
+                json!({ "by": "policy" }),
+            );
+            let executed = after(
+                Some(approved.id),
+                "action.executed",
+                "notes",
+                root,
+                json!({}),
+            );
+            let last = match seen {
+                Some(h) => after(
+                    Some(executed.id),
+                    "observation.recorded",
+                    "notes",
+                    root,
+                    json!({ "content": h }),
+                ),
+                None => after(
+                    Some(approved.id),
+                    "action.failed",
+                    "notes",
+                    root,
+                    json!({ "error": "x" }),
+                ),
+            };
+            let tail: Vec<Event> = if seen.is_some() {
+                vec![executed, last]
+            } else {
+                vec![last]
+            };
+            events.extend([invoked, proposed, approved]);
+            events.extend(tail);
+        };
+        let run = |events: &[Event]| State::replay(events).repeat_run(root.0);
+        step(&mut events, "a", Some("h1"));
+        assert_eq!(run(&events), 0);
+        step(&mut events, "a", Some("h1"));
+        step(&mut events, "a", Some("h1"));
+        assert_eq!(run(&events), 2);
+        step(&mut events, "a", None);
+        assert_eq!(run(&events), 2, "a failed action is no step");
+        step(&mut events, "b", Some("h1"));
+        assert_eq!(run(&events), 0, "a new step ends the run");
+        step(&mut events, "a", Some("h1"));
+        step(&mut events, "b", Some("h1"));
+        assert_eq!(run(&events), 2, "alternating counts");
+        step(&mut events, "a", Some("h2"));
+        assert_eq!(run(&events), 0, "another observation is a new step");
+        step(&mut events, "a", Some("h2"));
+        assert_eq!(run(&events), 1);
+        events.push(after(
+            None,
+            "escalation.raised",
+            "notes",
+            root,
+            json!({
+                "question": "q", "options": ["continue", "stop"],
+                "hold": { "role": "w", "reason": "r", "repeat": true },
+            }),
+        ));
+        assert_eq!(run(&events), 0, "a repeat hold starts the count again");
+        step(&mut events, "a", Some("h2"));
+        assert_eq!(run(&events), 1, "still compared with steps before the hold");
     }
 }

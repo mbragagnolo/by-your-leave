@@ -92,6 +92,7 @@ pub(crate) const KERNEL_SCHEMAS: &[(&str, u32, &str)] = kernel_schemas![
     ("escalation.raised", 3),
     ("escalation.raised", 4),
     ("escalation.raised", 5),
+    ("escalation.raised", 6),
     ("escalation.answered", 1),
     ("escalation.answered", 2),
     ("policy.changed", 1),
