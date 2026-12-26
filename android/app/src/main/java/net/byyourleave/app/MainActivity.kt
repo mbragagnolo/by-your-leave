@@ -160,7 +160,8 @@ private fun PairingScreen(design: Design, notice: String?, onLink: (String) -> U
                     ScanOptions()
                         .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                         .setPrompt("Scan the code on the computer's screen")
-                        .setBeepEnabled(false),
+                        .setBeepEnabled(false)
+                        .setOrientationLocked(false),
                 )
             },
             modifier = Modifier.fillMaxWidth(),
