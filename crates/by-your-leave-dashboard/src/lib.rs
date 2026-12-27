@@ -1585,6 +1585,8 @@ const BUILT_IN: &[(&str, &str)] = &[
     ("index.html", include_str!("../pages/index.html")),
     ("app.js", include_str!("../pages/app.js")),
     ("app.css", include_str!("../pages/app.css")),
+    // The design file the phone app is named and coloured by (D-123, #140).
+    ("design.json", include_str!("../pages/design.json")),
 ];
 
 fn content_type(name: &str) -> &'static str {
@@ -1613,17 +1615,32 @@ fn page_file(path: &str) -> Option<PathBuf> {
     Some(p.to_path_buf())
 }
 
+/// A built-in page's file, by its name.
+fn built_in(name: &str) -> Option<Vec<u8>> {
+    BUILT_IN
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, text)| text.as_bytes().to_vec())
+}
+
+/// Files a folder of pages may leave out, the built-in one standing in:
+/// the design file (#140), so a distribution that has none still names and
+/// colours the phone app.
+const DEFAULTED: &[&str] = &["design.json"];
+
 fn page(shared: &Shared, path: &str) -> Answer {
     let Some(file) = page_file(path) else {
         return refuse(404, "no such page");
     };
     let name = file.to_string_lossy().replace('\\', "/");
     let body = match &shared.pages {
-        Some(dir) => std::fs::read(dir.join(&file)).ok(),
-        None => BUILT_IN
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, text)| text.as_bytes().to_vec()),
+        Some(dir) => std::fs::read(dir.join(&file)).ok().or_else(|| {
+            DEFAULTED
+                .contains(&name.as_str())
+                .then(|| built_in(&name))
+                .flatten()
+        }),
+        None => built_in(&name),
     };
     match body {
         Some(body) => answer(200, content_type(&name), body),
@@ -1709,6 +1726,34 @@ fn write_settings(shared: &Shared, path: &Path, request: &mut tiny_http::Request
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #140: the built-in design file is version 1, named "By Your
+    /// Leave", with all seven colours as `#rrggbb`, so the generic app has
+    /// a whole theme even with no distribution's file.
+    #[test]
+    fn the_built_in_design_file_names_every_colour() {
+        let text = built_in("design.json").expect("a built-in design.json");
+        let v: Value = serde_json::from_slice(&text).unwrap();
+        assert_eq!(v["version"], 1);
+        assert_eq!(v["name"], "By Your Leave");
+        for c in [
+            "background",
+            "surface",
+            "text",
+            "muted",
+            "accent",
+            "on_accent",
+            "danger",
+        ] {
+            let colour = v["colors"][c].as_str().unwrap_or_default();
+            assert!(
+                colour.len() == 7
+                    && colour.starts_with('#')
+                    && colour[1..].bytes().all(|b| b.is_ascii_hexdigit()),
+                "{c}: {colour:?}"
+            );
+        }
+    }
 
     /// D-111: the settings file is never served as a page.
     #[test]
