@@ -14,7 +14,9 @@
 //! held for the whole call, one commit per action, undo by `git revert`.
 //!
 //! Tools:
-//! - `workspace.read {path}`, `workspace.list {path?}`: class 0.
+//! - `workspace.read {path, first_line?, lines?}`, `workspace.list {path?}`:
+//!   class 0. A read may ask for a range of lines (D-121); every read says
+//!   how many lines the file has.
 //! - `workspace.write {path, content}`, `workspace.delete {path}`: class 1
 //!   when git can bring the previous state back, which is checked for each
 //!   action (`classify`): a new file, or a tracked file with no uncommitted
@@ -488,11 +490,20 @@ impl Workspace {
                     ));
                 }
                 let bytes = std::fs::read(&abs).map_err(|e| format!("{rel}: {e}"))?;
-                Ok(json!({
+                let (first, count) = (args["first_line"].as_u64(), args["lines"].as_u64());
+                let (range, total, first_line, lines) = line_range(&bytes, first, count);
+                let part = &bytes[range];
+                let mut reply = json!({
                     "path": rel,
-                    "bytes": bytes.len(),
-                    "content": String::from_utf8_lossy(&bytes),
-                }))
+                    "bytes": part.len(),
+                    "content": String::from_utf8_lossy(part),
+                    "total_lines": total,
+                });
+                if first.is_some() || count.is_some() {
+                    reply["first_line"] = json!(first_line);
+                    reply["lines"] = json!(lines);
+                }
+                Ok(reply)
             }
             "workspace.list" => {
                 let path = args["path"].as_str().unwrap_or(".");
@@ -546,6 +557,36 @@ impl Workspace {
     }
 }
 
+/// The lines of `bytes` a read asks for (D-121): from `first` (1-based,
+/// default 1), `count` of them (default to the end). Lines end at `\n`,
+/// which stays with its line; a last line with no `\n` counts, and an
+/// empty file has none. Gives the byte range of those lines, how many
+/// lines the file has, the first line asked for, and how many came back.
+fn line_range(
+    bytes: &[u8],
+    first: Option<u64>,
+    count: Option<u64>,
+) -> (std::ops::Range<usize>, u64, u64, u64) {
+    // Where each line starts, and the end of the file.
+    let mut starts = vec![0];
+    starts.extend(
+        bytes
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\n')
+            .map(|(i, _)| i + 1),
+    );
+    if starts.last() == Some(&bytes.len()) {
+        starts.pop();
+    }
+    let total = starts.len() as u64;
+    let first = first.unwrap_or(1).max(1);
+    let from = (first - 1).min(total);
+    let to = count.map_or(total, |n| from.saturating_add(n).min(total));
+    let at = |line: u64| starts.get(line as usize).copied().unwrap_or(bytes.len());
+    (at(from)..at(to), total, first, to - from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,6 +612,29 @@ mod tests {
         ws.classify(tool, &json!({ "path": path, "content": "x" }))
             .unwrap()
             .0
+    }
+
+    fn cut(text: &str, first: Option<u64>, count: Option<u64>) -> (String, u64, u64, u64) {
+        let (r, total, f, n) = line_range(text.as_bytes(), first, count);
+        (text[r].to_owned(), total, f, n)
+    }
+
+    /// D-121: a range of lines, each with its own ending.
+    #[test]
+    fn a_range_cuts_whole_lines_with_their_endings() {
+        let t = "a\nb\r\nc\nd";
+        assert_eq!(cut(t, None, None), (t.to_owned(), 4, 1, 4));
+        assert_eq!(cut(t, Some(2), Some(2)), ("b\r\nc\n".to_owned(), 4, 2, 2));
+        assert_eq!(cut(t, Some(4), None), ("d".to_owned(), 4, 4, 1));
+        assert_eq!(cut(t, None, Some(1)), ("a\n".to_owned(), 4, 1, 1));
+        assert_eq!(cut(t, Some(3), Some(9)), ("c\nd".to_owned(), 4, 3, 2));
+    }
+
+    #[test]
+    fn past_the_end_and_empty_files_give_no_lines() {
+        assert_eq!(cut("a\nb\n", Some(3), Some(1)), (String::new(), 2, 3, 0));
+        assert_eq!(cut("", None, None), (String::new(), 0, 1, 0));
+        assert_eq!(cut("x", None, None), ("x".to_owned(), 1, 1, 1));
     }
 
     /// FR-ACT-5: the class follows the worst plausible outcome of the arguments.

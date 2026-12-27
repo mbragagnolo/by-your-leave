@@ -16,4 +16,7 @@ by-your-leave-protocol.workspace = true
 serde_json = "1.0.154"
 
 [dev-dependencies]
+# The functional tests judge arguments against `tools/workspace/tool.json`
+# with the JSON Schema library and draft the kernel uses (issue #136).
+jsonschema = { version = "0.63.1", default-features = false }
 tempfile = "3.27.0"
