@@ -9,6 +9,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.util.UUID
 
@@ -70,6 +71,16 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
      */
     @Volatile var readsFail = false
 
+    /**
+     * Keep each connection alive after a read is answered, as the real
+     * server (tiny_http) does, with its per-read limit (`READ_LIMIT`, 5 s,
+     * `lib.rs` `listen`, #126): a connection that sends nothing for this
+     * long is answered `408 Request Timeout`, unasked, and closed. Null
+     * (the default): every answer says `Connection: close` and closes its
+     * connection. Set it before the app connects.
+     */
+    @Volatile var keepAliveIdleMs: Long? = null
+
     private val log = mutableListOf<JSONObject>()
     private var seq = 100L
     private val goals = linkedMapOf<String, JSONObject>()
@@ -77,6 +88,7 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
     private val streams = mutableListOf<Open>()
     private val attempts = mutableListOf<Attempt>()
     private val requests = mutableListOf<String>()
+    private val timeouts = mutableListOf<Long>()
     private var removed = false
     private val hanging = mutableListOf<Socket>()
 
@@ -381,6 +393,9 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
     /** Each request's method and path, in order. */
     fun requests(): List<String> = synchronized(lock) { requests.toList() }
 
+    /** When an idle kept-alive connection was answered 408 ([keepAliveIdleMs]). */
+    fun timeouts(): List<Long> = synchronized(lock) { timeouts.toList() }
+
     override fun close() {
         cut()
         synchronized(lock) {
@@ -433,28 +448,17 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
     private fun handle(c: Socket) {
         try {
             val input = BufferedInputStream(c.getInputStream())
-            val r = readRequest(input) ?: return c.close()
-            synchronized(lock) { requests += "${r.method} ${r.path}" }
-            val out = c.getOutputStream()
-            val authorized = r.headers["authorization"] == "Bearer $session" && !synchronized(lock) { removed }
-            when {
-                r.path == "/design.json" -> answer(out, 200, design())
-                !r.path.startsWith("/api/") -> answer(out, 404, JSONObject().put("error", "no such page"))
-                r.method == "GET" && r.path == "/api/events" -> {
-                    val mode = if (!authorized) StreamMode.UNAUTHORIZED else streamMode
-                    synchronized(lock) { attempts += Attempt(System.currentTimeMillis(), mode) }
-                    when (mode) {
-                        StreamMode.DROP -> c.close()
-                        StreamMode.UNAUTHORIZED -> answer(out, 401, JSONObject().put("error", "not paired"))
-                        StreamMode.ACCEPT -> return stream(c, out)
-                        StreamMode.HANG -> return hang(c)
-                    }
-                }
-                !authorized -> answer(out, 401, JSONObject().put("error", "not paired"))
-                readsFail && r.path in READS -> answer(out, 503, JSONObject().put("error", "no kernel serves this folder").put("connected", false))
-                else -> route(r, out)
+            while (true) {
+                val idle = keepAliveIdleMs
+                if (idle != null) c.soTimeout = idle.toInt()
+                val r = try {
+                    readRequest(input)
+                } catch (_: SocketTimeoutException) {
+                    return timedOut(c)
+                } ?: return c.close()
+                // Answered and still open: kept alive for the next request.
+                if (!respond(c, r, keepAlive = idle != null && r.headers["connection"]?.lowercase() != "close")) return
             }
-            c.close()
         } catch (_: Exception) {
             try {
                 c.close()
@@ -463,27 +467,106 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
         }
     }
 
-    private fun route(r: Request, out: OutputStream) {
+    /**
+     * What tiny_http does when a read of a request times out: it writes
+     * `408` with no body and drops the connection (`client.rs`). The phone
+     * meets that over a network as the 408's bytes and then the end of the
+     * connection, so this sends the end (FIN) and drains what the client
+     * still sends, instead of a close that loopback would turn into a reset
+     * before the client reads the 408.
+     */
+    private fun timedOut(c: Socket) {
+        synchronized(lock) { timeouts += System.currentTimeMillis() }
+        val head = "HTTP/1.1 408 Request Timeout\r\n" +
+            "Server: tiny-http (Rust)\r\n" +
+            "Date: ${httpDate()}\r\n" +
+            "Content-Length: 0\r\n\r\n"
+        try {
+            c.getOutputStream().apply {
+                write(head.toByteArray(Charsets.UTF_8))
+                flush()
+            }
+            c.shutdownOutput()
+            c.soTimeout = 10_000
+            val input = c.getInputStream()
+            while (input.read() >= 0) {
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            c.close()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun httpDate(): String {
+        val f = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", java.util.Locale.US)
+        f.timeZone = java.util.TimeZone.getTimeZone("GMT")
+        return f.format(java.util.Date())
+    }
+
+    /**
+     * Answer [r] on [c]. True when the connection is kept alive for another
+     * request; false when it was closed, or handed to the stream.
+     */
+    private fun respond(c: Socket, r: Request, keepAlive: Boolean): Boolean {
+        synchronized(lock) { requests += "${r.method} ${r.path}" }
+        val out = c.getOutputStream()
+        val authorized = r.headers["authorization"] == "Bearer $session" && !synchronized(lock) { removed }
+        when {
+            r.path == "/design.json" -> answer(keepAlive, out, 200, design())
+            !r.path.startsWith("/api/") -> answer(keepAlive, out, 404, JSONObject().put("error", "no such page"))
+            r.method == "GET" && r.path == "/api/events" -> {
+                val mode = if (!authorized) StreamMode.UNAUTHORIZED else streamMode
+                synchronized(lock) { attempts += Attempt(System.currentTimeMillis(), mode) }
+                // The per-read limit is on reading a request: the stream's
+                // reads only watch for the client going.
+                c.soTimeout = 0
+                when (mode) {
+                    StreamMode.DROP -> c.close()
+                    StreamMode.UNAUTHORIZED -> answer(out, 401, JSONObject().put("error", "not paired"))
+                    StreamMode.ACCEPT -> {
+                        stream(c, out)
+                        return false
+                    }
+                    StreamMode.HANG -> {
+                        hang(c)
+                        return false
+                    }
+                }
+                c.close()
+                return false
+            }
+            !authorized -> answer(keepAlive, out, 401, JSONObject().put("error", "not paired"))
+            readsFail && r.path in READS -> answer(keepAlive, out, 503, JSONObject().put("error", "no kernel serves this folder").put("connected", false))
+            else -> route(r, out, keepAlive)
+        }
+        if (keepAlive) return true
+        c.close()
+        return false
+    }
+
+    private fun route(r: Request, out: OutputStream, keepAlive: Boolean) {
         val get = r.method == "GET"
         when {
-            get && r.path == "/api/me" -> answer(out, 200, JSONObject().put("decisions", false).put("phone", "pixel"))
-            r.method == "POST" && r.path == "/api/reconnect" -> answer(out, 202, JSONObject().put("connected", true))
-            get && r.path == "/api/status" -> answer(out, 200, status())
+            get && r.path == "/api/me" -> answer(keepAlive, out, 200, JSONObject().put("decisions", false).put("phone", "pixel"))
+            r.method == "POST" && r.path == "/api/reconnect" -> answer(keepAlive, out, 202, JSONObject().put("connected", true))
+            get && r.path == "/api/status" -> answer(keepAlive, out, 200, status())
             get && r.path == "/api/tree" -> {
                 val goal = r.query["goal"]
                 when {
-                    goal == null -> answer(out, 400, JSONObject().put("error", "which goal: `goal=`"))
+                    goal == null -> answer(keepAlive, out, 400, JSONObject().put("error", "which goal: `goal=`"))
                     else -> synchronized(lock) { goals[goal]?.let { tree(it.getString("id")) } }
-                        ?.let { answer(out, 200, it) }
-                        ?: answer(out, 400, JSONObject().put("error", "there is no goal $goal"))
+                        ?.let { answer(keepAlive, out, 200, it) }
+                        ?: answer(keepAlive, out, 400, JSONObject().put("error", "there is no goal $goal"))
                 }
             }
-            get && r.path == "/api/search" -> answer(out, 200, search(r.query))
+            get && r.path == "/api/search" -> answer(keepAlive, out, 200, search(r.query))
             get && r.path == "/api/trace" -> {
                 val t = r.query["event"]?.let { trace(it) }
-                if (t != null) answer(out, 200, t) else answer(out, 400, JSONObject().put("error", "there is no event"))
+                if (t != null) answer(keepAlive, out, 200, t) else answer(keepAlive, out, 400, JSONObject().put("error", "there is no event"))
             }
-            else -> answer(out, 404, JSONObject().put("error", "no such route"))
+            else -> answer(keepAlive, out, 404, JSONObject().put("error", "no such route"))
         }
     }
 
@@ -583,14 +666,18 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
         JSONObject().put("event", e).put("causes", JSONArray(causes)).put("effects", effects(id)).put("complete", true)
     }
 
-    private fun answer(out: OutputStream, status: Int, body: JSONObject) {
+    /** [answer], kept alive when [keepAlive], as tiny_http keeps an HTTP/1.1 connection: no `Connection` header. */
+    private fun answer(keepAlive: Boolean, out: OutputStream, status: Int, body: JSONObject) =
+        answer(out, status, body, close = !keepAlive)
+
+    private fun answer(out: OutputStream, status: Int, body: JSONObject, close: Boolean = true) {
         val bytes = body.toString().toByteArray(Charsets.UTF_8)
         val reason = mapOf(200 to "OK", 202 to "Accepted", 400 to "Bad Request", 401 to "Unauthorized", 404 to "Not Found", 503 to "Service Unavailable")
         val head = "HTTP/1.1 $status ${reason[status] ?: "Status"}\r\n" +
             "Content-Type: application/json; charset=utf-8\r\n" +
             "Cache-Control: no-store\r\n" +
             "Content-Length: ${bytes.size}\r\n" +
-            "Connection: close\r\n\r\n"
+            (if (close) "Connection: close\r\n" else "") + "\r\n"
         out.write(head.toByteArray(Charsets.UTF_8))
         out.write(bytes)
         out.flush()
