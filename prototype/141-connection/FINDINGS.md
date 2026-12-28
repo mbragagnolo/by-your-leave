@@ -1,7 +1,6 @@
 # Prototype findings: does the app's own connection hold on the owner's phone?
 
-> Status 2026-12-27: emulator part done; **the phone run is in progress**.
-> The Result section is filled in when its log is back.
+> Status 2026-12-28: done, on the emulator and on the owner's phone.
 
 ## Question
 
@@ -49,11 +48,50 @@ its virtual network take 0.5 s, so in-app delays carry a few hundred ms of
 error. `analyze.py` also measures each delay against the fastest keepalive,
 which doesn't depend on the clock estimate.
 
-### On the owner's phone
+### On the owner's phone (Pixel 10a, Android 17, API 37)
 
-Pending.
+Run 2026-12-28 00:05 to 18:25 (18.3 h), the owner's normal day including the
+night. The app ran in the phone user where Tailscale runs (the VPN covers only
+its own user's apps: a copy installed in another user could not reach the
+mesh). Service `specialUse`, battery exemption granted, notifications on, one
+network the whole run (no Wi-Fi/mobile switch was seen).
 
-## Recommendation (so far)
+| Measure | Result |
+|---|---|
+| Test events | **74 sent, 74 received**, none lost, none twice; none needed a catch-up after a reconnect |
+| Delay, deep idle (the night) | n=44, median 1.4 s, p95 1.9 s, **max 2.1 s** |
+| Delay, screen off | n=63, median 1.2 s, p95 2.0 s, max 26 s (one, see below) |
+| Delay, screen on | n=11, median 1.2 s, max 5.1 s |
+| Connected | 99.6 % of the run. The first connection held **15 h 20 min**, the whole night through |
+| Reconnects | 10, all between 15:25 and 16:52, longest outage 98 s; 11 read timeouts (no byte for 60 s), 5 resets; each reconnected within the backoff |
+| Battery, the app | 21.7 mAh over the 22 h since the last charge, **0.45 %** of the 4787 mAh battery (18.3 mAh of it as the foreground service) |
+| Battery, Tailscale | 142 mAh (3.0 %) in the same time. Part of it is this stream's keepalive every 25 s through the tunnel; without a baseline day the share is not known |
+
+Delays are measured against the fastest keepalive (the phone's clock is
+~1.1 s behind the desktop's); ~1.2 s is the floor of that method, not the
+network. The 30 events "caught up" in the analysis output are ids 1–30, sent
+before the app was started, replayed at its first connect: not part of the run.
+
+What the numbers don't show by themselves:
+
+- **The night was the easy part.** Deep idle was entered 26 times; every event
+  in it arrived within 2.1 s and the connection never dropped.
+- **The afternoon wobble was the path, not Android.** The 10 reconnects came
+  in 1.5 h on one unchanged network, with read timeouts and resets on both
+  ends: the mesh or the Wi-Fi dropped packets for a while. The brief's rules
+  (60 s read timeout, backoff, replay from `last`) handled it: the one late
+  event (25 s, 16:22) fell in that stretch, and nothing was lost.
+- **Stalls longer than the 60 s read timeout happened without a reconnect.**
+  24 times with the screen off (not deep idle) the stream went quiet for
+  35–117 s, then the held keepalives arrived in one burst. The app's timeout
+  didn't fire because the app wasn't running either: with no wake lock the CPU
+  sleeps, and the "60 s" counts awake time. Two test events were sent during
+  a stall: id 92 arrived at once (incoming data wakes the device and ends the
+  stall), id 96 is the 25 s one, in the afternoon wobble. So the read timeout
+  is a liveness check, not a 60 s guarantee; a wake lock to make it one is not
+  worth its battery for this result.
+
+## Recommendation
 
 - **#141 Behavior, "The service":** `dataSync` cannot keep the stream open
   overnight: the system stops it after 6 hours in any 24. Use `specialUse`
@@ -61,7 +99,18 @@ Pending.
   Google Play review, which does not apply: the app is not distributed
   through Play (FR-NTF-2). `remoteMessaging` was the other candidate; its
   stated purpose (moving messages between a user's devices) fits less well.
-- The rest waits for the phone's result.
+- **#139 Still open 1 is settled: the app's own connection holds.** On the
+  owner's phone, with the exemption, through a normal day and a night, every
+  notification arrived, 72 of 74 within ~2 s and the slowest in 26 s, at
+  0.45 % of the battery a day for the app. No push service is needed.
+- **#141 Behavior:** keep the brief's reconnect rules as they are (25 s
+  keepalive, 60 s read timeout, backoff 1→60 s, replay from `last`, no wake
+  lock): they rode out the afternoon wobble with nothing lost. Say in the
+  brief that the read timeout counts the app's awake time.
+- **#141 enrolment / first run:** the app must run in the same phone user as
+  Tailscale. Worth one line in what the user sees ("Tailscale isn't covering
+  this app" when the mesh address is unreachable but the network is up), and
+  in the install docs.
 
 Principles: **Prove It Works** (the spike runs the real foreground service,
 the brief's reconnect rules and a real stream over the real mesh on the real
