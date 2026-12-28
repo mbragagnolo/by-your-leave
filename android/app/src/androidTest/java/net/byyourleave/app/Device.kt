@@ -46,8 +46,15 @@ object Device {
         val sbn: StatusBarNotification,
     )
 
-    /** What the app shows now. */
-    fun shown(): List<Shown> = nm.activeNotifications.map { sbn ->
+    /**
+     * What the app shows now. Not the summary Android adds on its own once
+     * an app shows several notifications (`g:Aggregate_…`, flagged
+     * `GROUP_SUMMARY`): the system draws it, the app does not raise it, and
+     * the app posts no group summary of its own.
+     */
+    fun shown(): List<Shown> = nm.activeNotifications.filter {
+        it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
+    }.map { sbn ->
         val n = sbn.notification
         val channel = nm.getNotificationChannel(n.channelId)
         Shown(
