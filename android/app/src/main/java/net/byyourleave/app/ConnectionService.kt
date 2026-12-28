@@ -125,6 +125,11 @@ class ConnectionService : Service() {
         val session = pairings.session
         if (origin == null || session == null) return unpaired()
         state.pairedWith(origin).forEach { ReminderAlarms.cancel(this, it) }
+        // Android drops the app's alarms on a restart, a force-stop or an
+        // update, and keeps its saved state: schedule the reminders of the
+        // escalations still waiting again (#141). Scheduling one again
+        // replaces it.
+        work.execute { state.waiting().forEach { (id, w) -> ReminderAlarms.schedule(this, id, w) } }
         Dashboard.design(origin)?.let { pairings.design = it }
         val backoff = Backoff()
         var failures = 0
