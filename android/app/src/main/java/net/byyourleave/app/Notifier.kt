@@ -47,10 +47,18 @@ object Notifier {
 
     private fun name(context: Context) = Designs.parse(Pairings(context).design).name
 
+    /**
+     * A tap opens the app afresh on the pages, whose default route is the
+     * overview with the escalations (#141), not on whatever screen or page
+     * it last showed. Its own action keeps it apart from a PendingIntent an
+     * earlier build left with other flags.
+     */
     private fun open(context: Context): PendingIntent = PendingIntent.getActivity(
         context,
         0,
-        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        Intent(context, MainActivity::class.java)
+            .setAction("net.byyourleave.app.OPEN_PAGES")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
