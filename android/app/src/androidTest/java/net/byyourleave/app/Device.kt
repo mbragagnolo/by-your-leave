@@ -160,6 +160,60 @@ object Device {
         shell("svc power stayon true")
     }
 
+    /**
+     * The app as freshly installed, for what it asks after pairing: no
+     * permission to post notifications, never asked for it (the system
+     * will show its question), and exempt from battery optimisation (so the
+     * app asks nothing after it). Revoked without killing the app's process,
+     * in which the tests run: `pm revoke` would kill it.
+     */
+    fun withholdNotifications() {
+        val ui = instrumentation.uiAutomation
+        ui.adoptShellPermissionIdentity(
+            "android.permission.REVOKE_POST_NOTIFICATIONS_WITHOUT_KILL",
+            "android.permission.REVOKE_RUNTIME_PERMISSIONS",
+        )
+        try {
+            // PermissionManager and its test API are not in the public SDK.
+            val manager = Class.forName("android.permission.PermissionManager")
+            val pm = context.getSystemService(manager)
+            manager
+                .getMethod("revokePostNotificationPermissionWithoutKillForTest", String::class.java, Int::class.javaPrimitiveType)
+                // The user id: the uid over Android's per-user range.
+                .invoke(pm, pkg, android.os.Process.myUid() / 100_000)
+        } finally {
+            ui.dropShellPermissionIdentity()
+        }
+        shell("pm clear-permission-flags $pkg android.permission.POST_NOTIFICATIONS user-set user-fixed")
+        NotifySettings(context).askedNotifications = false
+        shell("cmd deviceidle whitelist +$pkg")
+        shell("svc power stayon true")
+        if (context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED) {
+            fail("setup: POST_NOTIFICATIONS is still granted after revoking it")
+        }
+    }
+
+    /**
+     * Tap "Allow" on the system's question for the permission to post
+     * notifications, as the owner does, once it shows (up to [ms]).
+     */
+    fun allowNotifications(ms: Long = 15_000) {
+        val ui = instrumentation.uiAutomation
+        var allow: android.view.accessibility.AccessibilityNodeInfo? = null
+        await(ms, { "setup: the system never asked for the permission to post notifications" }) {
+            allow = ui.rootInActiveWindow
+                ?.findAccessibilityNodeInfosByViewId("com.android.permissioncontroller:id/permission_allow_button")
+                ?.firstOrNull()
+            allow != null
+        }
+        val r = android.graphics.Rect()
+        allow!!.getBoundsInScreen(r)
+        shell("input tap ${r.centerX()} ${r.centerY()}")
+        await(5_000, { "setup: tapping \"Allow\" did not grant POST_NOTIFICATIONS" }) {
+            context.checkSelfPermission("android.permission.POST_NOTIFICATIONS") == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
     /** Open the app from the launcher, as the owner does. */
     fun openApp() {
         val launch = context.packageManager.getLaunchIntentForPackage(pkg)
