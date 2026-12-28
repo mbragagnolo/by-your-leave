@@ -66,6 +66,8 @@ class ConnectionService : Service() {
     private lateinit var work: ExecutorService
     private lateinit var state: NotifyState
     private var network: ConnectivityManager.NetworkCallback? = null
+    /** The connection's state now, and what the permanent notification last showed. */
+    @Volatile private var link: Link = Link.RECONNECTING
     private var shown: Link? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -78,8 +80,11 @@ class ConnectionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(Notifier.PERMANENT_ID, Notifier.permanent(this, Link.RECONNECTING), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        shown = Link.RECONNECTING
+        // Each start posts the state as it is now: a start after notifications
+        // were allowed posts what Android dropped while they were not (#141).
+        val now = link
+        startForeground(Notifier.PERMANENT_ID, Notifier.permanent(this, now), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        shown = now
         if (loop == null) {
             running = true
             watchNetwork()
@@ -249,6 +254,7 @@ class ConnectionService : Service() {
     private fun online(): Boolean = getSystemService(ConnectivityManager::class.java).activeNetwork != null
 
     private fun show(link: Link) {
+        this.link = link
         if (link == shown || !running) return
         shown = link
         Notifier.showPermanent(this, link)

@@ -229,8 +229,16 @@ private fun PagedScreen(
     // Each return to the app, the app's own request says whether the phone
     // is still paired (#140); the service may have found it removed (#141).
     var checks by remember { mutableStateOf(0) }
+    val context = LocalContext.current
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        if (pairings.session == null) happen(Happening.Unauthorized) else checks++
+        if (pairings.session == null) {
+            happen(Happening.Unauthorized)
+        } else {
+            checks++
+            // A return to the app, the permission question's answer included,
+            // has the service post its permanent notification again (#141).
+            if (NotifySettings(context).notifications) ConnectionService.start(context)
+        }
     }
     LaunchedEffect(checks) {
         val status = withContext(Dispatchers.IO) { Dashboard.me(s.origin, s.session) }
