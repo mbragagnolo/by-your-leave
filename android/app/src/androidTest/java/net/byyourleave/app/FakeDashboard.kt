@@ -81,6 +81,15 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
      */
     @Volatile var keepAliveIdleMs: Long? = null
 
+    /**
+     * Serve a stand-in for the dashboard's pages at `GET /` ([PAGES]): the
+     * real pages' overview, their default route, headed "Escalations
+     * waiting for you", and their "Log" view behind the nav's "Log", the
+     * route held in the page's memory as the real `app.js` holds it. Off
+     * (the default): `/` is a 404, as before.
+     */
+    @Volatile var pages = false
+
     private val log = mutableListOf<JSONObject>()
     private var seq = 100L
     private val goals = linkedMapOf<String, JSONObject>()
@@ -515,6 +524,7 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
         val authorized = r.headers["authorization"] == "Bearer $session" && !synchronized(lock) { removed }
         when {
             r.path == "/design.json" -> answer(keepAlive, out, 200, design())
+            pages && r.method == "GET" && r.path == "/" -> answerHtml(keepAlive, out, PAGES)
             !r.path.startsWith("/api/") -> answer(keepAlive, out, 404, JSONObject().put("error", "no such page"))
             r.method == "GET" && r.path == "/api/events" -> {
                 val mode = if (!authorized) StreamMode.UNAUTHORIZED else streamMode
@@ -683,6 +693,18 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
         out.flush()
     }
 
+    private fun answerHtml(keepAlive: Boolean, out: OutputStream, html: String) {
+        val bytes = html.toByteArray(Charsets.UTF_8)
+        val head = "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: text/html; charset=utf-8\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "Content-Length: ${bytes.size}\r\n" +
+            (if (!keepAlive) "Connection: close\r\n" else "") + "\r\n"
+        out.write(head.toByteArray(Charsets.UTF_8))
+        out.write(bytes)
+        out.flush()
+    }
+
     // -- the stream ---------------------------------------------------------
 
     private inner class Open(val socket: Socket, val out: OutputStream) {
@@ -773,6 +795,35 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
 
         /** The distribution's name, as the design file gives it. */
         const val DESIGN_NAME = "Harbourline"
+
+        /** The overview's heading, as the real pages' `overview()` writes it. */
+        const val OVERVIEW = "Escalations waiting for you"
+
+        /** Words only the stand-in's "Log" view shows. */
+        const val LOG_VIEW = "Search the log"
+
+        /** The stand-in for the pages [pages] serves. */
+        val PAGES = """
+            <!DOCTYPE html>
+            <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>$DESIGN_NAME</title></head>
+            <body>
+            <nav><button type="button" id="nav-overview">Overview</button> <button type="button" id="nav-log">Log</button></nav>
+            <main id="main"></main>
+            <script>
+            let route = 'overview';
+            function draw() {
+              document.getElementById('main').innerHTML = route === 'log'
+                ? '<h2>Log</h2><p>$LOG_VIEW</p>'
+                : '<h2>$OVERVIEW</h2><p>None.</p>';
+            }
+            function go(view) { route = view; draw(); }
+            document.getElementById('nav-overview').addEventListener('click', () => go('overview'));
+            document.getElementById('nav-log').addEventListener('click', () => go('log'));
+            draw();
+            </script>
+            </body></html>
+        """.trimIndent()
 
         /** The read routes [readsFail] fails. */
         val READS = setOf("/api/status", "/api/tree", "/api/search", "/api/trace")
