@@ -99,10 +99,10 @@ class Issue141NotificationsTest {
 
     /**
      * Done when: "Needs you: with the service running, an
-     * `escalation.raised` in the log raises one notification on channel
-     * "Needs you". Its text is only "Something needs you", with the
-     * distribution's name as the title." The channel is of high importance
-     * (the parent's Channels).
+     * `escalation.raised` or an `action.escalated` in the log raises one
+     * notification on channel "Needs you". Its text is only "Something
+     * needs you", with the distribution's name as the title." The channel
+     * is of high importance (the parent's Channels). An `escalation.raised`.
      */
     @Test
     fun needs_you_an_escalation_raised_raises_one_notification_titled_with_the_distributions_name() {
@@ -115,6 +115,32 @@ class Issue141NotificationsTest {
         val n = needsYou().single()
         assertFixed(n, "Something needs you")
         assertEquals("\"Needs you\" is of high importance", NotificationManager.IMPORTANCE_HIGH, n.importance)
+    }
+
+    /**
+     * Done when: "Needs you: ... an `action.escalated` in the log raises one
+     * notification on channel "Needs you"." Behavior: "Frames that notify:
+     * ... `action.escalated` (an action waiting for approval) → "Needs
+     * you"". An action over the approval threshold: one "Needs you", the
+     * fixed words only, none of the action's tool or arguments.
+     */
+    @Test
+    fun needs_you_an_action_escalated_raises_one_notification_titled_with_the_distributions_name() {
+        connect()
+        dash.escalateAction(dash.rootGoal())
+        await(10_000, { "#141: no notification on \"Needs you\" for an action escalated: ${Device.shown()}" }) {
+            needsYou().isNotEmpty()
+        }
+        hold(3_000, { "#141: more than one notification for one action escalated: ${raised()}" }) { raised().size > 1 }
+        val n = needsYou().single()
+        assertFixed(n, "Something needs you")
+        assertEquals("\"Needs you\" is of high importance", NotificationManager.IMPORTANCE_HIGH, n.importance)
+        for (w in n.words) {
+            assertFalse(
+                "#141 (FR-NTF-3): the action's notification carries the dashboard's words: \"$w\"",
+                w.lowercase().contains(FakeDashboard.CANARY.lowercase()),
+            )
+        }
     }
 
     /**
@@ -203,22 +229,28 @@ class Issue141NotificationsTest {
 
     /**
      * Behavior: "Frames that notify: only `log` frames (`event: log`, data
-     * `{seq,id,type,goal}`) with type `escalation.raised`, `goal.completed`
-     * or `goal.failed` → a notification. All others are ignored." Log frames
-     * of other types, and frames of other events whose data names a
-     * notifying type, raise nothing; an `escalation.raised` after them
-     * raises one.
+     * `{seq,id,type,goal}`, `lib.rs` `log_frame`) with type
+     * `escalation.raised` or `action.escalated` (an action waiting for
+     * approval: `EscalationView.id` is either one) → "Needs you";
+     * `goal.completed` or `goal.failed` → "Finished". All others are
+     * ignored." Log frames of other types (the other `action.*` among
+     * them), and frames of other events whose data names a notifying type,
+     * raise nothing; an `escalation.raised` after them raises one.
      */
     @Test
-    fun frames_only_log_frames_of_the_three_types_notify() {
+    fun frames_only_log_frames_of_the_four_types_notify() {
         connect()
         val g = dash.rootGoal()
         dash.append("task.completed", g)
+        dash.append("action.proposed", g)
+        dash.append("action.approved", g)
+        dash.append("action.rejected", g)
         dash.append("action.executed", g)
         dash.append("observation.recorded", g)
         dash.append("killswitch.engaged", null)
         dash.sendFrame("event: disconnected\ndata: {\"reason\":\"escalation.raised goal.completed\"}\n\n")
         dash.sendFrame("event: escalation.raised\ndata: {\"seq\":9001,\"id\":\"e9001\",\"type\":\"escalation.raised\",\"goal\":\"$g\"}\n\n")
+        dash.sendFrame("event: action.escalated\ndata: {\"seq\":9002,\"id\":\"e9002\",\"type\":\"action.escalated\",\"goal\":\"$g\"}\n\n")
         dash.sendFrame("event: connected\ndata: {}\n\n")
         dash.sendFrame(": escalation.raised\n\n")
         hold(8_000, { "#141: a frame that does not notify raised a notification: ${raised()}" }) { raised().isNotEmpty() }
@@ -258,7 +290,12 @@ class Issue141NotificationsTest {
 
     // -- Done when: "Answered" -------------------------------------------------
 
-    /** Done when: "Answered: an `escalation.answered` cancels that escalation's notification ..." */
+    /**
+     * Done when: "Answered: an `escalation.answered` cancels that
+     * escalation's notification and its reminders, for an action's
+     * escalation as for any other." The notification of an
+     * `escalation.raised`; the other one waiting stays.
+     */
     @Test
     fun answered_an_answer_cancels_that_escalations_notification() {
         connect()
@@ -272,22 +309,86 @@ class Issue141NotificationsTest {
     }
 
     /**
-     * Done when: "Answered: an `escalation.answered` cancels that
-     * escalation's notification and its reminders." An escalation with a
-     * deadline two minutes away is answered at once: no reminder comes at
-     * half its deadline, nor before it.
+     * Done when: "Answered: ... for an action's escalation as for any
+     * other." An action escalated is answered: its notification goes, and
+     * the other escalation waiting keeps its own.
      */
     @Test
-    fun answered_an_answer_cancels_that_escalations_reminders() {
+    fun answered_an_answer_cancels_an_action_escalations_notification() {
         connect()
+        val g = dash.rootGoal()
+        val action = dash.escalateAction(g)
+        dash.raise(g)
+        await(10_000, { "#141: the action and the escalation were not both notified: ${Device.shown()}" }) {
+            needsYou().size == 2
+        }
+        dash.answer(action)
+        await(10_000, { "#141: the answered action's notification stayed: ${needsYou()}" }) { needsYou().size == 1 }
+        hold(3_000, { "#141: the action's answer cancelled the other escalation's notification too" }) { needsYou().isEmpty() }
+    }
+
+    /**
+     * An escalation raised by [escalate] with a deadline two minutes away
+     * gets its reminders scheduled (an alarm the system holds for the app,
+     * Behavior: "Reminders: scheduled with `AlarmManager`"), and is answered
+     * at once: its notification goes, and no reminder comes at half its
+     * deadline, nor before the deadline.
+     */
+    private fun assertAnswerCancelsReminders(escalate: (failsAtMs: Long) -> String) {
+        connect()
+        val before = Device.alarms()
         val t0 = now()
-        val e = dash.raise(dash.rootGoal(), failsAtMs = t0 + 120_000)
+        val e = escalate(t0 + 120_000)
         await(10_000, { "#141: the escalation was not notified: ${Device.shown()}" }) { needsYou().isNotEmpty() }
+        await(10_000, { "#141: no reminder was scheduled (AlarmManager) for an escalation with a deadline: ${Device.alarms()}" }) {
+            (Device.alarms() - before.toSet()).isNotEmpty()
+        }
         dash.answer(e)
         await(10_000, { "#141: the answered escalation's notification stayed: ${needsYou()}" }) { needsYou().isEmpty() }
         hold(t0 + 130_000 - now(), { "#141: a reminder came for an answered escalation: ${raised()}" }) {
             raised().isNotEmpty()
         }
+    }
+
+    /**
+     * Done when: "Answered: an `escalation.answered` cancels that
+     * escalation's notification and its reminders". An `escalation.raised`.
+     */
+    @Test
+    fun answered_an_answer_cancels_that_escalations_reminders() {
+        assertAnswerCancelsReminders { failsAt -> dash.raise(dash.rootGoal(), failsAtMs = failsAt) }
+    }
+
+    /** Done when: "Answered: ... and its reminders, for an action's escalation as for any other." */
+    @Test
+    fun answered_an_answer_cancels_an_action_escalations_reminders() {
+        assertAnswerCancelsReminders { failsAt -> dash.escalateAction(dash.rootGoal(), failsAtMs = failsAt) }
+    }
+
+    /**
+     * Behavior: "Which escalation was answered: the log frame carries no
+     * `caused_by`, so on an `escalation.answered` the app re-reads the
+     * waiting escalations and cancels the notifications and reminders of
+     * those no longer waiting [default]." Three escalations are notified.
+     * One stops waiting with no answer (the escalations read drops it, and
+     * no frame that notifies says so); then another is answered. On that
+     * answer, both are cancelled, and the third, still waiting, stays.
+     */
+    @Test
+    fun which_escalation_was_answered_an_answer_cancels_every_one_no_longer_waiting() {
+        connect()
+        val g = dash.rootGoal()
+        val dropped = dash.raise(g)
+        val answered = dash.escalateAction(g)
+        dash.raise(g)
+        await(10_000, { "#141: the three escalations were not notified: ${Device.shown()}" }) { needsYou().size == 3 }
+        dash.stopWaiting(dropped)
+        Thread.sleep(2_000)
+        dash.answer(answered)
+        await(10_000, { "#141: on an answer, the notifications of those no longer waiting stayed: ${needsYou()}" }) {
+            needsYou().size == 1
+        }
+        hold(3_000, { "#141: the answer cancelled the notification of one still waiting" }) { needsYou().isEmpty() }
     }
 
     // -- Done when: "Reminders" ------------------------------------------------
@@ -371,10 +472,10 @@ class Issue141NotificationsTest {
 
     /**
      * Behavior: "Deadlines: the reminders' deadline is the escalation's
-     * `fires_at_ms` from the escalations read. None → no reminders." (The
-     * escalations read gives it as `fails_at_ms`.) An escalation with no
-     * deadline leaves the system holding no alarm for the app; one with a
-     * deadline does.
+     * `fails_at_ms` from the escalations read (`EscalationView`, D-109).
+     * None → no reminders." An escalation with no deadline leaves the
+     * system holding no alarm for the app; one with a deadline does. (The
+     * reminder tests above time the reminders from `fails_at_ms`.)
      */
     @Test
     fun deadlines_an_escalation_without_one_gets_no_reminders() {

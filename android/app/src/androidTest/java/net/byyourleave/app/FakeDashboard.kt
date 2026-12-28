@@ -143,6 +143,60 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
             payload.put("hold", JSONObject().put("role", CANARY_ROLE).put("reason", "$CANARY hold reason"))
         }
         val event = append("escalation.raised", goal, payload, timeMs = raisedAtMs)
+        return wait(event, goal, kind, payload.getString("question"), payload.getJSONArray("quoted"), payload.getJSONArray("options"), failsAtMs)
+    }
+
+    /**
+     * An action in [goal] over its pack's approval threshold, waiting for
+     * the owner: `action.proposed`, then `action.escalated` logged at
+     * [raisedAtMs] (`kernel.rs`, `Decision::Escalate`), failing at
+     * [failsAtMs] if nobody answers (none: no deadline). The escalations
+     * read gives it with kind `action`, its tool and arguments. Returns its
+     * id: the `action.escalated` event's, which `EscalationView.id` names.
+     */
+    fun escalateAction(
+        goal: String,
+        failsAtMs: Long? = null,
+        raisedAtMs: Long = System.currentTimeMillis(),
+    ): String {
+        val proposed = append(
+            "action.proposed",
+            goal,
+            JSONObject().put("tool", "$CANARY_PACK.mail").put("arguments", actionArguments()),
+            timeMs = raisedAtMs,
+        )
+        val event = append(
+            "action.escalated",
+            goal,
+            JSONObject().put("reason", "class 3 is over the threshold 2"),
+            causedBy = proposed.getString("id"),
+            timeMs = raisedAtMs,
+        )
+        return wait(
+            event,
+            goal,
+            "action",
+            "May $CANARY_ROLE run $CANARY_PACK.mail?",
+            JSONArray(),
+            JSONArray(listOf("approve", "reject")),
+            failsAtMs,
+            klass = 3,
+        )
+    }
+
+    private fun actionArguments() = JSONObject().put("to", "board@$CANARY_PACK.invalid").put("body", "$CANARY numbers")
+
+    /** [event] waits for the owner: the escalations read gives it from now on, with its deadline's `timer.set`. */
+    private fun wait(
+        event: JSONObject,
+        goal: String,
+        kind: String,
+        question: String,
+        quoted: JSONArray,
+        options: JSONArray,
+        failsAtMs: Long?,
+        klass: Int = 2,
+    ): String {
         val id = event.getString("id")
         synchronized(lock) {
             val events = JSONArray()
@@ -154,12 +208,12 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
                 .put("goal", goal)
                 .put("pack", CANARY_PACK)
                 .put("role", CANARY_ROLE)
-                .put("question", payload.getString("question"))
-                .put("quoted", payload.getJSONArray("quoted"))
-                .put("options", payload.getJSONArray("options"))
+                .put("question", question)
+                .put("quoted", quoted)
+                .put("options", options)
                 .put("tool", "$CANARY_PACK.mail")
-                .put("arguments", JSONObject().put("to", "board@$CANARY_PACK.invalid").put("body", "$CANARY numbers"))
-                .put("class", 2)
+                .put("arguments", actionArguments())
+                .put("class", klass)
                 .put("basis", JSONObject.NULL)
                 .put("events", events)
             if (failsAtMs != null) view.put("fails_at_ms", failsAtMs)
@@ -171,10 +225,33 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
         return id
     }
 
-    /** The owner answers [escalation] from elsewhere: it stops waiting, and `escalation.answered` is logged. */
+    /**
+     * The owner answers [escalation] from elsewhere: it stops waiting, and
+     * `escalation.answered` is logged, caused by it. An action's answer is
+     * followed by the kernel's `action.approved`, as the real one does.
+     */
     fun answer(escalation: String) {
+        val view = synchronized(lock) { waiting.remove(escalation) }
+        val goal = view?.optString("goal")
+        val answered = append(
+            "escalation.answered",
+            goal,
+            JSONObject().put("answer", if (view?.optString("kind") == "action") "approve" else "answer").put("note", "$CANARY note"),
+            causedBy = escalation,
+        )
+        if (view?.optString("kind") == "action") {
+            append("action.approved", goal, JSONObject().put("by", "human"), causedBy = answered.getString("id"))
+        }
+    }
+
+    /**
+     * [escalation] stops waiting with no `escalation.answered`: the
+     * escalations read no longer gives it, and the log gets only a
+     * `timer.fired` caused by it, a frame that notifies nothing.
+     */
+    fun stopWaiting(escalation: String) {
         val goal = synchronized(lock) { waiting.remove(escalation)?.optString("goal") }
-        append("escalation.answered", goal, JSONObject().put("answer", "answer").put("note", "$CANARY note"), causedBy = escalation)
+        append("timer.fired", goal, JSONObject().put("purpose", "escalation"), causedBy = escalation)
     }
 
     /** [goal] completes: `goal.completed`. */
