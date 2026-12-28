@@ -1,5 +1,6 @@
 package net.byyourleave.app
 
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -27,6 +28,23 @@ object Dashboard {
         c.setRequestProperty("Authorization", "Bearer $session")
         try {
             c.responseCode
+        } finally {
+            c.disconnect()
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * A read with the session (`/api/status`, `/api/tree?goal=`,
+     * `/api/search?…`): its JSON, or null when it could not be read, for
+     * whatever reason (#141).
+     */
+    fun read(origin: String, session: String, path: String): JSONObject? = try {
+        val c = open("$origin$path")
+        c.setRequestProperty("Authorization", "Bearer $session")
+        try {
+            if (c.responseCode == 200) JSONObject(c.inputStream.bufferedReader().readText()) else null
         } finally {
             c.disconnect()
         }
