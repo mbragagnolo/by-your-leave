@@ -937,10 +937,11 @@ fn api_me_tells_a_phone_it_does_not_decide() {
     for (token, name) in [(&pixel, "pixel"), (&tablet, "tablet")] {
         let r = get(d.addr, "/api/me", &[bearer(token)]);
         assert_eq!(r.status, 200, "{}", r.body);
-        assert_eq!(
-            serde_json::from_str::<Value>(&r.body).unwrap(),
-            json!({ "decisions": false, "phone": name })
-        );
+        // #142 adds `enrolled` to a phone's `me`: what this line pins is
+        // that the phone does not decide, and its name.
+        let me: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!(me["decisions"], json!(false), "{me}");
+        assert_eq!(me["phone"], json!(name), "{me}");
     }
 }
 
