@@ -30,6 +30,10 @@ import java.util.UUID
  *   with a trailing `*`, `goal`, `after`, `before`, `limit`),
  *   `GET /api/trace?event=` (`trace`), `GET /api/me`, `POST /api/reconnect`
  *   and `GET /design.json`.
+ * - For #142's functional tests: `POST /api/phone/key { public_key }`, the
+ *   phone's offer of its key, kept in [offers] and answered 202; and
+ *   `GET /api/me`'s `enrolled`, from [enrolled] (settled as `[default]` on
+ *   #142: what the app polls for "Approvals on").
  * - Every `/api/` route wants `Authorization: Bearer <session>`; 401
  *   otherwise, and for everything once the phone is removed.
  *
@@ -89,6 +93,11 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
      * (the default): `/` is a 404, as before.
      */
     @Volatile var pages = false
+
+    /** Whether `GET /api/me` reports this phone's device enrolled (#142). */
+    @Volatile var enrolled = false
+
+    private val offers = mutableListOf<String>()
 
     private val log = mutableListOf<JSONObject>()
     private var seq = 100L
@@ -402,6 +411,9 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
     /** Each request's method and path, in order. */
     fun requests(): List<String> = synchronized(lock) { requests.toList() }
 
+    /** Each `public_key` the phone offered on `POST /api/phone/key`, in order (#142). */
+    fun offers(): List<String> = synchronized(lock) { offers.toList() }
+
     /** When an idle kept-alive connection was answered 408 ([keepAliveIdleMs]). */
     fun timeouts(): List<Long> = synchronized(lock) { timeouts.toList() }
 
@@ -428,7 +440,13 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
         }, "fake-dashboard").apply { isDaemon = true }.start()
     }
 
-    private class Request(val method: String, val path: String, val query: Map<String, String>, val headers: Map<String, String>)
+    private class Request(
+        val method: String,
+        val path: String,
+        val query: Map<String, String>,
+        val headers: Map<String, String>,
+        val body: String = "",
+    )
 
     private fun readRequest(input: InputStream): Request? {
         val head = StringBuilder()
@@ -445,13 +463,19 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
             it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim()
         }
         val length = headers["content-length"]?.toIntOrNull() ?: 0
-        repeat(length) { input.read() }
+        val body = ByteArray(length)
+        var got = 0
+        while (got < length) {
+            val n = input.read(body, got, length - got)
+            if (n < 0) return null
+            got += n
+        }
         val target = parts[1]
         val path = target.substringBefore('?')
         val query = target.substringAfter('?', "").split('&').filter { it.isNotEmpty() }.associate {
             URLDecoder.decode(it.substringBefore('='), "UTF-8") to URLDecoder.decode(it.substringAfter('=', ""), "UTF-8")
         }
-        return Request(parts[0], path, query, headers)
+        return Request(parts[0], path, query, headers, String(body, Charsets.UTF_8))
     }
 
     private fun handle(c: Socket) {
@@ -559,7 +583,21 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
     private fun route(r: Request, out: OutputStream, keepAlive: Boolean) {
         val get = r.method == "GET"
         when {
-            get && r.path == "/api/me" -> answer(keepAlive, out, 200, JSONObject().put("decisions", false).put("phone", "pixel"))
+            get && r.path == "/api/me" ->
+                answer(keepAlive, out, 200, JSONObject().put("decisions", false).put("phone", "pixel").put("enrolled", enrolled))
+            r.method == "POST" && r.path == "/api/phone/key" -> {
+                val key = try {
+                    JSONObject(r.body).getString("public_key")
+                } catch (_: Exception) {
+                    null
+                }
+                if (key == null) {
+                    answer(keepAlive, out, 400, JSONObject().put("error", "the request is one JSON object with `public_key`"))
+                } else {
+                    synchronized(lock) { offers += key }
+                    answer(keepAlive, out, 202, JSONObject().put("offered", true))
+                }
+            }
             r.method == "POST" && r.path == "/api/reconnect" -> answer(keepAlive, out, 202, JSONObject().put("connected", true))
             get && r.path == "/api/status" -> answer(keepAlive, out, 200, status())
             get && r.path == "/api/tree" -> {
