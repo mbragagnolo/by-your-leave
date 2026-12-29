@@ -31,6 +31,18 @@ class ApprovalsTest {
     }
 
     @Test
+    fun a_fingerprint_added_to_a_screen_lock_key_takes_over() {
+        for (state in listOf(Approvals.State.WAITING, Approvals.State.ON)) {
+            assertEquals(true, Approvals.fingerprintTakesOver(state, keyUsesFingerprint = false, fingerprintEnrolled = true))
+            assertEquals(false, Approvals.fingerprintTakesOver(state, keyUsesFingerprint = true, fingerprintEnrolled = true))
+            assertEquals(false, Approvals.fingerprintTakesOver(state, keyUsesFingerprint = false, fingerprintEnrolled = false))
+        }
+        // No key, or a retired one: "Approve from this phone" already makes the right kind.
+        assertEquals(false, Approvals.fingerprintTakesOver(Approvals.State.NONE, keyUsesFingerprint = false, fingerprintEnrolled = true))
+        assertEquals(false, Approvals.fingerprintTakesOver(Approvals.State.OFF, keyUsesFingerprint = false, fingerprintEnrolled = true))
+    }
+
+    @Test
     fun a_key_is_offered_in_lowercase_hex() {
         assertEquals("000fff7a", Approvals.hex(byteArrayOf(0, 15, -1, 122)))
     }

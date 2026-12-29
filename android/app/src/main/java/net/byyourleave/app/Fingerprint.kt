@@ -39,5 +39,12 @@ object Approvals {
     /** Whether the key is offered to the dashboard, at each start of the app. */
     fun offers(state: State): Boolean = state == State.WAITING
 
+    /**
+     * Whether Settings offers a new key so the fingerprint takes over: the
+     * key is unlocked by the screen lock, and a fingerprint is enrolled now.
+     */
+    fun fingerprintTakesOver(state: State, keyUsesFingerprint: Boolean, fingerprintEnrolled: Boolean): Boolean =
+        (state == State.WAITING || state == State.ON) && !keyUsesFingerprint && fingerprintEnrolled
+
     fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 }

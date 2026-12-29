@@ -429,6 +429,11 @@ private fun ApproveFromThisPhone(origin: String, session: String) {
     var fingerprint by remember { mutableStateOf(key.publicKey()?.let(Fingerprint::of)) }
     var note by remember { mutableStateOf<String?>(null) }
     var making by remember { mutableStateOf(false) }
+    var takesOver by remember { mutableStateOf(key.fingerprintTakesOver()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        state = key.state()
+        takesOver = key.fingerprintTakesOver()
+    }
     LaunchedEffect(state) {
         while (state == Approvals.State.WAITING || state == Approvals.State.ON) {
             withContext(Dispatchers.IO) { Dashboard.enrolled(origin, session) }?.let { key.enrolled = it }
@@ -446,6 +451,7 @@ private fun ApproveFromThisPhone(origin: String, session: String) {
         fingerprint = Fingerprint.of(made.second)
         note = if (made.first in 200..299) null else "The computer could not be reached: the key is offered again when the app next starts."
         state = key.state()
+        takesOver = key.fingerprintTakesOver()
         making = false
     }
     Text("Approvals", style = MaterialTheme.typography.titleMedium)
@@ -483,6 +489,13 @@ private fun ApproveFromThisPhone(origin: String, session: String) {
                 }
             }) { Text(if (making) "Making the key…" else "Approve from this phone") }
         }
+    }
+    if (takesOver) {
+        Text(
+            "A fingerprint is set up on this phone, but this key is unlocked with the screen lock. Make a new key so the fingerprint approves instead. On the computer, revoke the old key first (byleave device revoke), then \"Enrol…\" again.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(enabled = !making, onClick = { note = null; making = true }) { Text("Use the fingerprint instead") }
     }
     note?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 }
