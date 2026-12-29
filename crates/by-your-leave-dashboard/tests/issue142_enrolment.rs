@@ -1202,3 +1202,42 @@ fn the_phones_view_says_enrol_this_computer_first() {
     assert!(js.contains("Enrol this computer first"));
     assert!(js.contains("byleave device enrol"));
 }
+
+// ---------------------------------------------------------------------------
+// Regression, #142: the desktop's Phones view fails with "Internal Server
+// Error": `GET /api/devices` panics ("assertion failed: may_send(&request)")
+// and answers 500 on every call, so the view draws no phones and no "Add a
+// phone" form. Expected: 200 with the kernel's `devices` read, a list, empty
+// when none is enrolled (B-155).
+// ---------------------------------------------------------------------------
+
+/// The desktop's `GET /api/devices`, which must answer 200 with a list.
+fn devices_read(s: &Servers) -> Vec<Value> {
+    let r = s.desk_get("/api/devices");
+    assert_eq!(
+        r.status, 200,
+        "GET /api/devices from the desktop answered {}, not 200: {}",
+        r.status, r.body
+    );
+    let v: Value = serde_json::from_str(&r.body)
+        .unwrap_or_else(|e| panic!("/api/devices is not JSON ({e}): {}", r.body));
+    v.as_array()
+        .unwrap_or_else(|| panic!("/api/devices gives a list: {v}"))
+        .clone()
+}
+
+#[test]
+fn regression_142_get_api_devices_with_none_enrolled_answers_200_with_an_empty_list() {
+    let s = Servers::start(Desk::new());
+    assert_eq!(devices_read(&s), Vec::<Value>::new());
+}
+
+#[test]
+fn regression_142_get_api_devices_lists_the_enrolled_desktop() {
+    let s = Servers::start(Desk::with_desktop());
+    let devices = devices_read(&s);
+    assert!(
+        devices.iter().any(|d| d["name"] == json!("desktop")),
+        "the enrolled desktop is not in /api/devices: {devices:?}"
+    );
+}
