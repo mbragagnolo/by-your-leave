@@ -52,6 +52,44 @@ object Dashboard {
         null
     }
 
+    /**
+     * `POST /api/phone/key`: this phone offers its signing key's public part
+     * (#142). The status, or null when the dashboard could not be reached.
+     */
+    fun offerKey(origin: String, session: String, publicKey: ByteArray): Int? = try {
+        val c = open("$origin/api/phone/key")
+        c.setRequestProperty("Authorization", "Bearer $session")
+        c.setRequestProperty("Content-Type", "application/json")
+        c.requestMethod = "POST"
+        c.doOutput = true
+        try {
+            val body = JSONObject().put("public_key", Approvals.hex(publicKey)).toString()
+            c.outputStream.use { it.write(body.toByteArray()) }
+            c.responseCode
+        } finally {
+            c.disconnect()
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Whether the dashboard says this phone's device is enrolled (`GET
+     * /api/me`'s `enrolled`); null when it could not be read.
+     */
+    fun enrolled(origin: String, session: String): Boolean? =
+        read(origin, session, "/api/me")?.let { if (it.has("enrolled")) it.getBoolean("enrolled") else null }
+
+    /**
+     * At each start of the app (#142): what the dashboard says is kept, and
+     * a key waiting to be enrolled is offered again, since the network
+     * dashboard keeps offers only until it restarts.
+     */
+    fun offerIfWaiting(key: SigningKey, origin: String, session: String) {
+        enrolled(origin, session)?.let { key.enrolled = it }
+        if (Approvals.offers(key.state())) key.publicKey()?.let { offerKey(origin, session, it) }
+    }
+
     private fun open(url: String): HttpURLConnection =
         (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 10_000
