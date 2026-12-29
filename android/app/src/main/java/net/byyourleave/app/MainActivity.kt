@@ -128,13 +128,15 @@ private fun App(pairings: Pairings) {
         when (val s = screen) {
             is Screen.Unpaired -> PairingScreen(design, s.notice) { happen(Happening.Link(it)) }
             is Screen.Pairing -> PairingPages(s, ::happen)
-            is Screen.Paired ->
+            is Screen.Paired -> {
+                OfferOnReturn(s.origin, s.session)
                 if (settings) {
                     SettingsScreen(design, s.origin, s.session, onBack = { settings = false }, onForget = { happen(Happening.Forget) })
                 } else {
                     PagedScreen(design, s, pairings, onSettings = { settings = true }, happen = ::happen)
                     AskAfterPairing()
                 }
+            }
         }
     }
 }
@@ -223,6 +225,21 @@ private fun PairingPages(s: Screen.Pairing, happen: (Happening) -> Unit) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Each return of the paired app to the foreground, on whichever screen, a
+ * key not yet enrolled is offered again: the network dashboard keeps offers
+ * only until it restarts (#142).
+ */
+@Composable
+private fun OfferOnReturn(origin: String, session: String) {
+    val context = LocalContext.current
+    var returns by remember { mutableStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { returns++ }
+    LaunchedEffect(returns) {
+        if (returns > 0) withContext(Dispatchers.IO) { Dashboard.offerIfWaiting(SigningKey(context), origin, session) }
+    }
+}
+
 @Composable
 private fun PagedScreen(
     design: Design,
@@ -234,14 +251,12 @@ private fun PagedScreen(
     // Each return to the app, the app's own request says whether the phone
     // is still paired (#140); the service may have found it removed (#141).
     var checks by remember { mutableStateOf(0) }
-    var starts by remember { mutableStateOf(0) }
     val context = LocalContext.current
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         if (pairings.session == null) {
             happen(Happening.Unauthorized)
         } else {
             checks++
-            starts++
             // A return to the app, the permission question's answer included,
             // has the service post its permanent notification again (#141).
             if (NotifySettings(context).notifications) ConnectionService.start(context)
@@ -250,10 +265,6 @@ private fun PagedScreen(
     LaunchedEffect(checks) {
         val status = withContext(Dispatchers.IO) { Dashboard.me(s.origin, s.session) }
         if (status == 401) happen(Happening.Unauthorized)
-    }
-    // Each start of the app, a key not yet enrolled is offered again (#142).
-    LaunchedEffect(starts) {
-        if (starts > 0) withContext(Dispatchers.IO) { Dashboard.offerIfWaiting(SigningKey(context), s.origin, s.session) }
     }
     Scaffold(
         topBar = {
