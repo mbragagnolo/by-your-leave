@@ -1760,6 +1760,7 @@ pub fn may_send(request: &HumanRequest) -> bool {
             | HumanRequest::Say { .. }
             | HumanRequest::Phones
             | HumanRequest::UnpairPhone { .. }
+            | HumanRequest::Devices
     )
 }
 
