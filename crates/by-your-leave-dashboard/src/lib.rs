@@ -48,7 +48,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -1535,6 +1535,20 @@ pub fn may_send(request: &HumanRequest) -> bool {
     )
 }
 
+/// Every this long with nothing else to send, a stream gets a comment
+/// frame, so the phone app can tell a dead connection (#141).
+const KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// A stream's next frame: the next change, a keepalive when none comes
+/// within `every`, or none once the page is dropped.
+fn next_frame(changes: &Receiver<String>, every: std::time::Duration) -> Option<String> {
+    match changes.recv_timeout(every) {
+        Ok(frame) => Some(frame),
+        Err(RecvTimeoutError::Timeout) => Some(": keepalive\n\n".to_owned()),
+        Err(RecvTimeoutError::Disconnected) => None,
+    }
+}
+
 /// A page's stream of changes: kept open, one flush per change. The page
 /// being loaded asks the server to try the kernel, if it is not connected.
 /// A phone's stream is sent in chunks, so that it can be ended when the
@@ -1561,7 +1575,7 @@ fn stream(shared: &Shared, request: tiny_http::Request, caller: &Caller) {
     let _ = (|| -> std::io::Result<()> {
         w.write_all(head.as_bytes())?;
         w.flush()?;
-        for frame in changes {
+        while let Some(frame) = next_frame(&changes, KEEPALIVE) {
             if chunked {
                 write!(w, "{:x}\r\n{frame}\r\n", frame.len())?;
             } else {
@@ -1964,5 +1978,33 @@ mod tests {
         assert!(same_secret("abc", "abc"));
         assert!(!same_secret("abc", "abd"));
         assert!(!same_secret("abc", "ab"));
+    }
+
+    /// #141: a stream with nothing to send gets a keepalive comment frame
+    /// once the interval passes, so either side can tell a dead connection.
+    #[test]
+    fn a_quiet_stream_gets_a_keepalive() {
+        let (tx, rx) = channel::<String>();
+        let frame = next_frame(&rx, std::time::Duration::from_millis(20));
+        assert_eq!(frame.as_deref(), Some(": keepalive\n\n"));
+        drop(tx);
+    }
+
+    /// #141: a change waiting is sent as it is, not a keepalive.
+    #[test]
+    fn a_change_is_sent_before_a_keepalive() {
+        let (tx, rx) = channel::<String>();
+        tx.send("event: log\ndata: {}\n\n".into()).unwrap();
+        let frame = next_frame(&rx, std::time::Duration::from_secs(5));
+        assert_eq!(frame.as_deref(), Some("event: log\ndata: {}\n\n"));
+    }
+
+    /// #141: the stream ends when its page is dropped (a phone removed),
+    /// not with a keepalive forever.
+    #[test]
+    fn a_dropped_page_ends_its_stream() {
+        let (tx, rx) = channel::<String>();
+        drop(tx);
+        assert_eq!(next_frame(&rx, std::time::Duration::from_millis(20)), None);
     }
 }

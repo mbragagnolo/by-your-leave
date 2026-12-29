@@ -15,6 +15,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.19.0"
+        // #141's functional tests drive the app on an emulator (not in CI).
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildFeatures {
@@ -45,4 +47,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // Android's org.json is a stub on the JVM; the real one for unit tests.
     testImplementation("org.json:json:20261213")
+
+    // #141's functional tests, run on an emulator on request, not in CI:
+    // the instrumentation runner and JUnit 4, nothing else.
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("junit:junit:4.13.2")
 }

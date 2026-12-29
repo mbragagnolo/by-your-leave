@@ -1,7 +1,13 @@
 package net.byyourleave.app
 
+import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
@@ -12,7 +18,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +38,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -43,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -76,12 +87,16 @@ private fun App(pairings: Pairings) {
     var screen by remember { mutableStateOf(Flow.start(pairings.origin, pairings.session)) }
     var design by remember { mutableStateOf(Designs.parse(pairings.design)) }
     var settings by remember { mutableStateOf(false) }
+    val context = LocalContext.current
 
     fun happen(h: Happening) {
         val before = screen
         val after = Flow.next(before, h)
         if (after is Screen.Paired && before !is Screen.Paired) pairings.pair(after.origin, after.session)
         if (after is Screen.Unpaired && before is Screen.Paired) {
+            // No longer paired: the notifications stop with it (#141).
+            ConnectionService.stop(context)
+            NotifyState.of(context).clear().forEach { ReminderAlarms.cancel(context, it) }
             pairings.forget()
             WebStorage.getInstance().deleteAllData()
             settings = false
@@ -93,6 +108,8 @@ private fun App(pairings: Pairings) {
     // read again at each start (#140).
     val origin = (screen as? Screen.Paired)?.origin
     LaunchedEffect(origin) {
+        // Paired, with "Notifications" on: the connection is kept (#141).
+        if (origin != null && NotifySettings(context).notifications) ConnectionService.start(context)
         if (origin != null) {
             val text = withContext(Dispatchers.IO) { Dashboard.design(origin) }
             if (text != null) {
@@ -110,7 +127,8 @@ private fun App(pairings: Pairings) {
                 if (settings) {
                     SettingsScreen(design, s.origin, onBack = { settings = false }, onForget = { happen(Happening.Forget) })
                 } else {
-                    PagedScreen(design, s, onSettings = { settings = true }, happen = ::happen)
+                    PagedScreen(design, s, pairings, onSettings = { settings = true }, happen = ::happen)
+                    AskAfterPairing()
                 }
         }
     }
@@ -201,11 +219,27 @@ private fun PairingPages(s: Screen.Pairing, happen: (Happening) -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PagedScreen(design: Design, s: Screen.Paired, onSettings: () -> Unit, happen: (Happening) -> Unit) {
+private fun PagedScreen(
+    design: Design,
+    s: Screen.Paired,
+    pairings: Pairings,
+    onSettings: () -> Unit,
+    happen: (Happening) -> Unit,
+) {
     // Each return to the app, the app's own request says whether the phone
-    // is still paired (#140).
+    // is still paired (#140); the service may have found it removed (#141).
     var checks by remember { mutableStateOf(0) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { checks++ }
+    val context = LocalContext.current
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (pairings.session == null) {
+            happen(Happening.Unauthorized)
+        } else {
+            checks++
+            // A return to the app, the permission question's answer included,
+            // has the service post its permanent notification again (#141).
+            if (NotifySettings(context).notifications) ConnectionService.start(context)
+        }
+    }
     LaunchedEffect(checks) {
         val status = withContext(Dispatchers.IO) { Dashboard.me(s.origin, s.session) }
         if (status == 401) happen(Happening.Unauthorized)
@@ -234,10 +268,93 @@ private fun PagedScreen(design: Design, s: Screen.Paired, onSettings: () -> Unit
     }
 }
 
+/** Whether the app may post notifications (asked at run time from Android 13). */
+private fun notificationsAllowed(context: Context): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+/** Whether the app is exempt from battery optimisation, without which notifications can come late. */
+private fun batteryExempt(context: Context): Boolean =
+    context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)
+
+@SuppressLint("BatteryLife") // the app's purpose is the owner's own notifications, and it is not on Google Play
+private fun askBattery(context: Context) {
+    try {
+        context.startActivity(
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")),
+        )
+    } catch (_: android.content.ActivityNotFoundException) {
+        context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+}
+
+/**
+ * After pairing, once each: permission to post notifications, then the
+ * battery exemption, explained first (#141). Either may be declined;
+ * Settings shows what is missing and asks again.
+ */
+@Composable
+private fun AskAfterPairing() {
+    val context = LocalContext.current
+    val settings = remember { NotifySettings(context) }
+    var explainBattery by remember { mutableStateOf(false) }
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (!settings.askedBattery && !batteryExempt(context)) explainBattery = true
+    }
+    LaunchedEffect(Unit) {
+        if (!settings.askedNotifications && !notificationsAllowed(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            settings.askedNotifications = true
+            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (!settings.askedBattery && !batteryExempt(context)) {
+            explainBattery = true
+        }
+    }
+    if (explainBattery) {
+        AlertDialog(
+            onDismissRequest = {
+                settings.askedBattery = true
+                explainBattery = false
+            },
+            title = { Text("Keep notifications on time") },
+            text = {
+                Text(
+                    "The app keeps its own connection to the computer so that it can tell you when something " +
+                        "needs you. Android may slow it down to save battery, and then notifications come late. " +
+                        "Exempting the app from battery optimisation keeps them on time.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    settings.askedBattery = true
+                    explainBattery = false
+                    askBattery(context)
+                }) { Text("Exempt the app") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    settings.askedBattery = true
+                    explainBattery = false
+                }) { Text("Not now") }
+            },
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsScreen(design: Design, origin: String, onBack: () -> Unit, onForget: () -> Unit) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val settings = remember { NotifySettings(context) }
+    var notifying by remember { mutableStateOf(settings.notifications) }
+    var atBoot by remember { mutableStateOf(settings.startAtBoot) }
+    var allowed by remember { mutableStateOf(notificationsAllowed(context)) }
+    var exempt by remember { mutableStateOf(batteryExempt(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        allowed = notificationsAllowed(context)
+        exempt = batteryExempt(context)
+    }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed = it }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -250,12 +367,54 @@ private fun SettingsScreen(design: Design, origin: String, onBack: () -> Unit, o
             Text(design.name, style = MaterialTheme.typography.titleMedium)
             Text("Paired with", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(origin)
+
+            Setting("Notifications", "Tells you when something needs you, and when work finishes.", notifying) {
+                notifying = it
+                settings.notifications = it
+                if (it) ConnectionService.start(context) else ConnectionService.stop(context)
+            }
+            Setting("Start at boot", "Keeps notifications on after the phone restarts.", atBoot) {
+                atBoot = it
+                settings.startAtBoot = it
+            }
+            if (!allowed) {
+                Missing("Android does not let the app show notifications.") {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    }
+                }
+            }
+            if (!exempt) {
+                Missing("The app is not exempt from battery optimisation: notifications can come late.") { askBattery(context) }
+            }
+
             Text(
                 "Forgetting removes the pairing from this phone only. The computer removes it under Phones.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             OutlinedButton(onClick = onForget) { Text("Forget this computer", color = MaterialTheme.colorScheme.error) }
         }
+    }
+}
+
+@Composable
+private fun Setting(title: String, detail: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title)
+            Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked = on, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun Missing(what: String, ask: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(what, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+        TextButton(onClick = ask) { Text("Ask again") }
     }
 }
 
