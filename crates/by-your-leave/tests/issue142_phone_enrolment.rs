@@ -9,7 +9,8 @@
 //!
 //! The phone's key is a software key of the same kind, `tests/keys/
 //! device_b.der`, as the brief says ("a test that signs with a software key
-//! of the same kind"); the desktop's is `device_a.der`. They run the real
+//! of the same kind"); the desktop's is `device_a.der`, and the phone's new
+//! key, when a fingerprint takes over, `device_c.der`. They run the real
 //! kernel in process through `handle_human_from`, the entry the human
 //! channel uses once it knows the caller, as `chat_c4_phones.rs` does. The
 //! keys are files: no Windows Credential Manager entry is read or made.
@@ -167,6 +168,13 @@ fn desktop() -> Device {
 /// pairing, `pixel`.
 fn phone() -> Device {
     key("pixel", include_bytes!("keys/device_b.der"))
+}
+
+/// The phone's new key, of the same kind, under the same name: the key the
+/// app makes when a fingerprint added later takes over from a key the
+/// screen lock unlocks.
+fn phones_new_key() -> Device {
+    key("pixel", include_bytes!("keys/device_c.der"))
 }
 
 impl Device {
@@ -456,4 +464,75 @@ fn a_phone_whose_device_is_revoked_stays_paired() {
         .unwrap_or_else(|| panic!("no pixel in {phones}"));
     assert_eq!(pixel["claimed"], json!(true), "{pixel}");
     assert_eq!(pixel["removed"], json!(false), "still paired: {pixel}");
+}
+
+// ---------------------------------------------------------------------------
+// Behavior, "The key's settings": "**A fingerprint added later** to a phone
+// whose key uses the screen lock: Settings says so and offers to make a new
+// key, so the fingerprint takes over. The new key is enrolled again on the
+// computer, after the old device is revoked."
+// ---------------------------------------------------------------------------
+
+/// The SHA-256 of a device's DER public key, as `devices` names its key.
+fn kernel_key(d: &Device) -> Value {
+    json!(hex(&Sha256::digest(signing::unhex(&d.public).unwrap())))
+}
+
+#[test]
+fn after_the_phones_device_is_revoked_its_new_key_is_enrolled_under_the_same_name() {
+    let (_dir, mut k) = fresh();
+    let (desk, old, new) = (desktop(), phone(), phones_new_key());
+    enrol_first(&mut k, &desk);
+    ok(enrol_phone(&mut k, &desk, &old));
+    ok(signed_as(
+        &mut k,
+        Elevation::No,
+        HumanRequest::RevokeDevice {
+            name: "pixel".into(),
+            reason: "a fingerprint takes over".into(),
+        },
+        &desk,
+    ));
+    ok(enrol_phone(&mut k, &desk, &new));
+    let listed: Vec<Value> = devices(&mut k)
+        .into_iter()
+        .filter(|d| d["name"] == json!("pixel"))
+        .collect();
+    let unrevoked: Vec<&Value> = listed.iter().filter(|d| d["revoked"].is_null()).collect();
+    assert_eq!(
+        unrevoked.len(),
+        1,
+        "one `pixel` device in force: {listed:?}"
+    );
+    assert_eq!(unrevoked[0]["key"], kernel_key(&new), "{listed:?}");
+    // The new key signs for the phone from now on.
+    ok(k.handle_human(HumanRequest::EngageKillSwitch {
+        reason: "stop".into(),
+    }));
+    ok(signed_as(
+        &mut k,
+        Elevation::No,
+        HumanRequest::ReleaseKillSwitch {
+            reason: "go on".into(),
+        },
+        &new,
+    ));
+}
+
+#[test]
+fn before_the_old_device_is_revoked_the_phones_new_key_is_refused() {
+    // "after the old device is revoked": while it is in force, a second key
+    // under the phone's name is refused, and the old key stays the phone's.
+    let (_dir, mut k) = fresh();
+    let (desk, old, new) = (desktop(), phone(), phones_new_key());
+    enrol_first(&mut k, &desk);
+    ok(enrol_phone(&mut k, &desk, &old));
+    refused(enrol_phone(&mut k, &desk, &new));
+    let listed: Vec<Value> = devices(&mut k)
+        .into_iter()
+        .filter(|d| d["name"] == json!("pixel"))
+        .collect();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["key"], kernel_key(&old), "{listed:?}");
+    assert!(listed[0]["revoked"].is_null(), "{listed:?}");
 }

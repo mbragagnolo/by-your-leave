@@ -1,6 +1,7 @@
 package net.byyourleave.app
 
 import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricManager
 import android.os.Build
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
@@ -10,7 +11,6 @@ import net.byyourleave.app.FakeDashboard.Companion.OVERVIEW
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import java.security.KeyFactory
@@ -30,7 +30,9 @@ import java.security.MessageDigest
  * ([Ui]); the key is read back from the app's keystore, in whose process
  * these tests run, by the public key the app offered. Each test starts with
  * no RSA key in the app's keystore and no screen lock, and sets the lock it
- * needs (`locksettings`).
+ * needs (`locksettings`). Clearing the lock removes any fingerprint with it,
+ * so here the phone has none: the key made with a fingerprint enrolled is
+ * [Issue142FingerprintKeyTest]'s, which needs the emulator prepared by hand.
  *
  * Run on an emulator, not in CI, and never on a personal phone (it sets and
  * clears the screen lock):
@@ -42,8 +44,11 @@ import java.security.MessageDigest
  * ```
  *
  * Left to `verify-feature`: the key in a TEE on a phone without StrongBox
- * (an emulator's keystore is in software), and a key invalidated by a new
- * fingerprint ("the app says approvals are off and offers a new key").
+ * (an emulator's keystore is in software), a key retired by a fingerprint
+ * added ("When retired, the app says approvals are off and offers a new
+ * key"), and a fingerprint added later to a screen-lock key ("Settings says
+ * so and offers to make a new key"): both need a fingerprint enrolled from
+ * the host (`adb emu finger touch`) between two steps of the test.
  */
 class Issue142EnrolmentTest {
     private lateinit var dash: FakeDashboard
@@ -138,24 +143,25 @@ class Issue142EnrolmentTest {
         )
     }
 
+    /** The keystore's account of the key the app offered, [der]. */
+    private fun infoOf(der: ByteArray): KeyInfo {
+        val entry = signingKeys().firstOrNull { it.certificate.publicKey.encoded.contentEquals(der) }
+            ?: throw AssertionError("no key of the app's keystore is the key it offered")
+        val key = entry.privateKey
+        assertEquals("RSA", key.algorithm)
+        return KeyFactory.getInstance(key.algorithm, "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java)
+    }
+
     /**
      * Done when: "The key is RSA-2048, signs RSASSA-PKCS1-v1_5 over
      * SHA-256, and needs the user for each use." Behavior, "The key's
-     * settings": "`setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG
-     * | AUTH_DEVICE_CREDENTIAL)`, `setInvalidatedByBiometricEnrollment(true)`,
-     * StrongBox when available, else TEE."
+     * settings": "StrongBox when available, else TEE." Which of the user's
+     * proofs unlocks it depends on the phone's fingerprint: below, and in
+     * [Issue142FingerprintKeyTest].
      */
     @Test
     fun the_key_is_rsa_2048_signing_pkcs1_sha256_and_needs_the_user_for_each_use() {
-        val der = approved()
-        val entry = signingKeys().firstOrNull { it.certificate.publicKey.encoded.contentEquals(der) }
-            ?: run {
-                fail("no key of the app's keystore is the key it offered")
-                return
-            }
-        val key = entry.privateKey
-        assertEquals("RSA", key.algorithm)
-        val info = KeyFactory.getInstance(key.algorithm, "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java)
+        val info = infoOf(approved())
         assertEquals(2048, info.keySize)
         assertTrue("it signs", info.purposes and KeyProperties.PURPOSE_SIGN != 0)
         assertTrue("over SHA-256: ${info.digests.toList()}", KeyProperties.DIGEST_SHA256 in info.digests)
@@ -166,16 +172,33 @@ class Issue142EnrolmentTest {
         assertTrue("it needs the user", info.isUserAuthenticationRequired)
         @Suppress("DEPRECATION")
         assertEquals("for each use", 0, info.userAuthenticationValidityDurationSeconds)
-        assertEquals(
-            "a strong biometric or the device's credential",
-            KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL,
-            info.userAuthenticationType,
-        )
-        assertTrue("invalidated by a new fingerprint", info.isInvalidatedByBiometricEnrollment)
         val strongBox = Device.context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
         if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             assertEquals("in StrongBox, which this phone has", KeyProperties.SECURITY_LEVEL_STRONGBOX, info.securityLevel)
         }
+    }
+
+    /**
+     * Behavior, "The key's settings": "**With no fingerprint:**
+     * `setUserAuthenticationParameters(0, AUTH_DEVICE_CREDENTIAL)`: the
+     * screen lock approves." And "the key is one kind or the other": the
+     * screen lock alone, not a fingerprint as well.
+     */
+    @Test
+    fun with_no_fingerprint_the_key_is_unlocked_by_the_screen_lock_alone() {
+        val der = approved()
+        val biometrics = Device.context.getSystemService(BiometricManager::class.java)
+        assertTrue(
+            "setup: the phone has a fingerprint enrolled, though its lock was cleared",
+            biometrics.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) != BiometricManager.BIOMETRIC_SUCCESS,
+        )
+        val info = infoOf(der)
+        assertTrue("it needs the user", info.isUserAuthenticationRequired)
+        assertEquals(
+            "the screen lock alone",
+            KeyProperties.AUTH_DEVICE_CREDENTIAL,
+            info.userAuthenticationType,
+        )
     }
 
     // -- What the user sees, Phone ----------------------------------------------

@@ -13,8 +13,8 @@
 //! made to the network server and read back from the desktop's: the two
 //! share only the kernel and the data folder, where the network server's
 //! link is written as it writes it at its start (`dashboard-network.json`).
-//! How an offer gets from one to the other is the build's to settle; these
-//! check only that it does.
+//! The network server keeps the offers in `phone-keys.json` in that folder,
+//! which it alone writes; the desktop's server and `byleave` read it.
 //!
 //! The library's surface for this part, settled as `[default]` on the
 //! issue:
@@ -333,56 +333,16 @@ impl Servers {
 
     fn on(kernel: Arc<Desk>, data: tempfile::TempDir) -> Self {
         let before = kernel.subscriptions();
-        let net = Dashboard::start(
-            kernel.clone(),
-            Options {
-                network: Some(Network {
-                    listen: SocketAddr::new(IpAddr::V4(MESH), 0),
-                    hosts: vec!["desk.mesh".into()],
-                    clock: Arc::new(SystemClock),
-                }),
-                data: Some(data.path().to_owned()),
-                ..Options::default()
-            },
-        )
-        .unwrap();
-        // What the network dashboard writes at its start (`main.rs`), with
-        // its address for the mesh's name, which nothing here resolves.
-        std::fs::write(
-            data.path().join("dashboard-network.json"),
-            json!({ "link": format!("http://{}", net.addr) }).to_string(),
-        )
-        .unwrap();
+        let net = network_server(&kernel, data.path());
         let byleave = Arc::new(Recorder {
             kernel: kernel.clone(),
             started: Mutex::new(Vec::new()),
         });
-        let desk = Dashboard::start(
-            kernel.clone(),
-            Options {
-                launcher: Some(byleave.clone() as Arc<dyn Launcher>),
-                data: Some(data.path().to_owned()),
-                ..Options::default()
-            },
-        )
-        .unwrap();
+        let desk = desktop_server(&kernel, data.path(), byleave.clone());
         wait_for("both servers to subscribe", || {
             kernel.subscriptions() >= before + 2
         });
-        let path = desk
-            .link
-            .split_once(&desk.addr.to_string())
-            .unwrap()
-            .1
-            .to_owned();
-        let r = get(desk.addr, &path, &[]);
-        assert_eq!(r.status, 303, "{}", r.body);
-        let token = r
-            .header("Location")
-            .unwrap()
-            .strip_prefix("/#session=")
-            .unwrap()
-            .to_owned();
+        let token = desktop_session(&desk);
         Self {
             kernel,
             byleave,
@@ -406,6 +366,39 @@ impl Servers {
         drop(desk);
         drop(net);
         Self::on(kernel, data)
+    }
+
+    /// The network server stopped and started again, on the same kernel and
+    /// data folder; the desktop's server runs on.
+    fn network_restarted(self) -> Self {
+        let Self {
+            kernel,
+            byleave,
+            data,
+            net,
+            desk,
+            token,
+        } = self;
+        drop(net);
+        let before = kernel.subscriptions();
+        let net = network_server(&kernel, data.path());
+        wait_for("the network server to subscribe", || {
+            kernel.subscriptions() > before
+        });
+        Self {
+            kernel,
+            byleave,
+            data,
+            net,
+            desk,
+            token,
+        }
+    }
+
+    /// The network server's `phone-keys.json` in the data folder, as text;
+    /// empty when there is none.
+    fn phone_keys(&self) -> String {
+        std::fs::read_to_string(self.data.path().join("phone-keys.json")).unwrap_or_default()
     }
 
     /// A phone's request to the network server, with its session.
@@ -490,6 +483,61 @@ impl Servers {
     }
 }
 
+/// The network dashboard on the mesh's stand-in address, on `data`.
+fn network_server(kernel: &Arc<Desk>, data: &Path) -> Dashboard {
+    let net = Dashboard::start(
+        kernel.clone(),
+        Options {
+            network: Some(Network {
+                listen: SocketAddr::new(IpAddr::V4(MESH), 0),
+                hosts: vec!["desk.mesh".into()],
+                clock: Arc::new(SystemClock),
+            }),
+            data: Some(data.to_owned()),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    // What the network dashboard writes at its start (`main.rs`), with its
+    // address for the mesh's name, which nothing here resolves.
+    std::fs::write(
+        data.join("dashboard-network.json"),
+        json!({ "link": format!("http://{}", net.addr) }).to_string(),
+    )
+    .unwrap();
+    net
+}
+
+/// The desktop's dashboard on `data`, with `byleave` stood in for.
+fn desktop_server(kernel: &Arc<Desk>, data: &Path, byleave: Arc<Recorder>) -> Dashboard {
+    Dashboard::start(
+        kernel.clone(),
+        Options {
+            launcher: Some(byleave as Arc<dyn Launcher>),
+            data: Some(data.to_owned()),
+            ..Options::default()
+        },
+    )
+    .unwrap()
+}
+
+/// The desktop page's session, from the desktop server's link.
+fn desktop_session(desk: &Dashboard) -> String {
+    let path = desk
+        .link
+        .split_once(&desk.addr.to_string())
+        .unwrap()
+        .1
+        .to_owned();
+    let r = get(desk.addr, &path, &[]);
+    assert_eq!(r.status, 303, "{}", r.body);
+    r.header("Location")
+        .unwrap()
+        .strip_prefix("/#session=")
+        .unwrap()
+        .to_owned()
+}
+
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done() {
@@ -561,8 +609,15 @@ fn a_phone_that_offered_nothing_is_listed_with_no_offer() {
 
 // ---------------------------------------------------------------------------
 // Behavior, "One offer per phone": "a new offer replaces the old. An offer is
-// dropped when the phone is removed or the key is enrolled. Offers live in the
-// dashboard's memory only; a restart loses them [...] [default]."
+// dropped when the phone is removed or the key is enrolled. The phone offers
+// to the network dashboard, and the desktop dashboard and `byleave` read the
+// offer elsewhere: they are separate processes, sharing only the kernel and
+// the data folder. So the network dashboard writes its offers to
+// `phone-keys.json` in the data folder [...]. It alone writes the file: it
+// empties it at its start, and drops a phone's entry on that phone's
+// `phone.unpaired` or on a `device.enrolled` of the phone's name. The desktop
+// dashboard and `byleave` only read it. A restart of the network dashboard
+// loses the offers [...] [default]."
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -621,7 +676,104 @@ fn a_restarted_dashboard_has_lost_the_offers() {
     assert!(offered_key(&s.entry("pixel")).is_some(), "setup: no offer");
     let s = s.restarted();
     let pixel = s.entry("pixel");
-    assert!(offer_of(&pixel).is_null(), "offers live in memory: {pixel}");
+    assert!(
+        offer_of(&pixel).is_null(),
+        "a restart loses the offers: {pixel}"
+    );
+}
+
+#[test]
+fn a_restarted_network_dashboard_has_lost_the_offers_on_the_desktop_too() {
+    // Only the network dashboard restarts: the desktop's runs on, and lists
+    // what the file holds, which the network dashboard empties at its start.
+    let s = Servers::start(Desk::with_desktop());
+    s.offered(PHONE_KEY);
+    assert!(offered_key(&s.entry("pixel")).is_some(), "setup: no offer");
+    let s = s.network_restarted();
+    let pixel = s.entry("pixel");
+    assert!(
+        offer_of(&pixel).is_null(),
+        "a restart of the network dashboard loses the offers: {pixel}"
+    );
+    assert!(
+        !s.phone_keys().to_ascii_lowercase().contains(PHONE_KEY),
+        "the network dashboard empties phone-keys.json at its start: {}",
+        s.phone_keys()
+    );
+}
+
+#[test]
+fn the_network_dashboard_writes_an_offer_to_phone_keys_json_in_the_data_folder() {
+    let s = Servers::start(Desk::with_desktop());
+    s.offered(PHONE_KEY);
+    let text = s.phone_keys();
+    assert!(
+        text.to_ascii_lowercase().contains(PHONE_KEY),
+        "phone-keys.json holds the offered key: {text:?}"
+    );
+    assert!(text.contains("pixel"), "under the phone's name: {text:?}");
+}
+
+#[test]
+fn a_desktop_dashboard_started_after_the_offer_lists_it() {
+    // Separate processes share only the kernel and the data folder: a
+    // desktop dashboard that was not running when the phone offered still
+    // lists the offer.
+    let s = Servers::start(Desk::with_desktop());
+    s.offered(PHONE_KEY);
+    let before = s.kernel.subscriptions();
+    let late = desktop_server(&s.kernel, s.data.path(), s.byleave.clone());
+    wait_for("the late desktop server to subscribe", || {
+        s.kernel.subscriptions() > before
+    });
+    let r = get(late.addr, "/api/phones", &[bearer(&desktop_session(&late))]);
+    assert_eq!(r.status, 200, "{}", r.body);
+    let listing: Value = serde_json::from_str(&r.body).unwrap();
+    let pixel = listing
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["name"] == json!("pixel") && p["removed"] != json!(true))
+        .cloned()
+        .unwrap_or_else(|| panic!("no pixel in {listing}"));
+    assert_eq!(offered_key(&pixel).as_deref(), Some(PHONE_KEY), "{pixel}");
+    assert_eq!(offer_of(&pixel)["fingerprint"], json!(PHONE_FINGERPRINT));
+}
+
+#[test]
+fn a_removed_phones_entry_is_dropped_from_phone_keys_json() {
+    let s = Servers::start(Desk::with_desktop());
+    s.offered(PHONE_KEY);
+    assert!(
+        s.phone_keys().to_ascii_lowercase().contains(PHONE_KEY),
+        "setup: phone-keys.json does not hold the offer: {}",
+        s.phone_keys()
+    );
+    let r = s.desk_post(
+        "/api/phones/remove",
+        &json!({ "name": "pixel" }).to_string(),
+    );
+    assert!((200..300).contains(&r.status), "{} {}", r.status, r.body);
+    wait_for("the removed phone's entry to leave phone-keys.json", || {
+        !s.phone_keys().to_ascii_lowercase().contains(PHONE_KEY)
+    });
+}
+
+#[test]
+fn an_enrolled_keys_entry_is_dropped_from_phone_keys_json() {
+    let s = Servers::start(Desk::with_desktop());
+    s.offered(PHONE_KEY);
+    assert!(
+        s.phone_keys().to_ascii_lowercase().contains(PHONE_KEY),
+        "setup: phone-keys.json does not hold the offer: {}",
+        s.phone_keys()
+    );
+    // `byleave` enrolled it: the kernel streams `device.enrolled` of the
+    // phone's name.
+    s.kernel.enrol("pixel", PHONE_KEY);
+    wait_for("the enrolled key's entry to leave phone-keys.json", || {
+        !s.phone_keys().to_ascii_lowercase().contains(PHONE_KEY)
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -847,6 +999,31 @@ fn a_phone_whose_device_is_revoked_is_listed_not_enrolled() {
     let s = Servers::start(kernel);
     let pixel = s.entry("pixel");
     assert!(!enrolled_of(&pixel), "{pixel}");
+}
+
+// Behavior, "The key's settings": "**A fingerprint added later** to a phone
+// whose key uses the screen lock: Settings says so and offers to make a new
+// key, so the fingerprint takes over. The new key is enrolled again on the
+// computer, after the old device is revoked."
+#[test]
+fn after_its_device_is_revoked_a_phones_new_key_is_listed_and_handed_over_to_enrol() {
+    let kernel = Desk::with_desktop();
+    kernel.enrol("pixel", PHONE_KEY);
+    kernel.revoke("pixel");
+    let s = Servers::start(kernel);
+    s.offered(NEW_KEY);
+    let pixel = s.entry("pixel");
+    assert!(!enrolled_of(&pixel), "{pixel}");
+    assert_eq!(offered_key(&pixel).as_deref(), Some(NEW_KEY), "{pixel}");
+    assert_eq!(offer_of(&pixel)["fingerprint"], json!(NEW_FINGERPRINT));
+    let r = s.enrol("pixel");
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(
+        s.byleave.started(),
+        vec![Handover::EnrolPhone {
+            name: "pixel".into()
+        }]
+    );
 }
 
 // ---------------------------------------------------------------------------
