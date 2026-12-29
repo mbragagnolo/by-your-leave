@@ -444,6 +444,9 @@ fn the_pages_ask_only_for_the_server_s_routes() {
         "/api/phones/add",
         "/api/phones/qr",
         "/api/phones/remove",
+        // #142: "Enrol…", and whether this computer is enrolled.
+        "/api/phones/enrol",
+        "/api/devices",
         "/api/replay-runs",
         "/api/replay-run",
     ];
