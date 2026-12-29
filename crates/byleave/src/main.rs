@@ -86,6 +86,10 @@
 //!
 //! Owner devices (chat stage B, D-64 to D-68):
 //! byleave device --data DIR [enrol NAME [--recover] | revoke NAME --reason TEXT]
+//! byleave device --data DIR enrol-phone NAME --from-dashboard [--window]
+//!     Enrol the signing key a paired phone offers the network dashboard
+//!     (#142), signed by this computer's device, after showing the key's
+//!     fingerprint, computed here from the key.
 //!     List the devices; enrol this machine's Windows Hello key as NAME (the
 //!     first device, and a recovery, from a terminal run as administrator);
 //!     or revoke one. Once a device is enrolled, every command that decides
@@ -250,6 +254,9 @@ const USAGE: &str = "usage:
       The owner devices that sign. Enrol the first one, or recover, from a
       terminal run as administrator. Once one is enrolled, every command that
       decides something is signed with Windows Hello.
+  byleave device --data DIR enrol-phone NAME --from-dashboard [--window]
+      Started by the dashboard's \"Enrol…\": enrols the key the phone NAME
+      offers, after showing its fingerprint.
   byleave withdraw --data DIR ACTION --reason TEXT
       Withdraw the approval of a class 3 action still in its delay.
   byleave dashboard --data DIR [--pages DIR] [--settings FILE] [--no-browser]
@@ -629,6 +636,75 @@ fn sign_as(
 fn print_prepared(view: &Value, statement: &str) {
     let parts = by_your_leave_approval::view(view, statement);
     print!("{}", by_your_leave_approval::text(&parts));
+}
+
+/// The file the network dashboard keeps the phones' offered keys in, in the
+/// data folder: `by_your_leave_dashboard::PHONE_KEYS` (#142).
+const PHONE_KEYS: &str = "phone-keys.json";
+
+/// The key `name` offers, and its short fingerprint, computed here from the
+/// key itself, never taken from the file's text (#142).
+fn offered_key(data: &Path, name: &str) -> Result<(String, String), String> {
+    let offers: Value = std::fs::read_to_string(data.join(PHONE_KEYS))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let Some(key) = offers[name]["public_key"].as_str() else {
+        return Err(format!(
+            "that phone offers no key: `{name}` has offered none to the network dashboard since \
+             it started. In the app, Settings, \"Approve from this phone\", then try again"
+        ));
+    };
+    let key = key.trim().to_ascii_lowercase();
+    by_your_leave::signing::public_key(&key).map_err(|e| format!("the offered key: {e}"))?;
+    let fingerprint = by_your_leave::signing::short_fingerprint(&key)?;
+    Ok((key, fingerprint))
+}
+
+/// `byleave device enrol-phone`: enrol the key a paired phone offers as the
+/// device `name`, signed by this computer's device (#142). The phone is
+/// never the first device.
+fn enrol_phone(data: &Path, name: &str) -> Result<(), String> {
+    let (public_key, fingerprint) = offered_key(data, name)?;
+    let devices = send(data, HumanRequest::Devices)?;
+    let active: Vec<&str> = devices
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["revoked"].is_null())
+        .filter_map(|d| d["name"].as_str())
+        .collect();
+    if active.is_empty() {
+        return Err(
+            "enrol this computer first (`byleave device enrol`): a phone is enrolled with the \
+             signature of a device already enrolled"
+                .into(),
+        );
+    }
+    if active.contains(&name) {
+        return Err(format!(
+            "a device named `{name}` is already enrolled: revoke it first (`byleave device \
+             revoke {name} --reason ...`)"
+        ));
+    }
+    println!("Enrol the phone `{name}` as a device, to approve from it.");
+    println!();
+    println!("    Its key: {fingerprint}");
+    println!();
+    println!(
+        "Check that the phone shows the same key. If it does not, cancel Windows Hello: \
+         nothing is enrolled."
+    );
+    ask(
+        data,
+        HumanRequest::EnrolDevice {
+            name: name.to_owned(),
+            public_key,
+            recover: false,
+        },
+    )?;
+    println!("phone `{name}` enrolled: approvals on");
+    Ok(())
 }
 
 /// `byleave device enrol`: make this machine's Windows Hello key for the
@@ -1381,6 +1457,16 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
                     println!("device `{}` revoked", other.as_str().unwrap_or("?"));
                 }
             }
+            [op, name] if op == "enrol-phone" => {
+                // The key is the one the phone offered the network
+                // dashboard; no other source is taken.
+                if !has(args, "--from-dashboard") {
+                    return Err(
+                        "usage: byleave device --data DIR enrol-phone NAME --from-dashboard".into(),
+                    );
+                }
+                enrol_phone(&data, name)?;
+            }
             [op, name] if op == "revoke" => {
                 ask(
                     &data,
@@ -1393,8 +1479,8 @@ fn client(cmd: &str, args: &[String]) -> Result<(), String> {
             }
             _ => {
                 return Err(
-                    "usage: byleave device --data DIR [enrol NAME [--recover] | revoke NAME \
-                     --reason TEXT]"
+                    "usage: byleave device --data DIR [enrol NAME [--recover] | enrol-phone NAME \
+                     --from-dashboard | revoke NAME --reason TEXT]"
                         .into(),
                 );
             }
@@ -2055,6 +2141,50 @@ fn asks_for_note(answer: &str, note: Option<&str>, interactive: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `device_b.der`'s public key, and its short fingerprint worked out
+    /// apart from this code (#142).
+    const PHONE_KEY: &str = "30820122300d06092a864886f70d01010105000382010f003082010a0282010100c7a73b3fe11294ef172c333badd3819df9ebb94c0324c9775b8a82de1645b5e9e83046eff09e4ba2ac14840fdb4b779ffa353fe148e316f518a9e883368f5e4c3c20b6eaf14a581a3384d5781efa9abc16802db3889ec0bfdb79f645798b49115db6cb8452b7807945d0090db477c898fe50d9901e2dd06ca310fc7a94cdac483ffc350a5dc86031b6f000154bcd6bf19f0bc72c4539d2083bfc429d1d20ffea1ce8be1cb9a26a4e3a5d7290ff4b9a8e189b850d9a96b8500c9550ab7171a0b5b13a4f066e478c042fe0828772e1ac00df3842ae218e52996f9a0a1c323b7bec819f2415d0045c5e30f22282f61a26b94b3f21a8fd7368af4bc70b70df9dd9c10203010001";
+
+    fn offers_in(text: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "byleave-offers-{}-{}",
+            std::process::id(),
+            DAY_MS.wrapping_add(text.len() as i64)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(PHONE_KEYS), text).unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_offered_key_is_read_with_the_fingerprint_of_the_key_itself() {
+        // The file's fingerprint is wrong: the one shown is the key's own.
+        let dir = offers_in(&format!(
+            r#"{{"pixel":{{"public_key":"{PHONE_KEY}","fingerprint":"0000 0000 0000 0000"}}}}"#
+        ));
+        assert_eq!(
+            offered_key(&dir, "pixel").unwrap(),
+            (PHONE_KEY.to_owned(), "8bc6 1489 471d 176f".to_owned())
+        );
+        let none = offered_key(&dir, "tablet").unwrap_err();
+        assert!(none.contains("offers no key"), "{none}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_offered_key_that_is_not_an_rsa_key_is_refused() {
+        let dir = offers_in(r#"{"pixel":{"public_key":"deadbeef"}}"#);
+        assert!(offered_key(&dir, "pixel").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn no_offers_file_is_no_offer() {
+        let dir = std::env::temp_dir().join(format!("byleave-no-offers-{}", std::process::id()));
+        let none = offered_key(&dir, "pixel").unwrap_err();
+        assert!(none.contains("offers no key"), "{none}");
+    }
 
     #[test]
     fn a_day_starts_at_midnight_utc() {
