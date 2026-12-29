@@ -267,10 +267,11 @@ fn a_phone_pairs_claims_and_is_removed_through_the_network_dashboard() {
     assert_eq!(status, 200, "{body}");
     let (status, _, body) = send(port, "GET", "/api/me", Some(&token));
     assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap(),
-        json!({ "decisions": false, "phone": "pixel" })
-    );
+    // #142 adds `enrolled` to a phone's `me`: what this line pins is that
+    // the phone does not decide, and its name.
+    let me: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(me["decisions"], json!(false), "{me}");
+    assert_eq!(me["phone"], json!("pixel"), "{me}");
     let (status, _, body) = send(port, "POST", "/api/handover", Some(&token));
     assert_eq!(status, 403, "{body}");
     let (status, _, _) = send(port, "GET", "/api/status", Some("not-a-session"));
