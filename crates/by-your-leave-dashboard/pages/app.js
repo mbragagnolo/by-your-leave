@@ -606,19 +606,53 @@ async function newGoalView() {
 // one hands its pairing to `byleave`, which signs it; the server makes the
 // code and gives it only in the answer to "Add a phone". The QR code and
 // the link are shown once the kernel logs `phone.paired` for that name.
+// A phone that offers its signing key is enrolled by `byleave` too (#142):
+// "Enrol…" hands it over, and `byleave` shows the key's fingerprint.
 async function phonesView() {
   const list = el('div', {});
   const result = el('div', {});
+  // What a phone's key is: enrolled, offered, or neither.
+  function signing(p, computer) {
+    if (p.enrolled && p.offer) {
+      return el('td', {}, 'Approvals on. ', el('span', { class: 'muted' },
+        'It offers a new key ', el('code', {}, text(p.offer.fingerprint)),
+        ': already enrolled, so it is enrolled only once its device is revoked (',
+        el('code', {}, 'byleave device revoke'), ').'));
+    }
+    if (p.enrolled) return el('td', {}, 'Approvals on');
+    if (!p.offer) return el('td', { class: 'muted' }, 'No signing key');
+    const offered = ['Offers a signing key ', el('code', {}, text(p.offer.fingerprint)), ' '];
+    if (!computer) {
+      return el('td', {}, ...offered, el('span', { class: 'muted' },
+        'Enrol this computer first (', el('code', {}, 'byleave device enrol'), ').'));
+    }
+    return el('td', {}, ...offered,
+      el('button', { type: 'button', onclick: () => enrol(p.name, p.offer.fingerprint) }, 'Enrol…'));
+  }
   async function drawList() {
-    const phones = await api('/api/phones');
+    const [phones, devices] = await Promise.all([api('/api/phones'), api('/api/devices')]);
+    const computer = (Array.isArray(devices) ? devices : []).some((d) => !d.revoked);
     const shown = phones.filter((p) => !p.removed);
     list.replaceChildren(shown.length
-      ? table(['Phone', 'Paired', 'State', ''], shown.map((p) => el('tr', {},
+      ? table(['Phone', 'Paired', 'State', 'Signing', ''], shown.map((p) => el('tr', {},
         el('td', {}, text(p.name)),
         el('td', {}, new Date(p.paired_at).toLocaleString()),
         el('td', {}, p.claimed ? 'In use' : 'Waiting for its code'),
+        signing(p, computer),
         el('td', {}, el('button', { type: 'button', onclick: () => remove(p.name) }, 'Remove')))))
       : el('p', { class: 'muted' }, 'No phone is paired.'));
+  }
+  // The enrolment is `byleave`'s, signed with Windows Hello (D-94).
+  async function enrol(name, fingerprint) {
+    try {
+      await api('/api/phones/enrol', { method: 'POST', body: { name } });
+      result.replaceChildren(el('p', { class: 'note' },
+        'byleave is open in a window of its own to enrol ', text(name),
+        '. Check that the key it shows is ', el('code', {}, text(fingerprint)),
+        ', as on the phone, then confirm with Windows Hello. If the window is closed without confirming, nothing is enrolled.'));
+    } catch (e) {
+      result.replaceChildren(el('div', { class: 'notice' }, text(e.message)));
+    }
   }
   // Removing only takes access away: at once, with no prompt (D-104).
   async function remove(name) {
@@ -677,13 +711,18 @@ async function phonesView() {
         }
       } catch (e) { /* the list below says what the kernel has */ }
     }
-    if (summary.type && summary.type.startsWith('phone.')) drawList().catch(() => {});
+    if (summary.type && (summary.type.startsWith('phone.') || summary.type.startsWith('device.'))) {
+      drawList().catch(() => {});
+    }
   });
   await drawList();
   return el('div', {},
     el('h2', {}, 'Phones'),
     el('p', { class: 'muted' }, 'A paired phone reads the dashboard over the private network, enters goals and engages the kill switch. It decides nothing: that stays here.'),
     list,
+    // A key the phone offers reaches the network server, and logs nothing
+    // that would tell this page: the page reads again when asked.
+    el('p', {}, el('button', { type: 'button', onclick: () => drawList().catch(() => {}) }, 'Check for offered keys')),
     el('h2', {}, 'Add a phone'),
     el('form', { class: 'act', onsubmit: add },
       el('label', {}, 'Name', name),

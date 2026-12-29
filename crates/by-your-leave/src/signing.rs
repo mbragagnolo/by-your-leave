@@ -48,6 +48,19 @@ pub fn fingerprint(public_key_hex: &str) -> Result<String, String> {
     Ok(hex(&Sha256::digest(&der)))
 }
 
+/// The short fingerprint a person compares between two screens (#142):
+/// the first 8 bytes of the key's SHA-256, as 4 groups of 4 hex digits.
+pub fn short_fingerprint(public_key_hex: &str) -> Result<String, String> {
+    let der = unhex(public_key_hex).map_err(|e| format!("the public key is {e}"))?;
+    let digest = hex(&Sha256::digest(&der)[..8]);
+    Ok(digest
+        .as_bytes()
+        .chunks(4)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
 /// Read a public key, as a device hands it in: DER `SubjectPublicKeyInfo`
 /// in hex, RSA of at least `MIN_KEY_BITS`.
 pub fn public_key(public_key_hex: &str) -> Result<rsa::PublicKey, String> {
@@ -198,6 +211,21 @@ mod tests {
         assert_eq!(unhex("000fff").unwrap(), [0, 15, 255]);
         assert!(unhex("0").is_err());
         assert!(unhex("zz").is_err());
+    }
+
+    /// `device_b.der`'s public key, and its short fingerprint worked out
+    /// apart from this code (Python's `hashlib`): the first 8 bytes of its
+    /// SHA-256, as 4 groups of 4 hex digits (#142).
+    const DEVICE_B: &str = "30820122300d06092a864886f70d01010105000382010f003082010a0282010100c7a73b3fe11294ef172c333badd3819df9ebb94c0324c9775b8a82de1645b5e9e83046eff09e4ba2ac14840fdb4b779ffa353fe148e316f518a9e883368f5e4c3c20b6eaf14a581a3384d5781efa9abc16802db3889ec0bfdb79f645798b49115db6cb8452b7807945d0090db477c898fe50d9901e2dd06ca310fc7a94cdac483ffc350a5dc86031b6f000154bcd6bf19f0bc72c4539d2083bfc429d1d20ffea1ce8be1cb9a26a4e3a5d7290ff4b9a8e189b850d9a96b8500c9550ab7171a0b5b13a4f066e478c042fe0828772e1ac00df3842ae218e52996f9a0a1c323b7bec819f2415d0045c5e30f22282f61a26b94b3f21a8fd7368af4bc70b70df9dd9c10203010001";
+
+    #[test]
+    fn a_short_fingerprint_is_four_groups_of_the_sha256_s_first_8_bytes() {
+        assert_eq!(short_fingerprint(DEVICE_B).unwrap(), "8bc6 1489 471d 176f");
+        assert_eq!(
+            short_fingerprint(&DEVICE_B.to_uppercase()).unwrap(),
+            "8bc6 1489 471d 176f"
+        );
+        assert!(short_fingerprint("not hex").is_err());
     }
 
     #[test]
