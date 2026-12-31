@@ -153,6 +153,12 @@ pub enum Handover {
     /// server made. `byleave` signs it; the code itself never leaves the
     /// server but in the answer to the page that asked.
     PairPhone { name: String, code_hash: String },
+    /// Enrol a phone's offered key as a device (#142). `byleave` reads the
+    /// key from the offer the network server keeps, shows its fingerprint,
+    /// and signs the enrolment with this computer's device.
+    EnrolPhone { name: String },
+    /// Revoke the device of a phone just removed (#142).
+    RevokeDevice { name: String },
 }
 
 /// Starts `byleave` for a hand-over. The real one is [`ByleaveLauncher`];
@@ -164,6 +170,10 @@ pub trait Launcher: Send + Sync + 'static {
 /// The reason `byleave` gives the kernel for a release from the dashboard.
 /// Fixed: nothing the page sends becomes text in the log through it.
 pub const RELEASE_REASON: &str = "released from the dashboard";
+
+/// The reason `byleave` gives the kernel for revoking the device of a phone
+/// removed from the dashboard. Fixed, as [`RELEASE_REASON`] is.
+pub const REVOKE_REASON: &str = "the phone was removed from the dashboard";
 
 /// `byleave` on this computer, for the server's own data folder.
 pub struct ByleaveLauncher {
@@ -200,6 +210,23 @@ impl ByleaveLauncher {
                 name.into(),
                 "--code-hash".into(),
                 code_hash.into(),
+            ],
+            Handover::EnrolPhone { name } => vec![
+                "device".into(),
+                "enrol-phone".into(),
+                "--data".into(),
+                self.data.clone().into(),
+                name.into(),
+                "--from-dashboard".into(),
+            ],
+            Handover::RevokeDevice { name } => vec![
+                "device".into(),
+                "revoke".into(),
+                "--data".into(),
+                self.data.clone().into(),
+                name.into(),
+                "--reason".into(),
+                REVOKE_REASON.into(),
             ],
         };
         args.push("--window".into());
@@ -285,7 +312,8 @@ impl Dashboard {
                     .hosts
                     .first()
                     .map_or(format!("{addr}"), |h| format!("{h}:{port}"));
-                let phones = Arc::new(PhoneSessions::new(n.clock));
+                let offers = Offers::start(options.data.as_deref())?;
+                let phones = Arc::new(PhoneSessions::new(n.clock, offers));
                 // No launcher: nothing from the network starts a decision.
                 (format!("http://{first}"), None, hosts, Some(phones), None)
             }
@@ -398,6 +426,71 @@ const CODE_MS: i64 = 10 * 60 * 1000;
 /// The file the network mode writes its link into, in the data folder.
 pub const NETWORK_LINK: &str = "dashboard-network.json";
 
+/// The file the network mode keeps the phones' offered keys in, in the data
+/// folder (#142): `{ name: { public_key, fingerprint } }`. The network
+/// server alone writes it, and empties it at its start; the desktop's
+/// server and `byleave device enrol-phone` read it. Its name is written
+/// in `byleave` too.
+pub const PHONE_KEYS: &str = "phone-keys.json";
+
+/// The phones' offered keys, as the desktop's server or `byleave` reads
+/// them: by phone name. No file, or one that does not parse, holds none.
+fn read_offers(data: Option<&Path>) -> serde_json::Map<String, Value> {
+    data.and_then(|d| std::fs::read_to_string(d.join(PHONE_KEYS)).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// The offers a network server keeps (#142), and the file it keeps them in.
+struct Offers {
+    file: Option<PathBuf>,
+    keys: Mutex<serde_json::Map<String, Value>>,
+}
+
+impl Offers {
+    /// No offer: the file, if any, is emptied.
+    fn start(data: Option<&Path>) -> Result<Self, String> {
+        let offers = Self {
+            file: data.map(|d| d.join(PHONE_KEYS)),
+            keys: Mutex::new(serde_json::Map::new()),
+        };
+        offers.save(&offers.keys.lock().unwrap())?;
+        Ok(offers)
+    }
+
+    /// Write the file whole, through a file beside it, so a reader sees the
+    /// old offers or the new, never part of them.
+    fn save(&self, keys: &serde_json::Map<String, Value>) -> Result<(), String> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let next = file.with_extension("json.next");
+        std::fs::write(&next, Value::Object(keys.clone()).to_string())
+            .and_then(|()| std::fs::rename(&next, file))
+            .map_err(|e| format!("write {}: {e}", file.display()))
+    }
+
+    /// `name` offers `public_key`, already checked: it replaces any offer
+    /// before it.
+    fn offer(&self, name: &str, public_key: String, fingerprint: String) -> Result<(), String> {
+        let mut keys = self.keys.lock().unwrap();
+        keys.insert(
+            name.to_owned(),
+            json!({ "public_key": public_key, "fingerprint": fingerprint }),
+        );
+        self.save(&keys)
+    }
+
+    /// `name`'s offer is dropped: the phone is removed, or its key enrolled.
+    fn drop_offer(&self, name: &str) {
+        let mut keys = self.keys.lock().unwrap();
+        if keys.remove(name).is_some() {
+            let _ = self.save(&keys);
+        }
+    }
+}
+
 /// SHA-256, in lowercase hex: how a session token is known (D-104).
 fn sha256_hex(text: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -416,6 +509,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// starts again with it.
 struct PhoneSessions {
     clock: Arc<dyn Clock>,
+    offers: Offers,
     idle_days: std::sync::atomic::AtomicU64,
     sessions: Mutex<HashMap<String, (String, i64)>>,
 }
@@ -430,9 +524,10 @@ enum Phone {
 }
 
 impl PhoneSessions {
-    fn new(clock: Arc<dyn Clock>) -> Self {
+    fn new(clock: Arc<dyn Clock>, offers: Offers) -> Self {
         Self {
             clock,
+            offers,
             idle_days: std::sync::atomic::AtomicU64::new(30),
             sessions: Mutex::new(HashMap::new()),
         }
@@ -625,7 +720,14 @@ impl Hub {
             Some("phone.unpaired") => {
                 if let Some(name) = p["name"].as_str() {
                     phones.unpaired(name);
+                    phones.offers.drop_offer(name);
                     self.close_phone(name);
+                }
+            }
+            // A phone's key enrolled: its offer is done with (#142).
+            Some("device.enrolled") => {
+                if let Some(name) = p["name"].as_str() {
+                    phones.offers.drop_offer(name);
                 }
             }
             Some("policy.changed") => {
@@ -1048,28 +1150,43 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
             200,
             &match &caller {
                 Caller::Desktop => json!({ "decisions": true }),
-                Caller::Phone(name) => json!({ "decisions": false, "phone": name }),
+                Caller::Phone(name) => json!({
+                    "decisions": false,
+                    "phone": name,
+                    "enrolled": enrolled_devices(shared).contains(name),
+                }),
             },
         ),
+        // A phone offers its signing key (#142); offering is the phone's.
+        (Post, "/api/phone/key") => match (&caller, &shared.phones) {
+            (Caller::Phone(name), Some(phones)) => match body(&mut request) {
+                Ok(b) => offer_key(&phones.offers, name, &b),
+                Err(a) => a,
+            },
+            _ => refuse(403, "offering a signing key is the phone's"),
+        },
         // The phones, on the desktop only (D-104).
         (Get, "/api/phones") if desktop => phones_list(shared),
+        // The devices, read only, for the Phones view's "Enrol this
+        // computer first" (#142).
+        (Get, "/api/devices") if desktop => read(shared, HumanRequest::Devices),
         (Post, "/api/phones/add") if desktop => match body(&mut request) {
             Ok(b) => add_phone(shared, &b),
             Err(a) => a,
         },
         (Post, "/api/phones/remove") if desktop => match body(&mut request) {
-            Ok(b) => act(
-                shared,
-                fields(&b, &["name"], &["name"]).map(|f| HumanRequest::UnpairPhone {
-                    name: f.get("name"),
-                    reason: REMOVE_REASON.into(),
-                }),
-            ),
+            Ok(b) => remove_phone(shared, &b),
             Err(a) => a,
         },
-        (_, "/api/phones" | "/api/phones/add" | "/api/phones/remove") if desktop => {
-            refuse(405, "not with that method")
-        }
+        (Post, "/api/phones/enrol") if desktop => match body(&mut request) {
+            Ok(b) => enrol_phone(shared, &b),
+            Err(a) => a,
+        },
+        (
+            _,
+            "/api/phones" | "/api/phones/add" | "/api/phones/remove" | "/api/phones/enrol"
+            | "/api/devices",
+        ) if desktop => refuse(405, "not with that method"),
         // Nothing from the network starts a decision (D-105): refused
         // before the body is read, whatever it holds.
         (Post, "/api/handover") if matches!(caller, Caller::Phone(_)) => refuse(
@@ -1167,7 +1284,7 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
             "/api/events" | "/api/me" | "/api/reconnect" | "/api/status" | "/api/tree"
             | "/api/result" | "/api/trace" | "/api/search" | "/api/goals" | "/api/cancel"
             | "/api/kill" | "/api/handover" | "/api/say" | "/api/replay-runs" | "/api/replay-run"
-            | "/api/settings",
+            | "/api/settings" | "/api/phone/key",
         ) => refuse(405, "not with that method"),
         _ => refuse(404, "no such route"),
     };
@@ -1182,14 +1299,120 @@ pub const REMOVE_REASON: &str = "removed from the dashboard";
 fn phones_list(shared: &Shared) -> Answer {
     match phones_now(shared) {
         Ok(mut phones) => {
+            // Each phone's offered key, which the network server keeps, and
+            // whether a device of its name is enrolled (#142).
+            let offers = read_offers(shared.data.as_deref());
+            let enrolled = enrolled_devices(shared);
             for p in phones.as_array_mut().into_iter().flatten() {
                 if let Some(p) = p.as_object_mut() {
                     p.remove("session_hash");
+                    let name = p.get("name").and_then(Value::as_str).unwrap_or_default();
+                    let removed = p.get("removed") == Some(&Value::Bool(true));
+                    let offer = match offers.get(name) {
+                        Some(o) if !removed => o.clone(),
+                        _ => Value::Null,
+                    };
+                    let on = !removed && enrolled.iter().any(|d| d == name);
+                    p.insert("offer".into(), offer);
+                    p.insert("enrolled".into(), Value::Bool(on));
                 }
             }
             json_answer(200, &phones)
         }
         Err(a) => a,
+    }
+}
+
+/// The names of the devices enrolled and not revoked, from the kernel's
+/// `devices`. A read that fails, or gives no list, gives none.
+fn enrolled_devices(shared: &Shared) -> Vec<String> {
+    match shared.kernel.request(HumanRequest::Devices) {
+        Ok(HumanResponse::Ok { result }) => result
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["revoked"].is_null())
+            .filter_map(|d| d["name"].as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A phone's offer of its signing key (#142): a DER RSA
+/// `SubjectPublicKeyInfo` of at least 2048 bits, in hex, as the kernel
+/// takes a device's. It replaces the phone's offer before it.
+fn offer_key(offers: &Offers, name: &str, body: &Value) -> Answer {
+    let key = match fields(body, &["public_key"], &["public_key"]) {
+        Ok(f) => f.get("public_key").trim().to_ascii_lowercase(),
+        Err(why) => return refuse(400, &why),
+    };
+    if let Err(why) = by_your_leave::signing::public_key(&key) {
+        return refuse(400, &why);
+    }
+    let fingerprint = match by_your_leave::signing::short_fingerprint(&key) {
+        Ok(f) => f,
+        Err(why) => return refuse(400, &why),
+    };
+    match offers.offer(name, key, fingerprint.clone()) {
+        Ok(()) => json_answer(200, &json!({ "fingerprint": fingerprint })),
+        Err(e) => refuse(500, &e),
+    }
+}
+
+/// "Enrol…" for a phone (#142): handed over to `byleave device
+/// enrol-phone`, which reads the offered key itself and signs with this
+/// computer's device. The server enrols nothing (D-94).
+fn enrol_phone(shared: &Shared, body: &Value) -> Answer {
+    let name = match fields(body, &["name"], &["name"]) {
+        Ok(f) => f.get("name"),
+        Err(why) => return refuse(400, &why),
+    };
+    if enrolled_devices(shared).is_empty() {
+        return refuse(
+            409,
+            "enrol this computer first (`byleave device enrol`): a phone is enrolled with the \
+             signature of a device already enrolled",
+        );
+    }
+    if !read_offers(shared.data.as_deref()).contains_key(&name) {
+        return refuse(400, "that phone offers no key");
+    }
+    let Some(launcher) = &shared.launcher else {
+        return refuse(501, "this server has no `byleave` to hand an enrolment to");
+    };
+    match launcher.launch(&Handover::EnrolPhone { name: name.clone() }) {
+        Ok(()) => json_answer(202, &json!({ "enrolling": name })),
+        Err(e) => refuse(500, &e),
+    }
+}
+
+/// Remove a phone: unpaired at once, as before; then, if a device of its
+/// name is enrolled, its revocation handed over to `byleave` (#142), which
+/// signs it.
+fn remove_phone(shared: &Shared, body: &Value) -> Answer {
+    let name = match fields(body, &["name"], &["name"]) {
+        Ok(f) => f.get("name"),
+        Err(why) => return refuse(400, &why),
+    };
+    let answer = ask_kernel(
+        shared,
+        HumanRequest::UnpairPhone {
+            name: name.clone(),
+            reason: REMOVE_REASON.into(),
+        },
+    );
+    if answer.status_code().0 >= 300 || !enrolled_devices(shared).contains(&name) {
+        return answer;
+    }
+    let Some(launcher) = &shared.launcher else {
+        return answer;
+    };
+    match launcher.launch(&Handover::RevokeDevice { name }) {
+        Ok(()) => answer,
+        Err(e) => refuse(
+            500,
+            &format!("the phone is removed, but its device's revocation was not handed over: {e}"),
+        ),
     }
 }
 
@@ -1462,8 +1685,13 @@ fn handover(shared: &Shared, body: &Value) -> Answer {
                 return refuse(409, "the kill switch is not engaged");
             }
         }
-        // A pairing is handed over by "Add a phone", never from this body.
-        Handover::PairPhone { .. } => return refuse(400, WHAT),
+        // A pairing is handed over by "Add a phone", an enrolment by
+        // "Enrol…" and a revocation by a removal, never from this body.
+        Handover::PairPhone { .. }
+        | Handover::EnrolPhone { .. }
+        | Handover::RevokeDevice { .. } => {
+            return refuse(400, WHAT);
+        }
     }
     match launcher.launch(&wanted) {
         Ok(()) => json_answer(202, &json!({ "handed_over": true })),
@@ -1532,6 +1760,7 @@ pub fn may_send(request: &HumanRequest) -> bool {
             | HumanRequest::Say { .. }
             | HumanRequest::Phones
             | HumanRequest::UnpairPhone { .. }
+            | HumanRequest::Devices
     )
 }
 
@@ -1854,9 +2083,41 @@ mod tests {
         }
     }
 
+    /// The network server's offers file: emptied at its start, written
+    /// whole at each change, and read back as the desktop's server reads it.
+    #[test]
+    fn offers_are_kept_in_their_file_and_emptied_at_a_start() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(PHONE_KEYS),
+            r#"{"old":{"public_key":"00"}}"#,
+        )
+        .unwrap();
+        let offers = Offers::start(Some(dir.path())).unwrap();
+        assert!(
+            read_offers(Some(dir.path())).is_empty(),
+            "emptied at the start"
+        );
+        offers.offer("pixel", "aa".into(), "f1".into()).unwrap();
+        offers.offer("tablet", "bb".into(), "f2".into()).unwrap();
+        offers.offer("pixel", "cc".into(), "f3".into()).unwrap();
+        let read = read_offers(Some(dir.path()));
+        assert_eq!(
+            read["pixel"],
+            json!({ "public_key": "cc", "fingerprint": "f3" })
+        );
+        assert_eq!(read["tablet"]["public_key"], json!("bb"));
+        offers.drop_offer("pixel");
+        offers.drop_offer("nobody");
+        let read = read_offers(Some(dir.path()));
+        assert!(!read.contains_key("pixel"));
+        assert!(read.contains_key("tablet"));
+        assert!(!dir.path().join("phone-keys.json.next").exists());
+    }
+
     fn sessions(days: u64) -> (Arc<At>, PhoneSessions) {
         let clock = Arc::new(At(std::sync::atomic::AtomicI64::new(1_000)));
-        let s = PhoneSessions::new(clock.clone());
+        let s = PhoneSessions::new(clock.clone(), Offers::start(None).unwrap());
         s.set_idle_days(&json!({ "phone_idle_days": days }));
         (clock, s)
     }

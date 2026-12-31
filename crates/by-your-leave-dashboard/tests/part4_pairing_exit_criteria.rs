@@ -373,7 +373,14 @@ fn api_phones_returns_the_kernel_s_phones_without_session_hash() {
     let s = Desktop::start();
     let r = s.get("/api/phones");
     assert_eq!(r.status, 200, "{}", r.body);
-    let listed: Value = serde_json::from_str(&r.body).unwrap();
+    let mut listed: Value = serde_json::from_str(&r.body).unwrap();
+    // #142 adds each phone's `offer` and `enrolled`: what this line pins is
+    // the kernel's phones, without the session's hash.
+    for p in listed.as_array_mut().unwrap() {
+        let p = p.as_object_mut().unwrap();
+        p.remove("offer");
+        p.remove("enrolled");
+    }
     assert_eq!(
         listed,
         json!([

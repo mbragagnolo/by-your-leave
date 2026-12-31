@@ -168,6 +168,44 @@ fn an_address_not_on_this_machine_stops_the_program_with_an_error_naming_it() {
     );
 }
 
+/// Regression, #142: "the network dashboard binary never writes the phones'
+/// offered keys to `phone-keys.json`". Run as the real program, it wrote
+/// `dashboard-network.json` but no `phone-keys.json`, so the desktop's
+/// Phones view never showed an offer and "Enrol…" always answered "that
+/// phone offers no key". Behavior, "One offer per phone": the network
+/// dashboard "writes its offers to `phone-keys.json` in the data folder
+/// [...]. It alone writes the file: it empties it at its start".
+#[test]
+fn the_network_program_empties_phone_keys_json_in_the_data_folder_at_its_start() {
+    let data = tempfile::tempdir().unwrap();
+    let port = free_port();
+    let _d = network(data.path(), port);
+    // Started: its link is written.
+    let link = data.path().join("dashboard-network.json");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(&link).is_ok_and(|t| !t.is_empty()) {
+        assert!(Instant::now() < deadline, "no {}", link.display());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let file = data.path().join("phone-keys.json");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let text = loop {
+        if let Ok(text) = std::fs::read_to_string(&file)
+            && !text.is_empty()
+        {
+            break text;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the started network dashboard wrote no {}",
+            file.display()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let offers: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    assert_eq!(offers, json!({}), "no offer at its start");
+}
+
 // -- the pages ---------------------------------------------------------------------
 
 fn pages(name: &str) -> String {

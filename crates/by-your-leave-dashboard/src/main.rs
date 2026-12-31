@@ -142,6 +142,9 @@ fn network(
         return Err(format!("--listen needs a --host. {USAGE}"));
     }
     options.launcher = None;
+    // The phones' offered keys are kept in the data folder, where the
+    // desktop's server and `byleave` read them (#142, B-154).
+    options.data = Some(data.clone());
     options.network = Some(Network {
         listen,
         hosts,

@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -98,6 +100,9 @@ private fun App(pairings: Pairings) {
             ConnectionService.stop(context)
             NotifyState.of(context).clear().forEach { ReminderAlarms.cancel(context, it) }
             pairings.forget()
+            // Its key is the device the computer revokes with the removal
+            // (#142): a new pairing makes a new one.
+            SigningKey(context).delete()
             WebStorage.getInstance().deleteAllData()
             settings = false
         }
@@ -123,13 +128,15 @@ private fun App(pairings: Pairings) {
         when (val s = screen) {
             is Screen.Unpaired -> PairingScreen(design, s.notice) { happen(Happening.Link(it)) }
             is Screen.Pairing -> PairingPages(s, ::happen)
-            is Screen.Paired ->
+            is Screen.Paired -> {
+                OfferOnReturn(s.origin, s.session)
                 if (settings) {
-                    SettingsScreen(design, s.origin, onBack = { settings = false }, onForget = { happen(Happening.Forget) })
+                    SettingsScreen(design, s.origin, s.session, onBack = { settings = false }, onForget = { happen(Happening.Forget) })
                 } else {
                     PagedScreen(design, s, pairings, onSettings = { settings = true }, happen = ::happen)
                     AskAfterPairing()
                 }
+            }
         }
     }
 }
@@ -218,6 +225,21 @@ private fun PairingPages(s: Screen.Pairing, happen: (Happening) -> Unit) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Each return of the paired app to the foreground, on whichever screen, a
+ * key not yet enrolled is offered again: the network dashboard keeps offers
+ * only until it restarts (#142).
+ */
+@Composable
+private fun OfferOnReturn(origin: String, session: String) {
+    val context = LocalContext.current
+    var returns by remember { mutableStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { returns++ }
+    LaunchedEffect(returns) {
+        if (returns > 0) withContext(Dispatchers.IO) { Dashboard.offerIfWaiting(SigningKey(context), origin, session) }
+    }
+}
+
 @Composable
 private fun PagedScreen(
     design: Design,
@@ -342,7 +364,7 @@ private fun AskAfterPairing() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingsScreen(design: Design, origin: String, onBack: () -> Unit, onForget: () -> Unit) {
+private fun SettingsScreen(design: Design, origin: String, session: String, onBack: () -> Unit, onForget: () -> Unit) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val settings = remember { NotifySettings(context) }
@@ -363,7 +385,10 @@ private fun SettingsScreen(design: Design, origin: String, onBack: () -> Unit, o
             )
         },
     ) { inner ->
-        Column(Modifier.padding(inner).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(
+            Modifier.padding(inner).verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
             Text(design.name, style = MaterialTheme.typography.titleMedium)
             Text("Paired with", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(origin)
@@ -390,6 +415,8 @@ private fun SettingsScreen(design: Design, origin: String, onBack: () -> Unit, o
                 Missing("The app is not exempt from battery optimisation: notifications can come late.") { askBattery(context) }
             }
 
+            ApproveFromThisPhone(origin, session)
+
             Text(
                 "Forgetting removes the pairing from this phone only. The computer removes it under Phones.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -398,6 +425,94 @@ private fun SettingsScreen(design: Design, origin: String, onBack: () -> Unit, o
         }
     }
 }
+
+/**
+ * "Approve from this phone" (#142): a key in Android's keystore, offered to
+ * the dashboard, enrolled on the computer with `byleave` after the owner
+ * compares its fingerprint on both screens. While it waits, the dashboard
+ * is asked every few seconds whether it is enrolled.
+ */
+@Composable
+private fun ApproveFromThisPhone(origin: String, session: String) {
+    val context = LocalContext.current
+    val key = remember { SigningKey(context) }
+    var state by remember { mutableStateOf(key.state()) }
+    var fingerprint by remember { mutableStateOf(key.publicKey()?.let(Fingerprint::of)) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var making by remember { mutableStateOf(false) }
+    var takesOver by remember { mutableStateOf(key.fingerprintTakesOver()) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        state = key.state()
+        takesOver = key.fingerprintTakesOver()
+    }
+    LaunchedEffect(state) {
+        while (state == Approvals.State.WAITING || state == Approvals.State.ON) {
+            withContext(Dispatchers.IO) { Dashboard.enrolled(origin, session) }?.let { key.enrolled = it }
+            state = key.state()
+            if (state != Approvals.State.WAITING) break
+            kotlinx.coroutines.delay(ENROLLED_POLL_MS)
+        }
+    }
+    LaunchedEffect(making) {
+        if (!making) return@LaunchedEffect
+        val made = withContext(Dispatchers.IO) {
+            val der = key.create()
+            Dashboard.offerKey(origin, session, der) to der
+        }
+        fingerprint = Fingerprint.of(made.second)
+        note = if (made.first in 200..299) null else "The computer could not be reached: the key is offered again when the app next starts."
+        state = key.state()
+        takesOver = key.fingerprintTakesOver()
+        making = false
+    }
+    Text("Approvals", style = MaterialTheme.typography.titleMedium)
+    when (state) {
+        Approvals.State.ON -> {
+            Text("Approvals on")
+            fingerprint?.let { Text("Your key: $it", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        Approvals.State.WAITING -> {
+            fingerprint?.let { Text("Your key: $it") }
+            Text("Waiting to be enrolled")
+            Text(
+                "On the computer: Phones, then \"Enrol…\" beside this phone. Check that the key it shows is the same as here.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Approvals.State.OFF, Approvals.State.NONE -> {
+            if (state == Approvals.State.OFF) {
+                Text(
+                    "Approvals are off: a fingerprint was added to this phone, so Android retired its key. Make a new one to approve from this phone again.",
+                    color = MaterialTheme.colorScheme.error,
+                )
+            } else {
+                Text(
+                    "Approve escalations here, with your fingerprint or screen lock, once this phone's key is enrolled on the computer.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Button(enabled = !making, onClick = {
+                if (key.lockSet()) {
+                    note = null
+                    making = true
+                } else {
+                    note = "A screen lock is needed first (a PIN, pattern or password, in Android's Security settings): the key is used only after you unlock."
+                }
+            }) { Text(if (making) "Making the key…" else "Approve from this phone") }
+        }
+    }
+    if (takesOver) {
+        Text(
+            "A fingerprint is set up on this phone, but this key is unlocked with the screen lock. Make a new key so the fingerprint approves instead. On the computer, revoke the old key first (byleave device revoke), then \"Enrol…\" again.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(enabled = !making, onClick = { note = null; making = true }) { Text("Use the fingerprint instead") }
+    }
+    note?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+}
+
+/** How often Settings asks the dashboard whether the key is enrolled, while it waits. */
+private const val ENROLLED_POLL_MS = 5_000L
 
 @Composable
 private fun Setting(title: String, detail: String, on: Boolean, onChange: (Boolean) -> Unit) {
