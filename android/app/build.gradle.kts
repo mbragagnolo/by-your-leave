@@ -1,3 +1,5 @@
+import javax.inject.Inject
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -17,6 +19,9 @@ android {
         versionName = "0.19.0"
         // #141's functional tests drive the app on an emulator (not in CI).
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // The approval view is built for these two only (#143): the
+        // phone's and the emulator's.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     buildFeatures {
@@ -31,6 +36,50 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = false
     }
+}
+
+// The approval view in Rust (#143): `by-your-leave-approval`, through the
+// JNI crate `by-your-leave-approval-android`, built with cargo-ndk for the
+// phone (arm64-v8a) and the emulator (x86_64). It needs Rust, those two
+// targets and cargo-ndk; the NDK is the SDK's.
+abstract class CargoNdk : DefaultTask() {
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @get:InputFiles abstract val sources: ConfigurableFileCollection
+
+    @get:Internal abstract val repo: DirectoryProperty
+
+    @get:Input abstract val sdk: Property<String>
+
+    @get:Inject abstract val exec: ExecOperations
+
+    @TaskAction
+    fun build() {
+        exec.exec {
+            workingDir = repo.get().asFile
+            environment("ANDROID_HOME", sdk.get())
+            commandLine(
+                "cargo", "ndk", "-t", "arm64-v8a", "-t", "x86_64",
+                "-o", outputDir.get().asFile.absolutePath,
+                "build", "--release", "--locked", "-p", "by-your-leave-approval-android",
+            )
+        }
+    }
+}
+
+val repoDir: File = rootDir.parentFile
+val buildRustJniLibs = tasks.register<CargoNdk>("buildRustJniLibs") {
+    repo.set(repoDir)
+    sdk.set(androidComponents.sdkComponents.sdkDirectory.map { it.asFile.absolutePath })
+    sources.from(
+        repoDir.resolve("crates/by-your-leave-approval/src"),
+        repoDir.resolve("crates/by-your-leave-approval-android/src"),
+        repoDir.resolve("crates/by-your-leave-protocol/src"),
+        repoDir.resolve("Cargo.lock"),
+    )
+}
+androidComponents {
+    onVariants { variant -> variant.sources.jniLibs?.addGeneratedSourceDirectory(buildRustJniLibs, CargoNdk::outputDir) }
 }
 
 dependencies {

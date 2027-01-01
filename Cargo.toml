@@ -5,6 +5,7 @@ members = [
     "crates/byleave",
     "crates/by-your-leave-protocol",
     "crates/by-your-leave-approval",
+    "crates/by-your-leave-approval-android",
     "crates/by-your-leave-agent",
     "crates/by-your-leave-probe",
     "crates/by-your-leave-model-scripted",
