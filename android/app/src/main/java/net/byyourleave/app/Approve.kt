@@ -192,6 +192,8 @@ fun DecideScreen(origin: String, session: String, target: Target, onClose: (Stri
     val key = remember { SigningKey(context) }
     val scope = rememberCoroutineScope()
     var step by remember { mutableStateOf<Step>(Step.Reading) }
+    // The escalation's title, kept once read, for the steps after choosing.
+    var heading by remember { mutableStateOf<String?>(null) }
     BackHandler { onClose(null) }
 
     fun prepare(request: JSONObject) {
@@ -305,7 +307,7 @@ fun DecideScreen(origin: String, session: String, target: Target, onClose: (Stri
                 step = when {
                     status == null -> Step.Failed("The computer could not be reached.", null, again = false)
                     e == null -> Step.Gone
-                    else -> Step.Choosing(e)
+                    else -> Step.Choosing(e).also { heading = Decisions.title(e.optString("kind")) }
                 }
             }
             Target.Release -> prepare(Decisions.release())
@@ -316,7 +318,7 @@ fun DecideScreen(origin: String, session: String, target: Target, onClose: (Stri
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(titleOf(target, step)) },
+                title = { Text(titleOf(target, heading)) },
                 navigationIcon = { TextButton(onClick = { onClose(null) }) { Text("Back") } },
             )
         },
@@ -352,11 +354,10 @@ fun DecideScreen(origin: String, session: String, target: Target, onClose: (Stri
     }
 }
 
-private fun titleOf(target: Target, step: Step): String = when {
-    target is Target.Release -> "Release the kill switch"
-    target is Target.Revoke -> "Revoke a device"
-    step is Step.Choosing -> Decisions.title(step.escalation.optString("kind"))
-    else -> "Decide"
+private fun titleOf(target: Target, heading: String?): String = when (target) {
+    Target.Release -> "Release the kill switch"
+    is Target.Revoke -> "Revoke a device"
+    is Target.Escalation -> heading ?: "Decide"
 }
 
 /** The escalation as the escalations read gives it, and its options. */
