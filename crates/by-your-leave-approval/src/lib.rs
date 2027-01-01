@@ -164,6 +164,56 @@ pub fn view(view: &Value, statement: &str) -> Vec<Part> {
     parts
 }
 
+/// The parts of a prepared decision that name what is decided, from its
+/// statement alone (#143): the operation, the action and its arguments
+/// when the subject names one, the request, the subject and the expiry,
+/// each with the text `view` gives it. A front end that reaches the kernel
+/// through a server in between shows these as what it signs, so the server
+/// cannot change them.
+pub fn from_statement(statement: &str) -> Vec<Part> {
+    let said: Value = serde_json::from_str(statement).unwrap_or_default();
+    let action = &said["subject"]["action"];
+    let view = if action["tool"].is_string() {
+        action.clone()
+    } else {
+        Value::Null
+    };
+    self::view(&view, statement)
+        .into_iter()
+        .filter(|p| p.decides)
+        .collect()
+}
+
+/// The order of the parts' keys, as `view` gives them.
+const ORDER: &[&str] = &[
+    "operation",
+    "action",
+    "arguments",
+    "origin",
+    "question",
+    "quoted",
+    "request",
+    "subject",
+    "expiry",
+];
+
+/// The view of a decision prepared through a server in between (#143):
+/// what decides is [`from_statement`]'s, and only that; the rest, what
+/// decides nothing (who asked for it, the kernel's question, a role's
+/// words), is `view`'s, and only that; in `view`'s order of keys. Equal to
+/// `view(view, statement)` whenever the view agrees with the statement.
+pub fn relayed(view: &Value, statement: &str) -> Vec<Part> {
+    let mut parts = from_statement(statement);
+    parts.extend(
+        self::view(view, statement)
+            .into_iter()
+            .filter(|p| !p.decides),
+    );
+    // Stable: words quoted more than once keep their order.
+    parts.sort_by_key(|p| ORDER.iter().position(|k| *k == p.key));
+    parts
+}
+
 /// The plain text of the view: every part, in order, one after another.
 pub fn text(parts: &[Part]) -> String {
     let mut out = String::new();
@@ -267,6 +317,52 @@ mod tests {
 
     fn keys(parts: &[Part]) -> Vec<&str> {
         parts.iter().map(|p| p.key).collect()
+    }
+
+    /// The statement of an action as the kernel prepares it: its subject
+    /// names the action (the tool, its arguments, the class, the pack).
+    fn action_statement() -> String {
+        let mut s: Value = serde_json::from_str(&statement("answer")).unwrap();
+        s["subject"]["action"] = json!({
+            "tool": "t.publish", "arguments": { "title": "Hello" }, "class": 2, "pack": "notes"
+        });
+        s.to_string()
+    }
+
+    /// #143: from the statement alone, the parts that decide, with the
+    /// desktop's text.
+    #[test]
+    fn the_statement_alone_gives_the_parts_that_decide_with_the_desktops_text() {
+        let s = action_statement();
+        let desk: Vec<Part> = view(&action_view(), &s)
+            .into_iter()
+            .filter(|p| p.decides)
+            .collect();
+        assert_eq!(from_statement(&s), desk);
+    }
+
+    /// #143: a view's words fill in what decides nothing, in the desktop's
+    /// order; what decides is the statement's, whatever the view says.
+    #[test]
+    fn relayed_takes_what_decides_from_the_statement_and_the_rest_from_the_view() {
+        let s = action_statement();
+        assert_eq!(relayed(&action_view(), &s), view(&action_view(), &s));
+        let mut lying = action_view();
+        lying["tool"] = json!("t.delete_everything");
+        let parts = relayed(&lying, &s);
+        assert!(!text(&parts).contains("delete_everything"));
+        assert_eq!(
+            keys(&parts),
+            [
+                "operation",
+                "action",
+                "arguments",
+                "origin",
+                "request",
+                "subject",
+                "expiry"
+            ]
+        );
     }
 
     #[test]
