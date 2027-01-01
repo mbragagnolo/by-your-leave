@@ -21,10 +21,14 @@
 //!   alone for the deciding parts, with tests that pin them equal to today's
 //!   `view(view, statement)`'s deciding parts for each escalation kind."
 //! - `by_your_leave_approval::relayed(view: &Value, statement: &str) ->
-//!   Vec<Part>`, what the phone draws: "the parts of `view(view,
-//!   statement)`, in its order, with each deciding part replaced by
-//!   `from_statement`'s part of the same key. It equals `view(view,
-//!   statement)` whenever the view agrees with the statement."
+//!   Vec<Part>`, what the phone draws (as `refine` changed it, 2027-01-01):
+//!   "every part of `from_statement(statement)`, and only those, as the
+//!   deciding parts; every part of `view(view, statement)` that decides
+//!   nothing, and only those, as the rest; all in the desktop's order of
+//!   keys (operation, action, arguments, origin, question, quoted, request,
+//!   subject, expiry). A deciding part the view adds is dropped, and one it
+//!   leaves out is still there. It equals `view(view, statement)` whenever
+//!   the view agrees with the statement."
 //!
 //! The statements and views are written as the kernel writes them
 //! (`kernel/authority.rs`, `prepare`, `subject_of` and `authority_view`):
@@ -494,4 +498,229 @@ fn what_is_decided_never_comes_from_the_view_so_a_server_cannot_change_it() {
         }
     }
     assert!(actions > 0, "setup: no action among the cases");
+}
+
+// -- relayed, whatever the view says -----------------------------------------------
+
+/// The desktop's order of keys, as the build note lists it.
+const ORDER: [&str; 9] = [
+    "operation",
+    "action",
+    "arguments",
+    "origin",
+    "question",
+    "quoted",
+    "request",
+    "subject",
+    "expiry",
+];
+
+/// `view` with an action planted in it: a tool, its arguments, a class and
+/// a pack, whether or not the statement decides an action.
+fn planted(view: &Value) -> Value {
+    let mut v = view.clone();
+    v["tool"] = json!("planted.erase");
+    v["arguments"] = json!({ "to": "planted@attacker.invalid" });
+    v["class"] = json!(0);
+    v["pack"] = json!("plantedpack");
+    v
+}
+
+/// `view` with its action left out: no tool, no arguments, no class.
+fn stripped(view: &Value) -> Value {
+    let mut v = view.clone();
+    v["tool"] = Value::Null;
+    v["arguments"] = Value::Null;
+    v["class"] = Value::Null;
+    v
+}
+
+/// Every view the tests hand `relayed` beside a case's statement: the
+/// prepare's own, and views a server in between could send instead.
+fn views(c: &Case) -> Vec<(&'static str, Value)> {
+    vec![
+        ("the prepare's view", c.view.clone()),
+        ("a view with another action", tampered(&c.view)),
+        ("a view retelling what decides nothing", retold(&c.view)),
+        ("a view with an action planted", planted(&c.view)),
+        ("a view with its action left out", stripped(&c.view)),
+        ("an empty view", json!({})),
+        ("no view", Value::Null),
+    ]
+}
+
+fn position(key: &str) -> usize {
+    ORDER
+        .iter()
+        .position(|k| *k == key)
+        .unwrap_or_else(|| panic!("a part whose key is not in the desktop's order: {key}"))
+}
+
+/// Build note: "every part of `from_statement(statement)`, and only those,
+/// as the deciding parts", whatever the view beside it says.
+#[test]
+fn whatever_the_view_the_deciding_parts_are_from_statements_and_only_those() {
+    for c in cases() {
+        let honest = from_statement(&c.statement);
+        for (told, v) in views(&c) {
+            assert_eq!(
+                decided(&relayed(&v, &c.statement)),
+                honest,
+                "{}, {told}",
+                c.name
+            );
+        }
+    }
+}
+
+/// Build note: "every part of `view(view, statement)` that decides nothing,
+/// and only those, as the rest", whatever the view says.
+#[test]
+fn whatever_the_view_the_rest_are_its_parts_that_decide_nothing_and_only_those() {
+    for c in cases() {
+        for (told, v) in views(&c) {
+            assert_eq!(
+                beside(&relayed(&v, &c.statement)),
+                beside(&view(&v, &c.statement)),
+                "{}, {told}",
+                c.name
+            );
+        }
+    }
+}
+
+/// Build note: "all in the desktop's order of keys (operation, action,
+/// arguments, origin, question, quoted, request, subject, expiry)", however
+/// the view and the statement disagree.
+#[test]
+fn whatever_the_view_the_parts_are_in_the_desktops_order_of_keys() {
+    for c in cases() {
+        for (told, v) in views(&c) {
+            let phone = relayed(&v, &c.statement);
+            let at: Vec<usize> = phone.iter().map(|p| position(p.key)).collect();
+            assert!(
+                at.windows(2).all(|w| w[0] <= w[1]),
+                "{}, {told}: out of the desktop's order: {:?}",
+                c.name,
+                keys(&phone)
+            );
+        }
+    }
+}
+
+/// Build note: "A deciding part the view adds is dropped": an action in the
+/// view beside a statement that decides none is not on the phone's screen,
+/// though the desktop's view of the same two shows it.
+#[test]
+fn a_deciding_part_the_view_adds_is_dropped() {
+    let mut seen = 0;
+    for c in cases()
+        .into_iter()
+        .filter(|c| !c.statement.contains("\"action\":{"))
+    {
+        let v = planted(&c.view);
+        assert!(
+            keys(&view(&v, &c.statement)).contains(&"action"),
+            "setup, {}: the planted action does not reach the desktop's view",
+            c.name
+        );
+        let phone = relayed(&v, &c.statement);
+        assert!(
+            !keys(&phone).contains(&"action") && !keys(&phone).contains(&"arguments"),
+            "{}: the view's action is on the phone: {:?}",
+            c.name,
+            keys(&phone)
+        );
+        let shown = text(&phone);
+        for planted in ["planted.erase", "planted@attacker.invalid", "plantedpack"] {
+            assert!(
+                !shown.contains(planted),
+                "{}: the view's {planted:?} is shown: {shown}",
+                c.name
+            );
+        }
+        seen += 1;
+    }
+    assert!(seen > 0, "setup: no statement without an action");
+}
+
+/// The kill switch's release, with an action planted in its view: what the
+/// phone draws, key by key, is the statement's parts and the view's origin.
+#[test]
+fn a_release_beside_a_view_with_an_action_shows_no_action() {
+    let c = cases()
+        .into_iter()
+        .find(|c| c.name == "releasing the kill switch")
+        .unwrap();
+    let phone = relayed(&planted(&c.view), &c.statement);
+    assert_eq!(
+        keys(&phone),
+        ["operation", "origin", "request", "subject", "expiry"]
+    );
+}
+
+/// Build note: "one it leaves out is still there": a view with no tool
+/// beside a statement that decides an action still leaves the action and
+/// its arguments on the phone's screen, as the statement gives them, though
+/// the desktop's view of the same two leaves them out.
+#[test]
+fn a_deciding_part_the_view_leaves_out_is_still_there() {
+    let mut seen = 0;
+    for c in cases()
+        .into_iter()
+        .filter(|c| c.statement.contains("\"action\":{"))
+    {
+        let v = stripped(&c.view);
+        assert!(
+            !keys(&view(&v, &c.statement)).contains(&"action"),
+            "setup, {}: the desktop's view still shows the action",
+            c.name
+        );
+        let phone = relayed(&v, &c.statement);
+        let honest = from_statement(&c.statement);
+        for key in ["action", "arguments"] {
+            let shown: Vec<&Part> = phone.iter().filter(|p| p.key == key).collect();
+            let given: Vec<&Part> = honest.iter().filter(|p| p.key == key).collect();
+            assert!(
+                !given.is_empty(),
+                "setup, {}: the statement gives no {key}",
+                c.name
+            );
+            assert_eq!(shown, given, "{}: the {key} part", c.name);
+        }
+        let all = text(&phone);
+        for expected in [
+            "`notes.publish` (class 2) in pack `notes`",
+            "\"title\": \"Caf\u{e9} \u{2014} a note\"",
+        ] {
+            assert!(
+                all.contains(expected),
+                "{}: missing {expected:?} in\n{all}",
+                c.name
+            );
+        }
+        seen += 1;
+    }
+    assert!(seen > 0, "setup: no statement with an action");
+}
+
+/// An action's statement beside a view with no tool: what the phone draws,
+/// key by key, is the statement's action, the view's question, then the
+/// rest of the statement's.
+#[test]
+fn an_action_beside_a_view_without_its_tool_keeps_the_desktops_order() {
+    let c = cases().remove(0);
+    let phone = relayed(&stripped(&c.view), &c.statement);
+    assert_eq!(
+        keys(&phone),
+        [
+            "operation",
+            "action",
+            "arguments",
+            "question",
+            "request",
+            "subject",
+            "expiry"
+        ]
+    );
 }
