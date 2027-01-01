@@ -103,6 +103,24 @@ class SigningKey(private val context: Context) {
         enrolled = false
     }
 
+    /**
+     * A signer with the key, to be unlocked by the system's prompt and then
+     * used once (#143): RSASSA-PKCS1-v1_5 over SHA-256 (D-64). Null when
+     * there is no key, or Android retired it.
+     */
+    fun signer(): Signature? {
+        val key = store().getKey(ALIAS, null) as? PrivateKey ?: return null
+        return try {
+            Signature.getInstance("SHA256withRSA").apply { initSign(key) }
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            null
+        }
+    }
+
+    /** What unlocks the key at the system's prompt: the fingerprint, or the screen lock. */
+    val authenticators: Int
+        get() = if (usesFingerprint) BiometricManager.Authenticators.BIOMETRIC_STRONG else BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
     /** The dashboard's last word on whether the key is enrolled (`GET /api/me`'s `enrolled`). */
     var enrolled: Boolean
         get() = prefs.getBoolean("enrolled", false)

@@ -22,7 +22,9 @@ import org.junit.Test
  * with the pages left on another route, e.g. "Log": the WebView stays
  * where it was. Expected (brief #141, "Tapping a notification"): "Needs
  * you" opens the app on the pages' escalations, the dashboard pages'
- * overview, their default route, which holds the escalations.
+ * overview, their default route, which holds the escalations. Since #143
+ * ("A "Needs you" notification opens it"), it opens on the app's own
+ * "Waiting for you": still a fresh screen, never the one left.
  *
  * The dashboard's pages are a stand-in ([FakeDashboard.pages]): the
  * overview headed "Escalations waiting for you", as the real one is, and a
@@ -84,9 +86,9 @@ class Issue141NotificationOpensPagesRegressionTest {
     private fun assertOnTheOverview(left: String) {
         await(PAGE_MS, {
             "#141 regression: the app left on $left, Home, then \"Needs you\" tapped in the shade: the app did not " +
-                "open on the pages' escalations (\"$OVERVIEW\"); it shows ${Ui.appTexts()}"
+                "open on \"$WAITING\" (#143); it shows ${Ui.appTexts()}"
         }) {
-            Ui.appShows(OVERVIEW) && !Ui.appShows("Start at boot") && !Ui.appShows(LOG_VIEW)
+            Ui.appShows(WAITING) && !Ui.appShows("Start at boot") && !Ui.appShows(LOG_VIEW)
         }
     }
 
@@ -127,5 +129,8 @@ class Issue141NotificationOpensPagesRegressionTest {
         const val CONNECT_MS = 20_000L
         const val PAGE_MS = 15_000L
         const val SYSTEM_UI = "com.android.systemui"
+
+        /** Where "Needs you" opens the app since #143. */
+        const val WAITING = "Waiting for you"
     }
 }

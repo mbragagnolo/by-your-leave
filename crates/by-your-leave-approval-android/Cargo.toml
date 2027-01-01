@@ -1,0 +1,17 @@
+[package]
+name = "by-your-leave-approval-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The approval view for the By Your Leave phone app, through JNI (#143)."
+publish = false
+
+[lib]
+name = "byleave_approval"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+by-your-leave-approval.workspace = true
+jni = "0.22.5"
+serde_json = "1.0.154"

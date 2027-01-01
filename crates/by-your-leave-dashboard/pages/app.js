@@ -418,11 +418,17 @@ function choices(e) {
   if (!options.length) {
     return el('p', { class: 'muted' }, 'It has no options to choose from: answer it with ', el('code', {}, 'byleave answer'), '.');
   }
-  // On a phone the options are shown, and chosen on the desktop (D-105).
+  // On a phone the options are shown, and chosen on the desktop (D-105);
+  // in the phone app, with the phone's key enrolled, they are chosen on
+  // the app's own approval screen, which signs (#143, D-124). The bridge
+  // only opens that screen: the page decides nothing.
   if (!me.decisions) {
+    const app = me.enrolled && window.ByleaveApp && typeof window.ByleaveApp.openWaiting === 'function';
     return el('div', { class: 'choices' },
       el('p', {}, 'Options: ', options.map((o, i) => [i ? ', ' : '', el('span', { class: 'option' }, plain(o))])),
-      el('p', { class: 'note' }, 'Decide on the desktop.'));
+      app
+        ? el('p', {}, el('button', { type: 'button', onclick: () => window.ByleaveApp.openWaiting(e.id) }, 'Open in the app'))
+        : el('p', { class: 'note' }, 'Decide on the desktop.'));
   }
   const chosen = handedOver.get(e.id);
   return el('div', { class: 'choices' },

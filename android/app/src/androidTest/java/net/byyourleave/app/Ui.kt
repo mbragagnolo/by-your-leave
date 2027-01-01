@@ -44,6 +44,11 @@ object Ui {
     /** The app's own screen's texts: its native screens and its WebView's pages. */
     fun appTexts(): List<String> = texts(Device.pkg)
 
+    /** Every text on screen in windows that are not the app's: the system's prompts, the shade (#143). */
+    fun otherTexts(): List<String> =
+        roots().filter { it.packageName?.toString() != Device.pkg }
+            .flatMap { root -> nodes(root).flatMap { words(it) }.toList() }
+
     /** Whether the app's screen shows [text], as a whole text. */
     fun appShows(text: String): Boolean = appTexts().any { it == text }
 

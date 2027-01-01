@@ -1167,9 +1167,13 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
         },
         // The phones, on the desktop only (D-104).
         (Get, "/api/phones") if desktop => phones_list(shared),
-        // The devices, read only, for the Phones view's "Enrol this
-        // computer first" (#142).
-        (Get, "/api/devices") if desktop => read(shared, HumanRequest::Devices),
+        // The devices, read only: for the Phones view's "Enrol this
+        // computer first" (#142), and the phone's "Revoke a device" (#143).
+        (Get, "/api/devices") => read(shared, HumanRequest::Devices),
+        // The two relays of signed operations (D-124): the server carries
+        // a phone's prepare and its signature, and decides nothing.
+        (Post, "/api/sign/prepare") => relay(shared, &caller, &mut request, true),
+        (Post, "/api/sign/send") => relay(shared, &caller, &mut request, false),
         (Post, "/api/phones/add") if desktop => match body(&mut request) {
             Ok(b) => add_phone(shared, &b),
             Err(a) => a,
@@ -1284,7 +1288,8 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
             "/api/events" | "/api/me" | "/api/reconnect" | "/api/status" | "/api/tree"
             | "/api/result" | "/api/trace" | "/api/search" | "/api/goals" | "/api/cancel"
             | "/api/kill" | "/api/handover" | "/api/say" | "/api/replay-runs" | "/api/replay-run"
-            | "/api/settings" | "/api/phone/key",
+            | "/api/settings" | "/api/phone/key" | "/api/devices" | "/api/sign/prepare"
+            | "/api/sign/send",
         ) => refuse(405, "not with that method"),
         _ => refuse(404, "no such route"),
     };
@@ -1728,6 +1733,11 @@ fn read(shared: &Shared, request: HumanRequest) -> Answer {
 /// Send the kernel a request and pass its answer on.
 fn ask_kernel(shared: &Shared, request: HumanRequest) -> Answer {
     debug_assert!(may_send(&request));
+    pass_on(shared, request)
+}
+
+/// Pass the kernel's answer to a request on: its result, or its refusal.
+fn pass_on(shared: &Shared, request: HumanRequest) -> Answer {
     match shared.kernel.request(request) {
         Ok(HumanResponse::Ok { result }) => json_answer(200, &result),
         Ok(HumanResponse::Error { message }) => refuse(400, &message),
@@ -1762,6 +1772,100 @@ pub fn may_send(request: &HumanRequest) -> bool {
             | HumanRequest::UnpairPhone { .. }
             | HumanRequest::Devices
     )
+}
+
+/// What the server carries for a phone whose device is enrolled (D-124):
+/// the preparing of an answer, a release of the kill switch or a
+/// revocation, and a signature. The server builds no statement and chooses
+/// no answer: the phone's request is passed on, and the kernel checks the
+/// signature.
+pub fn may_relay(request: &HumanRequest) -> bool {
+    match request {
+        HumanRequest::Prepare { request, .. } => matches!(
+            **request,
+            HumanRequest::Answer { .. }
+                | HumanRequest::ReleaseKillSwitch { .. }
+                | HumanRequest::RevokeDevice { .. }
+        ),
+        HumanRequest::Signed { .. } => true,
+        _ => false,
+    }
+}
+
+/// The `op`s a phone may prepare (D-124), as the human channel names them.
+const SIGNED_FROM_A_PHONE: &[&str] = &["answer", "release_kill_switch", "revoke_device"];
+
+/// The request in a prepare's body, `{ "request": … }` and nothing more:
+/// 403 for an `op` a phone may not prepare, whatever else it holds; 400
+/// for a body or a request that is not whole.
+fn sign_request(body: &Value) -> Result<HumanRequest, (u16, String)> {
+    const WHAT: &str = "a prepare is `{\"request\": …}`, the request as the human channel \
+                        carries it, and nothing else";
+    let map = body.as_object().cloned().unwrap_or_default();
+    let request = match map.get("request") {
+        Some(r) if map.len() == 1 && r.is_object() => r,
+        _ => return Err((400, WHAT.into())),
+    };
+    let Some(op) = request["op"].as_str() else {
+        return Err((400, format!("the request names its `op`: {WHAT}")));
+    };
+    if !SIGNED_FROM_A_PHONE.contains(&op) {
+        return Err((
+            403,
+            format!(
+                "a phone prepares an answer, a release of the kill switch or a revocation, \
+                 not `{op}` (D-124)"
+            ),
+        ));
+    }
+    serde_json::from_value(request.clone()).map_err(|e| (400, format!("the request: {e}")))
+}
+
+/// One of the two relays (D-124): for a phone whose device is enrolled and
+/// not revoked, the kernel's devices as they are now.
+fn relay(
+    shared: &Shared,
+    caller: &Caller,
+    request: &mut tiny_http::Request,
+    prepare: bool,
+) -> Answer {
+    let Caller::Phone(name) = caller else {
+        return refuse(
+            403,
+            "the desktop signs through `byleave`, which prepares and signs itself (D-94)",
+        );
+    };
+    if !enrolled_devices(shared).contains(name) {
+        return refuse(
+            403,
+            "this phone is not an enrolled device: enrol its key on the desktop first",
+        );
+    }
+    let b = match body(request) {
+        Ok(b) => b,
+        Err(a) => return a,
+    };
+    let wanted = if prepare {
+        sign_request(&b).map(|r| HumanRequest::Prepare {
+            request: Box::new(r),
+            device: name.clone(),
+        })
+    } else {
+        match fields(&b, &["challenge", "signature"], &["challenge", "signature"]) {
+            Ok(f) => Ok(HumanRequest::Signed {
+                challenge: f.get("challenge"),
+                signature: f.get("signature"),
+            }),
+            Err(why) => Err((400, why)),
+        }
+    };
+    match wanted {
+        Ok(r) => {
+            debug_assert!(may_relay(&r));
+            pass_on(shared, r)
+        }
+        Err((status, why)) => refuse(status, &why),
+    }
 }
 
 /// Every this long with nothing else to send, a stream gets a comment
@@ -1969,6 +2073,74 @@ fn write_settings(shared: &Shared, path: &Path, request: &mut tiny_http::Request
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #143: a phone may have prepared an answer, a release of the kill
+    /// switch or a revocation, and send a signature; nothing else.
+    #[test]
+    fn only_the_three_signed_kinds_and_a_signature_are_relayed() {
+        let answer = HumanRequest::Answer {
+            escalation: "e".into(),
+            answer: "approve".into(),
+            note: None,
+        };
+        let prepare = |r: HumanRequest| HumanRequest::Prepare {
+            request: Box::new(r),
+            device: "pixel".into(),
+        };
+        assert!(may_relay(&prepare(answer.clone())));
+        assert!(may_relay(&prepare(HumanRequest::ReleaseKillSwitch {
+            reason: "r".into()
+        })));
+        assert!(may_relay(&prepare(HumanRequest::RevokeDevice {
+            name: "d".into(),
+            reason: "r".into()
+        })));
+        assert!(may_relay(&HumanRequest::Signed {
+            challenge: "c".into(),
+            signature: "00".into()
+        }));
+        assert!(!may_relay(&answer), "an answer is only prepared");
+        assert!(!may_relay(&prepare(HumanRequest::Undo {
+            action: "a".into()
+        })));
+        assert!(!may_relay(&prepare(HumanRequest::Status)));
+        assert!(!may_relay(&HumanRequest::Status));
+    }
+
+    /// #143: the body of a prepare is `{ request }` and nothing more; an
+    /// `op` the phone may not prepare is 403 whatever else it holds, and a
+    /// request that is not whole is 400.
+    #[test]
+    fn a_prepare_body_is_a_request_the_phone_may_prepare() {
+        let ok = sign_request(&json!({ "request": {
+            "op": "answer", "escalation": "e", "answer": "approve" } }));
+        assert_eq!(
+            ok,
+            Ok(HumanRequest::Answer {
+                escalation: "e".into(),
+                answer: "approve".into(),
+                note: None
+            })
+        );
+        let status = |b: Value| sign_request(&b).map_err(|(s, _)| s);
+        assert_eq!(status(json!({ "request": { "op": "undo" } })), Err(403));
+        assert_eq!(status(json!({ "request": { "op": "prepare" } })), Err(403));
+        assert_eq!(status(json!({ "request": { "op": "answer" } })), Err(400));
+        assert_eq!(
+            status(json!({ "request": { "answer": "approve" } })),
+            Err(400)
+        );
+        assert_eq!(status(json!({ "request": "answer" })), Err(400));
+        assert_eq!(status(json!({})), Err(400));
+        assert_eq!(
+            status(
+                json!({ "request": { "op": "release_kill_switch", "reason": "r" },
+                           "device": "desktop" })
+            ),
+            Err(400),
+            "the phone does not choose its device"
+        );
+    }
 
     /// #140: the built-in design file is version 1, named "By Your
     /// Leave", with all seven colours as `#rrggbb`, so the generic app has

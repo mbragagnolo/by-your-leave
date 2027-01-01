@@ -34,6 +34,15 @@ import java.util.UUID
  *   phone's offer of its key, kept in [offers] and answered 202; and
  *   `GET /api/me`'s `enrolled`, from [enrolled] (settled as `[default]` on
  *   #142: what the app polls for "Approvals on").
+ * - For #143's functional tests: the two relays, `POST /api/sign/prepare
+ *   { request }` and `POST /api/sign/send { challenge, signature }`
+ *   ([prepares], [sends]), the kill switch in the status ([killSwitch]),
+ *   the devices read for the phone (`GET /api/devices`, [devices]), and
+ *   pages of a test's own ([extraPages]). A prepare answers a statement
+ *   written as the kernel's is, by [statementFor], with its challenge, its
+ *   expiry and the kernel's `view` beside it, by [viewFor]; a send is checked
+ *   against [signer], the phone's public key, and then does what the
+ *   kernel would ([sendMode]).
  * - Every `/api/` route wants `Authorization: Bearer <session>`; 401
  *   otherwise, and for everything once the phone is removed.
  *
@@ -98,6 +107,61 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
     @Volatile var enrolled = false
 
     private val offers = mutableListOf<String>()
+
+    // -- #143: the signing relays ---------------------------------------------
+
+    /** How `POST /api/sign/send` answers. */
+    enum class SendMode {
+        /** As the kernel: the signature checked against [signer], then the decision taken, 200. */
+        ACCEPT,
+
+        /** 400 with [refusal], the kernel's words, after [onRefuse]. */
+        REFUSE,
+
+        /** The decision taken, then the connection closed with no answer: lost after the send. */
+        TAKEN_UNANSWERED,
+    }
+
+    @Volatile var sendMode = SendMode.ACCEPT
+
+    /** The kernel's refusal [SendMode.REFUSE] answers with. */
+    @Volatile var refusal = "the challenge expired: prepare the operation again"
+
+    /** What happens in the kernel as it refuses ([SendMode.REFUSE]): an answer from elsewhere, a revocation. */
+    @Volatile var onRefuse: (() -> Unit)? = null
+
+    /** The phone's public key, DER, that a signature is checked against. */
+    @Volatile var signer: ByteArray? = null
+
+    /** The reason the kill switch is engaged, while it is; the status gives it. */
+    @Volatile var killSwitch: String? = null
+
+    /** The kernel's devices, as `devices` gives them (`{ name, key, enrolled, revoked }`). */
+    val devices = mutableListOf<JSONObject>()
+
+    /** Pages of a test's own, by path, served to anyone as the dashboard's pages are; `/` before [PAGES]. */
+    val extraPages = mutableMapOf<String, String>()
+
+    /**
+     * The statement a prepare of `request` answers, as the kernel writes
+     * it. Null for the default, [statement].
+     */
+    @Volatile var statementFor: ((request: JSONObject, challenge: String) -> String)? = null
+
+    /**
+     * The kernel's `view` a prepare of `request` answers beside `statement`.
+     * Null for the default, [view].
+     */
+    @Volatile var viewFor: ((request: JSONObject, statement: String) -> JSONObject)? = null
+
+    /** One prepare the app asked for, and the statement and challenge it was given. */
+    data class Prepared(val body: JSONObject, val statement: String, val challenge: String)
+
+    /** One send: its body, and whether its signature verifies over its statement's exact bytes with [signer]. */
+    data class Sent(val body: JSONObject, val verified: Boolean)
+
+    private val prepares = mutableListOf<Prepared>()
+    private val sends = mutableListOf<Sent>()
 
     private val log = mutableListOf<JSONObject>()
     private var seq = 100L
@@ -414,6 +478,163 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
     /** Each `public_key` the phone offered on `POST /api/phone/key`, in order (#142). */
     fun offers(): List<String> = synchronized(lock) { offers.toList() }
 
+    /** Each `POST /api/sign/prepare` the app made, with what it was answered, in order (#143). */
+    fun prepares(): List<Prepared> = synchronized(lock) { prepares.toList() }
+
+    /** Each `POST /api/sign/send` the app made, in order (#143). */
+    fun sends(): List<Sent> = synchronized(lock) { sends.toList() }
+
+    /** The ids of the escalations waiting now, as the escalations read gives them. */
+    fun waitingIds(): List<String> = synchronized(lock) { waiting.keys.toList() }
+
+    /** A device, as the kernel's `devices` gives it; [revoked] its revocation's event, or none. */
+    fun device(name: String, revoked: String? = null): JSONObject = JSONObject()
+        .put("name", name)
+        .put("key", "%064x".format(name.hashCode()))
+        .put("enrolled", UUID.randomUUID().toString())
+        .put("revoked", revoked ?: JSONObject.NULL)
+
+    /**
+     * The statement the kernel prepares for [request] (#143), as it writes
+     * one: for an answer, the escalation's event, its kind and, for an
+     * action, the tool, arguments, class and pack the escalations read
+     * gives; for a release, the kill switch's event; for a revocation, the
+     * device's enrolment. Written as text the way a JSON writer other than
+     * the app's would: keys in an order of their own and an `a` escaped as
+     * `\u0061`, so any re-serialisation of it changes its bytes.
+     */
+    fun statement(request: JSONObject, challenge: String): String {
+        val op = request.optString("op")
+        val subject = when (op) {
+            "answer" -> {
+                val id = request.optString("escalation")
+                val view = synchronized(lock) { waiting[id] }
+                val kind = view?.optString("kind") ?: "question"
+                val action = if (kind == "action" && view != null) {
+                    val args = view.getJSONObject("arguments")
+                    ",\"action\":{\"tool\":${JSONObject.quote(view.getString("tool"))}," +
+                        "\"arguments\":{\"to\":${JSONObject.quote(args.getString("to"))}," +
+                        "\"body\":${JSONObject.quote(args.getString("body")).replace("a", "\\u0061")}}," +
+                        "\"class\":${view.getInt("class")},\"pack\":${JSONObject.quote(view.getString("pack"))}}"
+                } else {
+                    ""
+                }
+                "{\"event\":${JSONObject.quote(id)},\"hash\":\"9f2c\",\"kind\":${JSONObject.quote(kind)}$action}"
+            }
+            "release_kill_switch" -> "{\"event\":\"${UUID.randomUUID()}\",\"hash\":\"aa11\"}"
+            else -> "{\"event\":\"${UUID.randomUUID()}\",\"hash\":\"bb22\"}"
+        }
+        val expires = System.currentTimeMillis() + 5 * 60_000
+        return "{\"purpose\":\"prospero authority statement 1\",\"operation\":${JSONObject.quote(op)}," +
+            "\"subject\":$subject,\"request\":$request,\"device\":\"pixel\"," +
+            "\"key\":\"8bc61489471d176f8bc61489471d176f8bc61489471d176f8bc61489471d176f\"," +
+            "\"challenge\":${JSONObject.quote(challenge)},\"expires_ms\":$expires,\"log\":{\"seq\":$seq,\"hash\":\"c0ffee\"}}"
+    }
+
+    /** Whether [signatureHex] is [signer]'s RSASSA-PKCS1-v1_5 over SHA-256 of [statement]'s UTF-8 bytes. */
+    private fun verifies(statement: String, signatureHex: String): Boolean = try {
+        val key = java.security.KeyFactory.getInstance("RSA")
+            .generatePublic(java.security.spec.X509EncodedKeySpec(signer ?: return false))
+        val sig = ByteArray(signatureHex.length / 2) { signatureHex.substring(2 * it, 2 * it + 2).toInt(16).toByte() }
+        java.security.Signature.getInstance("SHA256withRSA").run {
+            initVerify(key)
+            update(statement.toByteArray(Charsets.UTF_8))
+            verify(sig)
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    /** What the kernel does once [prepared] is signed: the escalation answered, the switch released, the device revoked. */
+    private fun take(prepared: Prepared) {
+        val request = prepared.body.getJSONObject("request")
+        when (request.optString("op")) {
+            "answer" -> answer(request.getString("escalation"))
+            "release_kill_switch" -> {
+                killSwitch = null
+                append("killswitch.released", null, JSONObject().put("reason", request.optString("reason")))
+            }
+            "revoke_device" -> synchronized(lock) {
+                devices.filter { it.getString("name") == request.optString("name") }
+                    .forEach { it.put("revoked", UUID.randomUUID().toString()) }
+            }
+        }
+    }
+
+    /**
+     * The kernel's `view` beside [statement] (#143), as its `prepare` gives
+     * it (`authority_view`): for an answer, the escalation as the
+     * escalations read gives it, with its pack, and no tool, arguments or
+     * class unless it is an action; for a release or a revocation, the
+     * operation, the statement's subject and the events behind it.
+     */
+    fun view(request: JSONObject, statement: String): JSONObject {
+        val subject = JSONObject(statement).opt("subject") ?: JSONObject.NULL
+        if (request.optString("op") == "answer") {
+            val waited = synchronized(lock) { waiting[request.optString("escalation")] }
+            if (waited != null) {
+                val view = JSONObject(waited.toString())
+                if (view.optString("kind") != "action") {
+                    view.put("tool", JSONObject.NULL).put("arguments", JSONObject.NULL).put("class", JSONObject.NULL)
+                }
+                return view
+            }
+        }
+        return JSONObject().put("operation", request.optString("op")).put("subject", subject).put("events", JSONArray())
+    }
+
+    /** `POST /api/sign/prepare`: the statement, its challenge, its expiry and the kernel's view, as `prepare` answers. */
+    private fun prepareRoute(r: Request, out: OutputStream, keepAlive: Boolean) {
+        val body = try {
+            JSONObject(r.body).also { it.getJSONObject("request") }
+        } catch (_: Exception) {
+            return answer(keepAlive, out, 400, JSONObject().put("error", "the request is one JSON object with `request`"))
+        }
+        val challenge = UUID.randomUUID().toString().replace("-", "")
+        val request = body.getJSONObject("request")
+        val statement = statementFor?.invoke(request, challenge) ?: statement(request, challenge)
+        val view = viewFor?.invoke(request, statement) ?: view(request, statement)
+        synchronized(lock) { prepares += Prepared(body, statement, challenge) }
+        answer(
+            keepAlive,
+            out,
+            200,
+            JSONObject().put("statement", statement).put("challenge", challenge)
+                .put("expires_ms", JSONObject(statement).optLong("expires_ms"))
+                .put("view", view),
+        )
+    }
+
+    /** `POST /api/sign/send`: false when it answers nothing ([SendMode.TAKEN_UNANSWERED]). */
+    private fun sendRoute(r: Request, out: OutputStream, keepAlive: Boolean): Boolean {
+        val body = try {
+            JSONObject(r.body).also { it.getString("challenge"); it.getString("signature") }
+        } catch (_: Exception) {
+            answer(keepAlive, out, 400, JSONObject().put("error", "the request is one JSON object with `challenge` and `signature`"))
+            return true
+        }
+        val prepared = synchronized(lock) { prepares.lastOrNull { it.challenge == body.getString("challenge") } }
+        val verified = prepared != null && verifies(prepared.statement, body.getString("signature"))
+        synchronized(lock) { sends += Sent(body, verified) }
+        when {
+            sendMode == SendMode.REFUSE -> {
+                onRefuse?.invoke()
+                answer(keepAlive, out, 400, JSONObject().put("error", refusal))
+            }
+            prepared == null -> answer(keepAlive, out, 400, JSONObject().put("error", "no challenge of that name is waiting"))
+            !verified -> answer(keepAlive, out, 400, JSONObject().put("error", "the signature does not verify"))
+            sendMode == SendMode.TAKEN_UNANSWERED -> {
+                take(prepared)
+                return false
+            }
+            else -> {
+                take(prepared)
+                answer(keepAlive, out, 200, JSONObject().put("done", true))
+            }
+        }
+        return true
+    }
+
     /** When an idle kept-alive connection was answered 408 ([keepAliveIdleMs]). */
     fun timeouts(): List<Long> = synchronized(lock) { timeouts.toList() }
 
@@ -548,6 +769,7 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
         val authorized = r.headers["authorization"] == "Bearer $session" && !synchronized(lock) { removed }
         when {
             r.path == "/design.json" -> answer(keepAlive, out, 200, design())
+            r.method == "GET" && r.path in extraPages -> answerHtml(keepAlive, out, extraPages.getValue(r.path))
             pages && r.method == "GET" && r.path == "/" -> answerHtml(keepAlive, out, PAGES)
             !r.path.startsWith("/api/") -> answer(keepAlive, out, 404, JSONObject().put("error", "no such page"))
             r.method == "GET" && r.path == "/api/events" -> {
@@ -573,6 +795,10 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
             }
             !authorized -> answer(keepAlive, out, 401, JSONObject().put("error", "not paired"))
             readsFail && r.path in READS -> answer(keepAlive, out, 503, JSONObject().put("error", "no kernel serves this folder").put("connected", false))
+            r.method == "POST" && r.path == "/api/sign/send" -> if (!sendRoute(r, out, keepAlive)) {
+                c.close()
+                return false
+            }
             else -> route(r, out, keepAlive)
         }
         if (keepAlive) return true
@@ -599,6 +825,8 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
                 }
             }
             r.method == "POST" && r.path == "/api/reconnect" -> answer(keepAlive, out, 202, JSONObject().put("connected", true))
+            r.method == "POST" && r.path == "/api/sign/prepare" -> prepareRoute(r, out, keepAlive)
+            get && r.path == "/api/devices" -> answerText(keepAlive, out, 200, synchronized(lock) { JSONArray(devices.toList()) }.toString())
             get && r.path == "/api/status" -> answer(keepAlive, out, 200, status())
             get && r.path == "/api/tree" -> {
                 val goal = r.query["goal"]
@@ -639,7 +867,7 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
             )
             .put("packs", JSONArray())
             .put("days", JSONArray())
-            .put("kill_switch", JSONObject.NULL)
+            .put("kill_switch", killSwitch ?: JSONObject.NULL)
             .put("tool_sandbox", JSONObject.NULL)
             .put("adapters", JSONArray())
             .put("open_roots", JSONArray())
@@ -718,8 +946,14 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
     private fun answer(keepAlive: Boolean, out: OutputStream, status: Int, body: JSONObject) =
         answer(out, status, body, close = !keepAlive)
 
-    private fun answer(out: OutputStream, status: Int, body: JSONObject, close: Boolean = true) {
-        val bytes = body.toString().toByteArray(Charsets.UTF_8)
+    private fun answer(out: OutputStream, status: Int, body: JSONObject, close: Boolean = true) =
+        answerText(out, status, body.toString(), close)
+
+    private fun answerText(keepAlive: Boolean, out: OutputStream, status: Int, body: String) =
+        answerText(out, status, body, close = !keepAlive)
+
+    private fun answerText(out: OutputStream, status: Int, text: String, close: Boolean = true) {
+        val bytes = text.toByteArray(Charsets.UTF_8)
         val reason = mapOf(200 to "OK", 202 to "Accepted", 400 to "Bad Request", 401 to "Unauthorized", 404 to "Not Found", 503 to "Service Unavailable")
         val head = "HTTP/1.1 $status ${reason[status] ?: "Status"}\r\n" +
             "Content-Type: application/json; charset=utf-8\r\n" +

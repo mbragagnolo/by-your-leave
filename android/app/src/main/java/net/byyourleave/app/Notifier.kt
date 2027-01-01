@@ -62,7 +62,19 @@ object Notifier {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    private fun fixed(context: Context, channel: String, text: String): Notification {
+    /** The action of a "Needs you" tap: the app opens afresh on "Waiting for you" (#143). */
+    const val OPEN_WAITING = "net.byyourleave.app.OPEN_WAITING"
+
+    private fun openWaiting(context: Context): PendingIntent = PendingIntent.getActivity(
+        context,
+        1,
+        Intent(context, MainActivity::class.java)
+            .setAction(OPEN_WAITING)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun fixed(context: Context, channel: String, text: String, tap: PendingIntent = open(context)): Notification {
         val title = name(context)
         val public = Notification.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
@@ -73,7 +85,7 @@ object Notifier {
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(text)
-            .setContentIntent(open(context))
+            .setContentIntent(tap)
             .setAutoCancel(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setPublicVersion(public)
@@ -83,7 +95,7 @@ object Notifier {
     /** "Needs you" for the escalation [id]; posting it again is its reminder. */
     fun needsYou(context: Context, id: String) {
         context.getSystemService(NotificationManager::class.java)
-            .notify(id, NEEDS_YOU_ID, fixed(context, NEEDS_YOU, "Something needs you"))
+            .notify(id, NEEDS_YOU_ID, fixed(context, NEEDS_YOU, "Something needs you", openWaiting(context)))
     }
 
     fun cancelNeedsYou(context: Context, id: String) {

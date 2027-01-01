@@ -80,7 +80,8 @@ jobs:
         run: python3 tools/check-models.py ${BASE:+--base "$BASE"}
 
   # Whether the phone app's build must run (#140): only when the app, the
-  # pages it shows or this workflow changed. A run by hand always builds it.
+  # pages it shows, the Rust it builds in (the approval view, #143) or this
+  # workflow changed. A run by hand always builds it.
   android-changes:
     name: Phone app changed?
     if: github.event.action != 'labeled'
@@ -110,13 +111,18 @@ jobs:
           files=$(git diff --name-only "$base"...HEAD -- \
             'android/**' \
             'crates/by-your-leave-dashboard/pages/**' \
+            'crates/by-your-leave-approval/**' \
+            'crates/by-your-leave-approval-android/**' \
+            'crates/by-your-leave-protocol/**' \
+            'Cargo.lock' \
             '.github/workflows/ci.yml')
           echo "$files"
           if [ -n "$files" ]; then echo "changed=true"; else echo "changed=false"; fi >> "$GITHUB_OUTPUT"
 
   # The phone app (D-123): its debug build and unit tests. The runner image
-  # has the Android SDK; the Android Gradle plugin fetches the platform the
-  # app compiles against.
+  # has the Android SDK and its NDK; the Android Gradle plugin fetches the
+  # platform the app compiles against. The approval view is Rust, built for
+  # the phone's two ABIs with cargo-ndk (#143, B-159).
   android:
     name: Phone app (Android)
     needs: android-changes
@@ -133,6 +139,13 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: gradle
+      - name: Install Rust and the Android targets
+        working-directory: .
+        run: rustup toolchain install stable --profile minimal -t aarch64-linux-android,x86_64-linux-android && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk@4.1.2
       - name: Build and test
         timeout-minutes: 15
         run: ./gradlew assembleDebug test --no-daemon --console=plain
