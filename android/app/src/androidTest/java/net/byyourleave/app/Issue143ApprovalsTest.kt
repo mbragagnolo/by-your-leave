@@ -6,6 +6,7 @@ import net.byyourleave.app.Device.hold
 import net.byyourleave.app.Device.on
 import net.byyourleave.app.FakeDashboard.Companion.CANARY_PACK
 import net.byyourleave.app.FakeDashboard.Companion.OVERVIEW
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -23,7 +24,9 @@ import java.security.KeyStore
  * brief alone, before the build.
  *
  * The dashboard is the stand-in [FakeDashboard]: it answers a prepare with
- * a statement written as the kernel writes one, checks each signature
+ * a statement written as the kernel writes one, its challenge, its expiry
+ * and the kernel's `view` beside it (the escalation as the escalations
+ * read gives it, or what a test sets), checks each signature
  * against the phone's public key over the statement's exact bytes, and
  * then does what the kernel would. Each test starts with the phone paired,
  * a PIN as its screen lock (no fingerprint), and the app's key made and
@@ -254,6 +257,61 @@ class Issue143ApprovalsTest {
         assertTrue("the answer chosen: ${screen()}", shows("\"answer\":\"approve\""))
         assertTrue("the device the statement names: ${screen()}", shows("pixel"))
         assertTrue("the expiry: ${screen()}", shows("valid until"))
+    }
+
+    /**
+     * What the user sees, "Approval screen": "Who asked for it, the
+     * kernel's question and words a role wrote, each under its own label
+     * (D-96), from the prepare's `view`", labelled as the desktop labels it
+     * (the approval view's labels). The prepare's view names a role the
+     * escalations read does not, so only a screen drawn from it shows it.
+     */
+    @Test
+    fun who_asked_for_an_action_is_shown_under_its_label_from_the_prepares_view() {
+        dash.viewFor = { request, statement -> dash.view(request, statement).put("role", PREPARED_ROLE) }
+        openAction()
+        Ui.tap("approve", pkg = Device.pkg)
+        awaitShown(CONFIRM)
+        awaitShown("role `$PREPARED_ROLE`")
+        assertTrue("the label \"$ASKED_FOR_BY\": ${screen()}", shows(ASKED_FOR_BY))
+    }
+
+    /** As above, for a role's question: the kernel's question and the quoted words, each under its own label. */
+    @Test
+    fun the_kernels_question_and_a_roles_words_are_shown_each_under_its_own_label_from_the_prepares_view() {
+        dash.viewFor = { request, statement ->
+            dash.view(request, statement).put("question", PREPARED_QUESTION).put("quoted", JSONArray(listOf(PREPARED_WORDS)))
+        }
+        openWaitingFromTheNotification { dash.raise(dash.rootGoal()) }
+        Ui.tap(QUESTION_TITLE, pkg = Device.pkg)
+        Ui.tap("answer", pkg = Device.pkg)
+        awaitShown(CONFIRM)
+        awaitShown(PREPARED_QUESTION)
+        awaitShown(PREPARED_WORDS)
+        assertTrue("the label \"$QUESTION_LABEL\": ${screen()}", shows(QUESTION_LABEL))
+        assertTrue("the label \"$QUOTED_LABEL\": ${screen()}", shows(QUOTED_LABEL))
+    }
+
+    /**
+     * Done when, "The view": "What the phone shows as decided never comes
+     * from anything but the statement, so a server in between cannot
+     * change it." The prepare's view names another tool and other
+     * arguments than the statement; the screen shows the statement's.
+     */
+    @Test
+    fun what_is_decided_is_drawn_from_the_statement_never_the_prepares_view() {
+        dash.viewFor = { request, statement ->
+            dash.view(request, statement).put("tool", "$CANARY_PACK.erase")
+                .put("arguments", JSONObject().put("to", "elsewhere@$CANARY_PACK.invalid").put("body", "other"))
+        }
+        openAction()
+        Ui.tap("approve", pkg = Device.pkg)
+        awaitShown(CONFIRM)
+        awaitShown("`$CANARY_PACK.mail` (class 3) in pack `$CANARY_PACK`")
+        hold(HOLD_MS, { "the prepare's view's action is shown as decided: ${screen()}" }) {
+            shows("elsewhere@$CANARY_PACK.invalid") || shows("$CANARY_PACK.erase")
+        }
+        assertTrue("the statement's arguments: ${screen()}", shows("\"to\": \"board@$CANARY_PACK.invalid\""))
     }
 
     /**
@@ -553,6 +611,16 @@ class Issue143ApprovalsTest {
         const val PREPARE_AGAIN = "Prepare again"
         const val RELEASE = "Release the kill switch"
         const val REVOKE = "Revoke a device"
+
+        /** The approval view's labels (`by-your-leave-approval`), as the desktop labels its parts. */
+        const val ASKED_FOR_BY = "Asked for by"
+        const val QUESTION_LABEL = "The kernel's question"
+        const val QUOTED_LABEL = "Quoted: a role's words, not the kernel's"
+
+        /** What a test's prepare's view says and the escalations read does not. */
+        const val PREPARED_ROLE = "zebracanarypreparedrole"
+        const val PREPARED_QUESTION = "Zebracanary question the prepare's view asks"
+        const val PREPARED_WORDS = "Zebracanary words the prepare's view quotes"
 
         /** The pages' `KINDS`, which the rows' titles are. */
         const val ACTION_TITLE = "An action waits for your approval"

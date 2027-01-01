@@ -39,7 +39,8 @@ import java.util.UUID
  *   ([prepares], [sends]), the kill switch in the status ([killSwitch]),
  *   the devices read for the phone (`GET /api/devices`, [devices]), and
  *   pages of a test's own ([extraPages]). A prepare answers a statement
- *   written as the kernel's is, by [statementFor]; a send is checked
+ *   written as the kernel's is, by [statementFor], with its challenge, its
+ *   expiry and the kernel's `view` beside it, by [viewFor]; a send is checked
  *   against [signer], the phone's public key, and then does what the
  *   kernel would ([sendMode]).
  * - Every `/api/` route wants `Authorization: Bearer <session>`; 401
@@ -146,6 +147,12 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
      * it. Null for the default, [statement].
      */
     @Volatile var statementFor: ((request: JSONObject, challenge: String) -> String)? = null
+
+    /**
+     * The kernel's `view` a prepare of `request` answers beside `statement`.
+     * Null for the default, [view].
+     */
+    @Volatile var viewFor: ((request: JSONObject, statement: String) -> JSONObject)? = null
 
     /** One prepare the app asked for, and the statement and challenge it was given. */
     data class Prepared(val body: JSONObject, val statement: String, val challenge: String)
@@ -554,7 +561,29 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
         }
     }
 
-    /** `POST /api/sign/prepare`: the statement and its challenge, as the kernel's `prepare` answers. */
+    /**
+     * The kernel's `view` beside [statement] (#143), as its `prepare` gives
+     * it (`authority_view`): for an answer, the escalation as the
+     * escalations read gives it, with its pack, and no tool, arguments or
+     * class unless it is an action; for a release or a revocation, the
+     * operation, the statement's subject and the events behind it.
+     */
+    fun view(request: JSONObject, statement: String): JSONObject {
+        val subject = JSONObject(statement).opt("subject") ?: JSONObject.NULL
+        if (request.optString("op") == "answer") {
+            val waited = synchronized(lock) { waiting[request.optString("escalation")] }
+            if (waited != null) {
+                val view = JSONObject(waited.toString())
+                if (view.optString("kind") != "action") {
+                    view.put("tool", JSONObject.NULL).put("arguments", JSONObject.NULL).put("class", JSONObject.NULL)
+                }
+                return view
+            }
+        }
+        return JSONObject().put("operation", request.optString("op")).put("subject", subject).put("events", JSONArray())
+    }
+
+    /** `POST /api/sign/prepare`: the statement, its challenge, its expiry and the kernel's view, as `prepare` answers. */
     private fun prepareRoute(r: Request, out: OutputStream, keepAlive: Boolean) {
         val body = try {
             JSONObject(r.body).also { it.getJSONObject("request") }
@@ -564,13 +593,15 @@ class FakeDashboard(val session: String, val name: String = DESIGN_NAME) : AutoC
         val challenge = UUID.randomUUID().toString().replace("-", "")
         val request = body.getJSONObject("request")
         val statement = statementFor?.invoke(request, challenge) ?: statement(request, challenge)
+        val view = viewFor?.invoke(request, statement) ?: view(request, statement)
         synchronized(lock) { prepares += Prepared(body, statement, challenge) }
         answer(
             keepAlive,
             out,
             200,
             JSONObject().put("statement", statement).put("challenge", challenge)
-                .put("expires_ms", System.currentTimeMillis() + 5 * 60_000),
+                .put("expires_ms", JSONObject(statement).optLong("expires_ms"))
+                .put("view", view),
         )
     }
 

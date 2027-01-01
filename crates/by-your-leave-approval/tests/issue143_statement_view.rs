@@ -1,36 +1,39 @@
-//! Functional tests for issue #143, part 4 of #139: the approval view from
-//! the statement alone, which the phone draws its approval screen from.
-//! Written from the brief alone, before the build.
+//! Functional tests for issue #143, part 4 of #139: the approval view the
+//! phone draws its approval screen from. Written from the brief alone,
+//! before the build; updated for `refine`'s change of 2027-01-01.
 //!
-//! Done when, "The view": "`by-your-leave-approval` builds the canonical
-//! view from the statement alone. It is the same parts and plain text the
-//! desktop shows for the same statement, so the desktop's and the phone's
-//! views of one statement are equal." Build notes: "A function from the
-//! statement alone, with tests that pin equality with today's `view(view,
-//! statement)` for each escalation kind."
+//! Done when, "The view": "`by-your-leave-approval` builds every part that
+//! names what is decided (`decides`: the operation, the action and its
+//! arguments, the request, the subject, the expiry) from the statement
+//! alone, each the same part with the same text as the desktop's `view(view,
+//! statement)`. The parts that decide nothing (who asked for it and the raw
+//! events, the kernel's question, words a role wrote) come from the `view`
+//! the prepare answered, under their own labels. With both, the phone's
+//! parts and plain text equal the desktop's for the same prepare; for a
+//! kill-switch release or a device revocation, the statement alone gives
+//! them all. What the phone shows as decided never comes from anything but
+//! the statement, so a server in between cannot change it."
 //!
-//! The function is `by_your_leave_approval::from_statement(statement:
-//! &str) -> Vec<Part>`, settled as `[default]` on the issue: the statement
-//! in, as the kernel's `prepare` gave it, the parts out, for `text` to join
-//! as for the desktop's.
-//!
-//! The statement carries what is decided (the operation, the request, the
-//! subject, with an action's tool, arguments, class and pack, and the
-//! expiry) and not the kernel's view beside it: a role's name, the goal,
-//! the raw events, the question and the words a role wrote (D-96) are in
-//! the view only. So these pin the parts the statement can give: every part
-//! the desktop shows that names what is decided is in the phone's view, the
-//! same part with the same text, and the phone's view holds no part the
-//! desktop does not, in the desktop's order. Whether the phone also shows
-//! the view's other parts, and from where, is sent back to `refine` (the
-//! report of this stage).
+//! Build notes, settled as `[default]` on the issue:
+//! - `by_your_leave_approval::from_statement(statement: &str) -> Vec<Part>`:
+//!   the statement as `prepare` gave it in, the deciding parts out, for
+//!   `text` to join as for the desktop's. "A function from the statement
+//!   alone for the deciding parts, with tests that pin them equal to today's
+//!   `view(view, statement)`'s deciding parts for each escalation kind."
+//! - `by_your_leave_approval::relayed(view: &Value, statement: &str) ->
+//!   Vec<Part>`, what the phone draws: "the parts of `view(view,
+//!   statement)`, in its order, with each deciding part replaced by
+//!   `from_statement`'s part of the same key. It equals `view(view,
+//!   statement)` whenever the view agrees with the statement."
 //!
 //! The statements and views are written as the kernel writes them
 //! (`kernel/authority.rs`, `prepare`, `subject_of` and `authority_view`):
 //! the statement is `serde_json`'s text of an object, its request the
-//! human channel's own.
+//! human channel's own; the view is the escalation as the escalations read
+//! gives it, with its pack, or for the two other decisions the operation,
+//! the subject and the events behind it.
 
-use by_your_leave_approval::{Part, from_statement, text, view};
+use by_your_leave_approval::{Part, from_statement, relayed, text, view};
 use by_your_leave_protocol::human::HumanRequest;
 use serde_json::{Value, json};
 
@@ -222,55 +225,86 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-fn keys(parts: &[Part]) -> Vec<&'static str> {
-    parts.iter().map(|p| p.key).collect()
-}
-
-/// The desktop's parts that name what is decided: what the statement holds.
+/// The parts that name what is decided: what the statement holds.
 fn decided(parts: &[Part]) -> Vec<Part> {
     parts.iter().filter(|p| p.decides).cloned().collect()
 }
 
+/// The parts that decide nothing: who asked, the question, a role's words.
+fn beside(parts: &[Part]) -> Vec<Part> {
+    parts.iter().filter(|p| !p.decides).cloned().collect()
+}
+
+fn keys(parts: &[Part]) -> Vec<&'static str> {
+    parts.iter().map(|p| p.key).collect()
+}
+
+/// `view` as a server in between could change it: an action's tool,
+/// arguments, class and pack other than the statement's.
+fn tampered(view: &Value) -> Value {
+    let mut v = view.clone();
+    if v["tool"].is_string() {
+        v["tool"] = json!("notes.delete_everything");
+        v["arguments"] = json!({ "to": "elsewhere@attacker.invalid" });
+        v["class"] = json!(0);
+        v["pack"] = json!("otherpack");
+    }
+    v
+}
+
+/// `view` with what decides nothing told otherwise: another role, another
+/// question, other quoted words.
+fn retold(view: &Value) -> Value {
+    let mut v = view.clone();
+    if v.get("operation").is_none() {
+        v["role"] = json!("retold-role");
+        v["question"] = json!("A question the prepare's view retold.");
+        if v.get("quoted").is_some() {
+            v["quoted"] = json!(["words the prepare's view retold"]);
+        }
+    }
+    v
+}
+
+// -- from the statement alone: the deciding parts ---------------------------------
+
+/// Build notes: "tests that pin them equal to today's `view(view,
+/// statement)`'s deciding parts for each escalation kind": the same parts,
+/// with the same text, in the same order.
 #[test]
 fn every_part_that_names_what_is_decided_is_the_desktops_for_each_kind() {
     for c in cases() {
         let desktop = view(&c.view, &c.statement);
         let phone = from_statement(&c.statement);
-        for d in decided(&desktop) {
-            assert!(
-                phone.contains(&d),
-                "{}: the desktop's part `{}` is not in the phone's view, or differs.\n\
-                 desktop: {d:?}\nphone: {phone:?}",
-                c.name,
-                d.key
-            );
-        }
+        assert_eq!(
+            decided(&phone),
+            decided(&desktop),
+            "{}: the deciding parts from the statement are not the desktop's.\n\
+             desktop: {:?}\nphone: {:?}",
+            c.name,
+            keys(&desktop),
+            keys(&phone)
+        );
     }
 }
 
+/// "A function from the statement alone for the deciding parts": it gives
+/// no part that decides nothing, as the statement holds none of them.
 #[test]
-fn the_phones_view_holds_only_the_desktops_parts_in_the_desktops_order() {
+fn the_view_from_the_statement_holds_only_parts_that_decide() {
     for c in cases() {
-        let desktop = view(&c.view, &c.statement);
         let phone = from_statement(&c.statement);
         assert!(
             !phone.is_empty(),
             "{}: the view from the statement is empty",
             c.name
         );
-        // A subsequence of the desktop's parts: each one equal, in order.
-        let mut rest = desktop.iter();
-        for p in &phone {
-            assert!(
-                rest.any(|d| d == p),
-                "{}: the phone's part `{}` is not the desktop's, or is out of order.\n\
-                 desktop: {:?}\nphone: {:?}",
-                c.name,
-                p.key,
-                keys(&desktop),
-                keys(&phone)
-            );
-        }
+        assert!(
+            beside(&phone).is_empty(),
+            "{}: parts that decide nothing from the statement alone: {:?}",
+            c.name,
+            beside(&phone)
+        );
     }
 }
 
@@ -288,10 +322,11 @@ fn the_phones_plain_text_is_the_desktops_for_what_is_decided() {
     }
 }
 
-/// The two decisions with no escalation behind them: the desktop's view of
-/// them is all of what the statement holds, so the two views are equal.
+/// "For a kill-switch release or a device revocation, the statement alone
+/// gives them all": the desktop's view of them holds only what the
+/// statement holds.
 #[test]
-fn for_the_kill_switch_and_a_revocation_the_two_views_are_equal() {
+fn for_the_kill_switch_and_a_revocation_the_statement_alone_gives_them_all() {
     for c in cases()
         .into_iter()
         .filter(|c| c.view.get("operation").is_some())
@@ -323,23 +358,6 @@ fn an_actions_view_names_its_tool_arguments_class_and_pack() {
     assert!(phone.contains("\\u202e"), "{phone}");
 }
 
-/// "Words a role wrote" are not in the statement, so the view from it can
-/// hold none of them in what it says is decided (D-96).
-#[test]
-fn the_view_from_the_statement_holds_no_words_a_role_wrote() {
-    for c in cases() {
-        let phone = from_statement(&c.statement);
-        for quoted in c.view["quoted"].as_array().into_iter().flatten() {
-            let words = quoted.as_str().unwrap();
-            assert!(
-                !text(&phone).contains(words),
-                "{}: a role's words in the view from the statement: {phone:?}",
-                c.name
-            );
-        }
-    }
-}
-
 /// The answer chosen is part of what is decided: two statements that
 /// differ only in it give views that differ.
 #[test]
@@ -349,4 +367,131 @@ fn the_answer_chosen_is_in_the_view() {
     let stop = from_statement(&all[1].statement);
     assert_ne!(text(&approve), text(&stop));
     assert!(text(&stop).contains("\"stop\""), "{}", text(&stop));
+}
+
+// -- with the prepare's view: what the phone draws ----------------------------------
+
+/// "With both, the phone's parts and plain text equal the desktop's for the
+/// same prepare": the same parts, in the same order.
+#[test]
+fn with_the_prepares_view_the_phones_parts_are_the_desktops_for_each_kind() {
+    for c in cases() {
+        let desktop = view(&c.view, &c.statement);
+        let phone = relayed(&c.view, &c.statement);
+        assert_eq!(
+            phone,
+            desktop,
+            "{}: desktop {:?}, phone {:?}",
+            c.name,
+            keys(&desktop),
+            keys(&phone)
+        );
+    }
+}
+
+#[test]
+fn with_the_prepares_view_the_phones_plain_text_is_the_desktops_for_each_kind() {
+    for c in cases() {
+        assert_eq!(
+            text(&relayed(&c.view, &c.statement)),
+            text(&view(&c.view, &c.statement)),
+            "{}",
+            c.name
+        );
+    }
+}
+
+/// "The parts that decide nothing (who asked for it and the raw events, the
+/// kernel's question, words a role wrote) come from the `view` the prepare
+/// answered, under their own labels": told otherwise in the view, they are
+/// shown as the view tells them, each under the desktop's label.
+#[test]
+fn the_parts_that_decide_nothing_come_from_the_prepares_view_under_their_own_labels() {
+    for c in cases()
+        .into_iter()
+        .filter(|c| c.view.get("operation").is_none())
+    {
+        let view_told = retold(&c.view);
+        let phone = relayed(&view_told, &c.statement);
+        let desktop = view(&view_told, &c.statement);
+        assert!(
+            !beside(&desktop).is_empty(),
+            "setup, {}: the desktop shows no part that decides nothing",
+            c.name
+        );
+        assert_eq!(beside(&phone), beside(&desktop), "{}", c.name);
+        let shown = text(&beside(&phone));
+        assert!(
+            shown.contains("retold"),
+            "{}: not from the prepare's view: {shown}",
+            c.name
+        );
+    }
+}
+
+/// D-96: "words a role wrote" are shown only in their own part, labelled as
+/// a role's, and in none of the parts that name what is decided.
+#[test]
+fn a_roles_words_are_shown_under_their_own_label_and_decide_nothing() {
+    let mut seen = 0;
+    for c in cases() {
+        let phone = relayed(&c.view, &c.statement);
+        for quoted in c.view["quoted"].as_array().into_iter().flatten() {
+            let words = quoted.as_str().unwrap();
+            let holding: Vec<&Part> = phone.iter().filter(|p| p.text.contains(words)).collect();
+            assert!(
+                !holding.is_empty(),
+                "{}: the role's words are not shown: {phone:?}",
+                c.name
+            );
+            for p in holding {
+                assert!(
+                    !p.decides,
+                    "{}: a role's words in a deciding part: {p:?}",
+                    c.name
+                );
+                assert_eq!(p.key, "quoted", "{}: {p:?}", c.name);
+                assert!(p.label.contains("a role's words"), "{}: {p:?}", c.name);
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen > 0, "setup: no case quotes a role's words");
+}
+
+/// "What the phone shows as decided never comes from anything but the
+/// statement, so a server in between cannot change it": a view whose
+/// action is not the statement's changes none of the phone's deciding
+/// parts, while it changes the desktop's view of the same two.
+#[test]
+fn what_is_decided_never_comes_from_the_view_so_a_server_cannot_change_it() {
+    let mut actions = 0;
+    for c in cases() {
+        let honest = decided(&from_statement(&c.statement));
+        let changed = tampered(&c.view);
+        if changed != c.view {
+            actions += 1;
+            assert_ne!(
+                decided(&view(&changed, &c.statement)),
+                honest,
+                "setup, {}: the changed view does not reach the desktop's view",
+                c.name
+            );
+        }
+        let phone = relayed(&changed, &c.statement);
+        assert_eq!(decided(&phone), honest, "{}", c.name);
+        let shown = text(&phone);
+        for planted in [
+            "notes.delete_everything",
+            "elsewhere@attacker.invalid",
+            "otherpack",
+        ] {
+            assert!(
+                !shown.contains(planted),
+                "{}: the view's {planted:?} is shown: {shown}",
+                c.name
+            );
+        }
+    }
+    assert!(actions > 0, "setup: no action among the cases");
 }

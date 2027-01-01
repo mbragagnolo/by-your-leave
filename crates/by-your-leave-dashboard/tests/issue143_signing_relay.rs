@@ -2,11 +2,11 @@
 //! approvals on the phone. The network dashboard relays two signed steps
 //! for a phone whose name is an enrolled, unrevoked device (D-124):
 //! `POST /api/sign/prepare { request }` passes `HumanRequest::Prepare
-//! { request, device }` to the kernel and answers what the kernel answers,
-//! the statement's exact bytes and its challenge among it; `POST
-//! /api/sign/send { challenge, signature }` passes `HumanRequest::Signed`
-//! and answers the kernel's result. It carries, and never decides. Written
-//! from the brief alone, before the build.
+//! { request, device }` to the kernel and answers what the kernel answers:
+//! the statement's exact bytes, its challenge, its expiry and the kernel's
+//! `view`; `POST /api/sign/send { challenge, signature }` passes
+//! `HumanRequest::Signed` and answers the kernel's result. It carries, and
+//! never decides. Written from the brief alone, before the build.
 //!
 //! They run the network dashboard in this process on `127.0.0.2` (standing
 //! in for the mesh's address) on a stand-in kernel, as
@@ -27,10 +27,10 @@
 //!
 //! The same two routes against the real kernel, with a software key
 //! enrolled as the phone's device, are in
-//! `crates/by-your-leave/tests/issue143_phone_approvals.rs`; the view from
-//! the statement alone in `crates/by-your-leave-approval/tests/
-//! issue143_statement_view.rs`; the app's screens in `android/`
-//! (`Issue143ApprovalsTest`, on an emulator).
+//! `crates/by-your-leave/tests/issue143_phone_approvals.rs`; the view the
+//! phone draws, from the statement and the prepare's `view`, in
+//! `crates/by-your-leave-approval/tests/issue143_statement_view.rs`; the
+//! app's screens in `android/` (`Issue143ApprovalsTest`, on an emulator).
 
 mod common;
 
@@ -359,8 +359,8 @@ fn prepare_of(request: HumanRequest, device: &str) -> HumanRequest {
 // ---------------------------------------------------------------------------
 // Done when, "Prepare": "`POST /api/sign/prepare { request }` from a phone
 // whose name is an enrolled, unrevoked device answers what `HumanRequest::
-// Prepare { request, device }` answers. That is the statement's exact bytes
-// (as a string) and its challenge."
+// Prepare { request, device }` answers: the statement's exact bytes (as a
+// string), its challenge, its expiry and the kernel's `view`."
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -399,6 +399,26 @@ fn the_statement_is_answered_as_the_exact_string_the_kernel_prepared() {
         "the statement is passed on as the kernel's string, byte for byte, never written again"
     );
     assert_eq!(answer["challenge"].as_str(), Some(CHALLENGE));
+}
+
+/// The phone draws the parts that decide nothing from the `view` the
+/// prepare answered, and shows when the challenge expires: both are passed
+/// on as the kernel gave them.
+#[test]
+fn the_expiry_and_the_kernels_view_are_answered_as_the_kernel_gave_them() {
+    let s = Servers::start();
+    let r = s.prepare(PIXEL_TOKEN, approve());
+    assert_eq!(r.status, 200, "{}", r.body);
+    let answer = body_of(&r);
+    let kernel = prepared();
+    assert_eq!(
+        answer["expires_ms"], kernel["expires_ms"],
+        "the expiry: {answer}"
+    );
+    assert_eq!(
+        answer["view"], kernel["view"],
+        "the kernel's view: {answer}"
+    );
 }
 
 // ---------------------------------------------------------------------------
