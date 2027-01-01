@@ -472,6 +472,20 @@ fn revoking_a_device_is_relayed() {
     );
 }
 
+/// What the user sees, "Also there": ""Revoke a device" (a list from the
+/// devices read)". The phone reads `GET /api/devices`, as the desktop does
+/// ([default] on the issue): the kernel's `devices`, as it gives them.
+#[test]
+fn a_phone_reads_the_devices_it_may_revoke() {
+    let s = Servers::start();
+    let r = get(s.net.addr, "/api/devices", &[bearer(PIXEL_TOKEN)]);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        body_of(&r),
+        Value::Array(s.kernel.devices.lock().unwrap().clone())
+    );
+}
+
 /// Done when: "Any other request → 403." Non-goals: "No policy, pack,
 /// knowledge, undo or pairing operations from the phone."
 #[test]
