@@ -1,5 +1,6 @@
 package net.byyourleave.app
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -88,6 +89,67 @@ object Dashboard {
     fun offerIfWaiting(key: SigningKey, origin: String, session: String) {
         enrolled(origin, session)?.let { key.enrolled = it }
         if (Approvals.offers(key.state())) key.publicKey()?.let { offerKey(origin, session, it) }
+    }
+
+    /** What came of a request that may decide (#143). */
+    sealed interface Sent {
+        /** The dashboard answered: its status and its JSON (the kernel's result, or `{ "error" }`). */
+        data class Answered(val status: Int, val body: JSONObject?) : Sent {
+            val error: String? get() = body?.optString("error")?.takeIf { status !in 200..299 && it.isNotEmpty() }
+        }
+
+        /** No connection was made: nothing was sent. */
+        data object Unreached : Sent
+
+        /** Sent, or partly, with no answer: what came of it is not known. */
+        data object Lost : Sent
+    }
+
+    /** `POST /api/sign/prepare { request }` (D-124): the kernel's statement, challenge, expiry and view. */
+    fun prepare(origin: String, session: String, request: JSONObject): Sent =
+        post(origin, session, "/api/sign/prepare", JSONObject().put("request", request))
+
+    /** `POST /api/sign/send { challenge, signature }` (D-124): the kernel's result, or its refusal. */
+    fun send(origin: String, session: String, challenge: String, signature: String): Sent =
+        post(origin, session, "/api/sign/send", JSONObject().put("challenge", challenge).put("signature", signature))
+
+    /** `GET /api/devices`: the kernel's devices, for "Revoke a device"; null when it could not be read. */
+    fun devices(origin: String, session: String): JSONArray? = try {
+        val c = open("$origin/api/devices")
+        c.setRequestProperty("Authorization", "Bearer $session")
+        try {
+            if (c.responseCode == 200) JSONArray(c.inputStream.bufferedReader().readText()) else null
+        } finally {
+            c.disconnect()
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun post(origin: String, session: String, path: String, body: JSONObject): Sent {
+        val c = open("$origin$path")
+        c.setRequestProperty("Authorization", "Bearer $session")
+        c.setRequestProperty("Content-Type", "application/json")
+        c.requestMethod = "POST"
+        c.doOutput = true
+        try {
+            try {
+                c.connect()
+            } catch (_: Exception) {
+                return Sent.Unreached
+            }
+            return try {
+                c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val status = c.responseCode
+                val stream = if (status in 200..299) c.inputStream else c.errorStream
+                val text = stream?.bufferedReader()?.readText()
+                Sent.Answered(status, text?.let { runCatching { JSONObject(it) }.getOrNull() })
+            } catch (_: Exception) {
+                Sent.Lost
+            }
+        } finally {
+            c.disconnect()
+        }
     }
 
     private fun open(url: String): HttpURLConnection =

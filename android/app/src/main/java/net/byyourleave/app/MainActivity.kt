@@ -49,6 +49,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -80,15 +81,19 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         pairings = Pairings(this)
-        setContent { App(pairings) }
+        // A "Needs you" notification opens "Waiting for you" (#143).
+        val waiting = intent?.action == Notifier.OPEN_WAITING
+        setContent { App(pairings, waiting) }
     }
 }
 
 @Composable
-private fun App(pairings: Pairings) {
+private fun App(pairings: Pairings, waiting: Boolean) {
     var screen by remember { mutableStateOf(Flow.start(pairings.origin, pairings.session)) }
     var design by remember { mutableStateOf(Designs.parse(pairings.design)) }
     var settings by remember { mutableStateOf(false) }
+    // The deciding screens (#143), over the pages while open.
+    var deciding by remember { mutableStateOf<Deciding?>(if (waiting) Deciding.Waiting() else null) }
     val context = LocalContext.current
 
     fun happen(h: Happening) {
@@ -105,6 +110,7 @@ private fun App(pairings: Pairings) {
             SigningKey(context).delete()
             WebStorage.getInstance().deleteAllData()
             settings = false
+            deciding = null
         }
         screen = after
     }
@@ -130,10 +136,26 @@ private fun App(pairings: Pairings) {
             is Screen.Pairing -> PairingPages(s, ::happen)
             is Screen.Paired -> {
                 OfferOnReturn(s.origin, s.session)
-                if (settings) {
+                val d = deciding
+                if (d != null) {
+                    when (d) {
+                        is Deciding.Waiting -> WaitingScreen(s.origin, s.session, d.notice, onBack = { deciding = null }) { deciding = it }
+                        Deciding.Revoking -> RevokeScreen(s.origin, s.session, onBack = { deciding = Deciding.Waiting() }) { deciding = it }
+                        is Deciding.Decide -> key(d) {
+                            DecideScreen(s.origin, s.session, d.target) { notice -> deciding = Deciding.Waiting(notice) }
+                        }
+                    }
+                } else if (settings) {
                     SettingsScreen(design, s.origin, s.session, onBack = { settings = false }, onForget = { happen(Happening.Forget) })
                 } else {
-                    PagedScreen(design, s, pairings, onSettings = { settings = true }, happen = ::happen)
+                    PagedScreen(
+                        design,
+                        s,
+                        pairings,
+                        onSettings = { settings = true },
+                        onWaiting = { id -> deciding = if (id == null) Deciding.Waiting() else Deciding.Decide(Target.Escalation(id)) },
+                        happen = ::happen,
+                    )
                     AskAfterPairing()
                 }
             }
@@ -246,6 +268,7 @@ private fun PagedScreen(
     s: Screen.Paired,
     pairings: Pairings,
     onSettings: () -> Unit,
+    onWaiting: (String?) -> Unit,
     happen: (Happening) -> Unit,
 ) {
     // Each return to the app, the app's own request says whether the phone
@@ -270,7 +293,10 @@ private fun PagedScreen(
         topBar = {
             TopAppBar(
                 title = { Text(design.name) },
-                actions = { TextButton(onClick = onSettings) { Text("Settings") } },
+                actions = {
+                    TextButton(onClick = { onWaiting(null) }) { Text("Waiting") }
+                    TextButton(onClick = onSettings) { Text("Settings") }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                     titleContentColor = MaterialTheme.colorScheme.onSurface,
@@ -285,6 +311,7 @@ private fun PagedScreen(
                 session = s.session,
                 happen = { h -> if (h is Happening.Visited) checks++ else happen(h) },
                 modifier = Modifier.fillMaxSize(),
+                openWaiting = { id -> onWaiting(id) },
             )
         }
     }
@@ -540,7 +567,14 @@ private fun Missing(what: String, ask: () -> Unit) {
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun Pages(url: String, origin: String, session: String?, happen: (Happening) -> Unit, modifier: Modifier) {
+private fun Pages(
+    url: String,
+    origin: String,
+    session: String?,
+    happen: (Happening) -> Unit,
+    modifier: Modifier,
+    openWaiting: ((String) -> Unit)? = null,
+) {
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -553,6 +587,7 @@ private fun Pages(url: String, origin: String, session: String?, happen: (Happen
                     val script = "localStorage.setItem('byleave-session', ${JSONObject.quote(session)});"
                     WebViewCompat.addDocumentStartJavaScript(this, script, setOf(origin))
                 }
+                if (session != null && openWaiting != null) Bridge.add(this, origin, openWaiting)
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         val target = request.url.toString()
